@@ -130,6 +130,7 @@ struct UiTestAccess
         s.set("support",  control(mc, mc.supportButton));
         s.set("quantize", control(mc, mc.quantizeCombo));
         s.set("half",     control(mc, mc.bpmHalfBtn));
+        s.set("double",   control(mc, mc.bpmDoubleBtn));
         s.set("click",    control(mc, mc.clickTrackRadio));
         s.set("hint",     control(mc, mc.clickTrackHint));
         s.set("lastOption", control(mc, mc.stretchQualityCombo));
@@ -376,6 +377,17 @@ int uiStatus(const char* utf8)
     return 1;
 }
 
+// Key code of a letter as JUCE's native code reports it: as typed on Linux,
+// upper case elsewhere
+int letterCode(int c)
+{
+#if JUCE_LINUX || JUCE_BSD
+    return c;
+#else
+    return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
+#endif
+}
+
 // Returns 1 when the text went through the peer's key path into the focused
 // component, 2 when no text field had focus and the BPM field was set directly.
 // Control characters: \n = Return, \b = Backspace, \x01 = select all.
@@ -399,10 +411,10 @@ int uiType(const char* utf8)
         if (ch == '\n')      peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey));
         else if (ch == '\b') peer->handleKeyPress(juce::KeyPress(juce::KeyPress::backspaceKey));
         else if (ch == 26 || ch == 25)  // ^Z undo, ^Y redo (Cmd/Ctrl+Shift+Z)
-            peer->handleKeyPress(juce::KeyPress('Z', ch == 26 ? juce::ModifierKeys::commandModifier
+            peer->handleKeyPress(juce::KeyPress(letterCode(ch == 26 ? 'z' : 'Z'), ch == 26 ? juce::ModifierKeys::commandModifier
                 : juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0));
         else if (ch == 1)    peer->handleKeyPress(juce::KeyPress('a', juce::ModifierKeys::commandModifier, 0));
-        else                 peer->handleKeyPress(juce::KeyPress(static_cast<int>(ch), {}, ch));
+        else                 peer->handleKeyPress(juce::KeyPress(letterCode(static_cast<int>(ch)), {}, ch));
     }
     return 1;
 }

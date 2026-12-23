@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the ReaBeat UI test in a private REAPER profile (Linux or Windows).
+"""Run the ReaBeat UI test in a private REAPER profile (Linux, Windows, macOS).
 
   run_ui_test.py --reaper REAPER_BINARY --plugin PLUGIN --ort ORT_LIB --model MODEL.onnx --out DIR
                  [--script reabeat_ui_e2e.lua] [--set key=value ...] [--timeout 600]
@@ -59,11 +59,11 @@ def snapshot_checks(out):
     return lines, ok
 
 
-def write_clicks(path, seconds=60, bpm=120, rate=22050):
+def write_clicks(path, seconds, bpm, rate=22050):
     rnd = random.Random(7)
     spb = 60.0 / bpm
     data = bytearray()
-    for i in range(seconds * rate):
+    for i in range(int(seconds * rate)):
         t = i / rate
         beat = int(t / spb)
         dt = t - beat * spb
@@ -92,11 +92,14 @@ def saved_bounds_check(prof):
 def main():
     ap = argparse.ArgumentParser()
     here = os.path.dirname(os.path.abspath(__file__))
-    for a in ("reaper", "plugin", "ort", "out"):
+    for a in ("reaper", "plugin", "out"):
         ap.add_argument("--" + a, required=True)
+    ap.add_argument("--ort", help="ONNX Runtime library; leave out to test what happens without it")
     ap.add_argument("--model")
     ap.add_argument("--script", default=os.path.join(here, "reabeat_ui_e2e.lua"))
     ap.add_argument("--set", action="append", default=[], help="extra environment variable KEY=VALUE")
+    ap.add_argument("--bpm", type=float, default=120, help="tempo of the generated test audio")
+    ap.add_argument("--seconds", type=float, default=60, help="its length")
     ap.add_argument("--licence", help="reaper-license.rk; without it the evaluation dialog covers the window")
     ap.add_argument("--extra-plugin", action="append", default=[])
     ap.add_argument("--timeout", type=int, default=600)
@@ -110,7 +113,9 @@ def main():
     os.makedirs(plugins)
     os.makedirs(os.path.join(prof, "Scripts"))
     shutil.copy(a.plugin, plugins)
-    shutil.copy(a.ort, os.path.join(plugins, "onnxruntime.dll" if os.name == "nt" else "libonnxruntime.so.1"))
+    if a.ort:
+        ort_name = {"win32": "onnxruntime.dll", "darwin": os.path.basename(a.ort)}.get(sys.platform, "libonnxruntime.so.1")
+        shutil.copy(a.ort, os.path.join(plugins, ort_name))
     if a.model:
         shutil.copy(a.model, os.path.join(plugins, "beat_this_final0.onnx"))
     for p in a.extra_plugin:
@@ -124,8 +129,9 @@ def main():
         f.write('<REAPER_PROJECT 0.1 "7.0" 0\n>\n')
 
     clicks = os.path.join(out, "Zażółć gęślą jaźń.wav")
-    write_clicks(clicks)
-    env = dict(os.environ, REABEAT_TEST_API="1", REABEAT_E2E_OUT=out)
+    write_clicks(clicks, a.seconds, a.bpm)
+    env = dict(os.environ, REABEAT_TEST_API="1", REABEAT_E2E_OUT=out,
+               REABEAT_E2E_DIR=os.path.dirname(os.path.abspath(a.script)).replace("\\", "/"))
     env.update(kv.split("=", 1) for kv in a.set)
     t0 = time.time()
     with open(os.path.join(out, "reaper-stdout.txt"), "w") as log:

@@ -1,94 +1,14 @@
--- ReaBeat UI end-to-end test. Runs as Scripts/__startup.lua inside a private
--- REAPER profile (see run_ui_test.py); needs REABEAT_TEST_API=1 so that the
--- ReaBeat_Test_* functions exist.
+-- ReaBeat UI test 1: every control reacts where it is painted, at every UI
+-- scale, floating and docked; window life cycle; typing and shortcuts.
 --
 -- Everything is asserted on observable effects: REAPER's own stretch marker
 -- count, the detection starting, the window size reported by the OS.
 
-local OUT = os.getenv("REABEAT_E2E_OUT")
-local SEP = package.config:sub(1, 1)
-local NAME = "Zażółć gęślą jaźń.wav"  -- made by run_ui_test.py
-local WAV = OUT .. SEP .. NAME
-local passed, failed = 0, 0
-
-local function log(s)
-  local f = io.open(OUT .. SEP .. "results.txt", "a")
-  f:write(s .. "\n"); f:close()
-end
-
-local function check(name, ok, detail)
-  if ok then passed = passed + 1 else failed = failed + 1 end
-  log((ok and "PASS  " or "FAIL  ") .. name .. (detail and ("   [" .. tostring(detail) .. "]") or ""))
-  return ok
-end
-
--- ---- state ----------------------------------------------------------------
-
-local function state()
-  local line = reaper.ReaBeat_Test_UiState("")
-  local t = { raw = line }
-  for k, v in line:gmatch("([^=;]+)=([^;]*)") do t[k] = v end
-  return t
-end
-
-local function nums(s)
-  local r = {}
-  for n in (s or ""):gmatch("-?[%d%.]+") do r[#r + 1] = tonumber(n) end
-  return r
-end
-
-local function rect(s)
-  local n = nums(s)
-  if #n < 4 then return nil end
-  return { x = n[1], y = n[2], w = n[3], h = n[4] }
-end
-
-local function sleep(sec)
-  local t = reaper.time_precise() + sec
-  while reaper.time_precise() < t do coroutine.yield() end
-end
-
-local function waitFor(fn, timeout)
-  local t = reaper.time_precise() + timeout
-  while true do
-    if fn() then return true end
-    if reaper.time_precise() > t then return false end
-    coroutine.yield()
-  end
-end
-
-local function round(v) return math.floor(v + 0.5) end
-
--- Centre and the four corners of a painted rect, a few pixels inside
-local function points(r)
-  local m = 4
-  return {
-    { "centre", r.x + r.w / 2, r.y + r.h / 2 },
-    { "top-left", r.x + m, r.y + m }, { "top-right", r.x + r.w - m, r.y + m },
-    { "bottom-left", r.x + m, r.y + r.h - m }, { "bottom-right", r.x + r.w - m, r.y + r.h - m },
-  }
-end
-
-local function click(x, y, button, clicks)
-  local function try() return reaper.ReaBeat_Test_UiClick(round(x), round(y), button or 1, clicks or 1) end
-  local ret = try()
-  -- Another window in front (shared test machine): wait for it to go away. If it
-  -- stays, the check fails and names it.
-  if ret == 2 then
-    log("NOTE  waiting: " .. state().hit)
-    local t0 = reaper.time_precise()
-    waitFor(function() ret = try(); return ret ~= 2 end, 30)
-    log(string.format("NOTE  waited %.1f s, now: %s", reaper.time_precise() - t0, state().hit))
-  end
-  return ret
-end
-
-local function clickOn(control)
-  local r = rect(state()[control])
-  if not r then return false end
-  click(r.x + r.w / 2, r.y + r.h / 2)
-  return state().hit == control
-end
+local U = dofile(os.getenv("REABEAT_E2E_DIR") .. "/ui_lib.lua")
+local OUT, SEP, NAME, WAV = U.OUT, U.SEP, U.NAME, U.WAV
+local log, check, state, nums, rect = U.log, U.check, U.state, U.nums, U.rect
+local sleep, waitFor, points, click, clickOn = U.sleep, U.waitFor, U.points, U.click, U.clickOn
+local detect, setMode, snapshot = U.detect, U.setMode, U.snapshot
 
 local function inside(px, py, r)
   return px >= r.x and px < r.x + r.w and py >= r.y and py < r.y + r.h
@@ -103,17 +23,6 @@ local function clearMarkers()
   if n > 0 then reaper.DeleteTakeStretchMarkers(take, 0, n) end
 end
 
-local function detect()
-  if state().detected == "1" then return true end
-  clickOn("detect")
-  return waitFor(function() local s = state(); return s.detected == "1" and s.detecting == "0" end, 90)
-end
-
-local function setMode(control, mode)
-  if state().mode ~= mode then clickOn(control) end
-  return state().mode == mode
-end
-
 local function workAreaHeight()
   local _, t, _, b = reaper.my_getViewport(0, 0, 0, 0, 0, 0, 0, 0, true)
   return math.abs(b - t)
@@ -121,10 +30,10 @@ end
 
 -- ---- checks at one scale --------------------------------------------------
 
--- The layout needs about 520 logical pixels; on a low screen a large scale
+-- The layout needs about 526 logical pixels; on a low screen a large scale
 -- cannot show everything
 local function tooLow(scale)
-  return nums(state().client)[2] / scale < 520
+  return nums(state().client)[2] / scale < 526
 end
 
 local function clicksHitControls(tag, scale)
@@ -187,12 +96,6 @@ local function clicksHitControls(tag, scale)
   clearMarkers()
 end
 
-local function snapshot(name)
-  local f = io.open(OUT .. SEP .. name .. ".state.txt", "w")
-  f:write(state().raw); f:close()
-  check(name .. " snapshot written", reaper.ReaBeat_Test_UiSnapshot(OUT .. SEP .. name .. ".png") == 1)
-end
-
 -- ---- the test -------------------------------------------------------------
 
 local function main()
@@ -237,7 +140,7 @@ local function main()
     local limit = workAreaHeight()
     check(tag .. " client width follows the scale", math.abs(c[1] - 500 * scale) <= 2, s.client)
     check(tag .. " client height follows the scale (or fills the work area)",
-          math.abs(c[2] - 660 * scale) <= 3 or (660 * scale > limit - 60 and wnd.h <= limit), s.client .. " limit " .. limit)
+          math.abs(c[2] - 710 * scale) <= 3 or (710 * scale > limit - 60 and wnd.h <= limit), s.client .. " limit " .. limit)
     check(tag .. " content covers the client area", math.abs(p[1] - c[1]) <= 1 and math.abs(p[2] - c[2]) <= 1, s.peer .. " vs " .. s.client)
 
     clicksHitControls(tag, scale)
@@ -379,32 +282,11 @@ local function main()
   local size = state().client
   reaper.ReaBeat_Test_UiSetScale(200); sleep(0.3)
   reaper.ReaBeat_Test_UiSetScale(100); sleep(0.3)
-  check("100% -> 200% -> 100% keeps the size", state().client == size and size == "500,660", size .. " -> " .. state().client)
+  check("100% -> 200% -> 100% keeps the size", state().client == size and (size == "500,710" or workAreaHeight() < 760), size .. " -> " .. state().client)
 
   -- A size chosen by the user scales along and is saved when REAPER quits with
   -- the window open (the runner reads the saved value: 540 690)
   check("user resize", reaper.ReaBeat_Test_UiResize(540, 690) == 1 and state().client == "540,690", state().client)
 end
 
-local co = coroutine.create(main)
-local startAt = reaper.time_precise() + 1.5
-
-local function finish()
-  log(string.format("SUMMARY passed=%d failed=%d", passed, failed))
-  log("QUIT with the ReaBeat window open")
-  reaper.Main_openProject("noprompt:" .. OUT .. SEP .. "blank.rpp")
-  reaper.defer(function() reaper.Main_OnCommand(40004, 0) end)
-end
-
-local function tick()
-  if reaper.time_precise() < startAt then return reaper.defer(tick) end
-  local ok, err = coroutine.resume(co)
-  if not ok then
-    failed = failed + 1
-    log("FAIL  script error: " .. tostring(err) .. "\n" .. debug.traceback(co))
-    return finish()
-  end
-  if coroutine.status(co) == "dead" then return finish() end
-  reaper.defer(tick)
-end
-tick()
+U.run(main)
