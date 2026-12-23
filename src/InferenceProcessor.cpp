@@ -1,26 +1,12 @@
 #if REABEAT_HAS_ONNX
 
 #include "InferenceProcessor.h"
+#include "ChunkLayout.h"
 #include <algorithm>
 #include <stdexcept>
 
 InferenceProcessor::InferenceProcessor(Ort::Session& session)
     : session_(session) {}
-
-std::vector<int> InferenceProcessor::chunkStarts(int numFrames)
-{
-    std::vector<int> starts;
-    constexpr int step = kChunkSize - 2 * kBorderSize;
-
-    for (int start = -kBorderSize; start < numFrames - kBorderSize; start += step)
-        starts.push_back(start);
-
-    // Avoid a short last chunk: move it left to end with the piece
-    if (numFrames > step && !starts.empty())
-        starts.back() = numFrames - (kChunkSize - kBorderSize);
-
-    return starts;
-}
 
 std::pair<std::vector<float>, std::vector<float>>
 InferenceProcessor::runInference(std::vector<float>& chunk, int numFrames)
@@ -62,11 +48,14 @@ std::pair<std::vector<float>, std::vector<float>>
 InferenceProcessor::process(const MelFrames& spectrogram,
                             const std::function<void(float)>& progressCb)
 {
+    using ChunkLayout::kBorderSize;
+    using ChunkLayout::kChunkSize;
+
     const int total = spectrogram.frames;
     std::vector<float> beatResult(static_cast<size_t>(total), -1000.0f);
     std::vector<float> downbeatResult(static_cast<size_t>(total), -1000.0f);
 
-    const auto starts = chunkStarts(total);
+    const auto starts = ChunkLayout::starts(total);
     std::vector<float> chunk;
     int filled = 0;  // frames [0, filled) already have their final value
 
