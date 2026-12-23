@@ -123,7 +123,7 @@ static std::string load()
             continue;
         case Open::damaged:
 #ifdef __APPLE__
-            return std::string(name) + " is damaged or blocked by macOS - see Manual install in the README";
+            return std::string(name) + " is damaged or blocked by macOS - see the README";
 #else
             return std::string(name) + " is damaged or not made for this system - reinstall ReaBeat";
 #endif
