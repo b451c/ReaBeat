@@ -1227,7 +1227,8 @@ bool MainComponent::showCachedResult()
         waveformView.setMarkerEditMode(true);
     waveformView.setVisible(true);
     updateUI();
-    setStatus("(cached)", Colors::textDim);
+    if (detection_.warning.empty()) setStatus("(cached)", Colors::textDim);
+    else setStatus("(cached) " + fromUtf8(detection_.warning), Colors::warning);
     return true;
 }
 
@@ -1615,6 +1616,7 @@ bool MainComponent::undoLastApply(bool redo)
     if (from.empty() || !point || from != point) return false;
 
     Main_OnCommand(redo ? 40030 : 40029, 0);
+    lastStretchMarkerCount_ = -1;  // show the new state on the next timer tick
     to = from;
     from.clear();
     setStatus(redo ? "Redone: " + fromUtf8(to) : "Undone: " + fromUtf8(to), Colors::textDim);

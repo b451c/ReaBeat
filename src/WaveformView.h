@@ -53,8 +53,8 @@ public:
 
     // Undo/redo brought back beats of another meter; onBeatsEdited follows
     std::function<void(int)> onMeterRestored;
-    // Cmd+Z / Cmd+Shift+Z in beat mode, asked before the edit history. True =
-    // the owner undid (redid) something newer than the beat edits.
+    // Cmd+Z / Cmd+Shift+Z, asked before the edit history. True = the owner
+    // undid (redid) something newer than the edits made here.
     std::function<bool(bool redo)> onUndoRequested;
 
     // Callbacks: direct REAPER stretch marker editing (marker mode)

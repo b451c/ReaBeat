@@ -514,29 +514,14 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
         return true;
     }
 
-    // In marker mode: delegate undo/redo to REAPER
-    if (markerEditMode_)
+    if (letter == 'Z' && key.getModifiers().isCommandDown())
     {
-        bool cmd = key.getModifiers().isCommandDown();
-        if (cmd && letter == 'Z')
-        {
-            bool shift = key.getModifiers().isShiftDown();
-            if (Main_OnCommand)
-                Main_OnCommand(shift ? 40030 : 40029, 0);
-            return true;
-        }
-        return false;
-    }
-
-    // Cmd+Z = undo, Cmd+Shift+Z = redo
-    bool cmd = key.getModifiers().isCommandDown();
-    const bool redo = key.getModifiers().isShiftDown();
-    if (cmd && letter == 'Z')
-    {
-        // Not in the middle of a drag: its beat index would go stale
+        const bool redo = key.getModifiers().isShiftDown();
+        // Not in the middle of a drag: its index would go stale
         if (isMouseGestureActive() || (onUndoRequested && onUndoRequested(redo))) return true;
-        if (redo) restoreFrom(redoStack_, undoStack_);
-        else      restoreFrom(undoStack_, redoStack_);
+        if (markerEditMode_) Main_OnCommand(redo ? 40030 : 40029, 0);  // markers live in REAPER
+        else if (redo)       restoreFrom(redoStack_, undoStack_);
+        else                 restoreFrom(undoStack_, redoStack_);
         return true;
     }
 

@@ -199,7 +199,7 @@ private:
     ModelState modelState_ = kModelLoading;
     juce::String modelError_;
     bool modelLoaded_ = false;      // same as modelState_ == kModelReady
-    // Undo point of the last Apply as REAPER names it. Cmd+Z in beat mode
+    // Undo point of the last Apply as REAPER names it. In beat mode Cmd+Z
     // undoes the Apply only while it still is REAPER's newest undo point.
     std::string applyUndoPoint_, applyRedoPoint_;
 
