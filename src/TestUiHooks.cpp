@@ -159,16 +159,29 @@ juce::String g_lastHit = "none";
 
 // One pointer event through the native peer, i.e. the path an OS event takes:
 // ComponentPeer::handleMouseEvent -> MouseInputSource -> findComponentAt.
-// The touch source is used because for the mouse source JUCE re-reads the REAL
+// The pen source is used because for the mouse source JUCE re-reads the REAL
 // cursor position while handling a click; on a shared test machine the physical
 // cursor belongs to somebody else. The coordinate mapping is the same code.
+constexpr auto kSource = juce::MouseInputSource::InputSourceType::pen;
+
+const juce::MouseInputSource* findSource()
+{
+    for (auto& src : juce::Desktop::getInstance().getMouseSources())
+        if (src.getType() == kSource) return &src;
+    return nullptr;
+}
+
 bool inject(MainComponent& mc, juce::Point<float> peerPos, juce::ModifierKeys mods, juce::int64 time)
 {
     auto* peer = mc.getPeer();
     if (!peer) return false;
-    peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::touch, peerPos, mods,
-                           juce::MouseInputSource::defaultPressure,
-                           juce::MouseInputSource::defaultOrientation, time, {}, 0);
+    auto send = [&]
+    {
+        peer->handleMouseEvent(kSource, peerPos, mods, juce::MouseInputSource::defaultPressure,
+                               juce::MouseInputSource::defaultOrientation, time);
+    };
+    if (!findSource()) send();  // JUCE only creates the source on the first event
+    send();
     return true;
 }
 
@@ -226,9 +239,8 @@ int uiClick(int x, int y, int button, int clicks)
         if (mc == nullptr || !inject(*mc, pos, up, clock)) return 0;
         if (i == 0)
         {
-            for (auto& src : juce::Desktop::getInstance().getMouseSources())
-                if (src.isTouch() && src.getIndex() == 0)
-                    g_lastHit = UiTestAccess::nameOf(*mc, src.getComponentUnderMouse());
+            if (auto* src = findSource())
+                g_lastHit = UiTestAccess::nameOf(*mc, src->getComponentUnderMouse());
         }
         if (!inject(*mc, pos, down, clock + 10)) return 0;
         if (mc == nullptr || !inject(*mc, pos, up, clock + 40)) return 0;
