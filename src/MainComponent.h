@@ -176,7 +176,11 @@ private:
     void onDetectionComplete(const DetectionResult& result,
                              const std::string& forGuid,
                              const std::string& forName);
+    // User entry point (Apply button, Enter): validates the fields, then applies
+    void requestApply();
     void applyAction();
+    // False (with a status message) when the field holds a number outside 20-999
+    bool checkBpmField(juce::TextEditor& field);
     void updateUI();
     // Apply a time-sig dropdown selection: override meter + recompute
     // downbeats (or restore neural ones for Auto)

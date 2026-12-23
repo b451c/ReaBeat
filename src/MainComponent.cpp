@@ -77,6 +77,37 @@ static juce::String shortened(const juce::String& s, int maxChars)
     return s.length() > maxChars ? s.substring(0, maxChars - 3) + "..." : s;
 }
 
+// --- BPM fields ---
+
+// Accepts a decimal comma as well (typed or pasted "127,5" used to become
+// "1275") and stores it as a dot, so every reader of the field sees one format.
+class BpmInputFilter : public juce::TextEditor::InputFilter
+{
+public:
+    juce::String filterNewText(juce::TextEditor& ed, const juce::String& input) override
+    {
+        const auto selected = ed.getHighlightedText();
+        auto text = input.replaceCharacter(',', '.').retainCharacters("0123456789.");
+        if (ed.getText().containsChar('.') && !selected.containsChar('.'))
+            text = text.removeCharacters(".");
+        return text.substring(0, std::max(0, kMaxChars - ed.getTotalNumChars() + selected.length()));
+    }
+
+private:
+    static constexpr int kMaxChars = 8;
+};
+
+static constexpr float kMinBpm = 20.0f;
+static constexpr float kMaxBpm = 999.0f;
+
+// An empty field is fine: it means "use the detected / project tempo"
+static bool isUsableBpmText(const juce::String& text)
+{
+    if (text.trim().isEmpty()) return true;
+    const float v = text.getFloatValue();
+    return v >= kMinBpm && v <= kMaxBpm;
+}
+
 // --- Background detection thread ---
 
 class MainComponent::DetectionThread : public juce::Thread
@@ -234,7 +265,7 @@ MainComponent::MainComponent()
         setStatus(msg, Colors::warning);
     };
 
-    waveformView.onApplyRequested = [this]() { applyAction(); };
+    waveformView.onApplyRequested = [this]() { requestApply(); };
 
     // Marker edit mode callbacks: direct REAPER stretch marker manipulation.
     // Detection beat times ARE source positions (detection reads the source
@@ -303,9 +334,10 @@ MainComponent::MainComponent()
     bpmEditor.setColour(juce::TextEditor::backgroundColourId, Colors::inputBg);
     bpmEditor.setColour(juce::TextEditor::textColourId, Colors::accent);
     bpmEditor.setJustification(juce::Justification::centred);
-    bpmEditor.setInputRestrictions(8, "0123456789.");
+    bpmEditor.setInputFilter(new BpmInputFilter(), true);
     bpmEditor.onTextChange = [this]()
     {
+        bpmEditor.applyColourToAllText(isUsableBpmText(bpmEditor.getText()) ? Colors::accent : Colors::error);
         float edited = bpmEditor.getText().getFloatValue();
         bool wasVisible = bpmOriginalLabel.isVisible();
         bool nowVisible = (edited > 0 && std::abs(edited - originalTempo_) > 0.05f);
@@ -437,7 +469,11 @@ MainComponent::MainComponent()
     targetBpmEditor.setFont(juce::FontOptions(13.0f));
     targetBpmEditor.setColour(juce::TextEditor::backgroundColourId, Colors::inputBg);
     targetBpmEditor.setColour(juce::TextEditor::textColourId, Colors::text);
-    targetBpmEditor.setInputRestrictions(8, "0123456789.");
+    targetBpmEditor.setInputFilter(new BpmInputFilter(), true);
+    targetBpmEditor.onTextChange = [this]()
+    {
+        targetBpmEditor.applyColourToAllText(isUsableBpmText(targetBpmEditor.getText()) ? Colors::text : Colors::error);
+    };
     addChildComponent(targetBpmEditor);
 
     alignCheckbox.setToggleState(true, juce::dontSendNotification);
@@ -1324,6 +1360,21 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
 // --- Apply action ---
 
+bool MainComponent::checkBpmField(juce::TextEditor& field)
+{
+    if (isUsableBpmText(field.getText())) return true;
+    setStatus("BPM must be between 20 and 999", Colors::error);
+    field.grabKeyboardFocus();
+    return false;
+}
+
+void MainComponent::requestApply()
+{
+    if (!checkBpmField(bpmEditor)) return;
+    if (actionMode_ == kMatchTempo && !checkBpmField(targetBpmEditor)) return;
+    applyAction();
+}
+
 void MainComponent::applyAction()
 {
     if (!detected_ || !currentItem_.take || !currentItem_.item)
@@ -1651,7 +1702,7 @@ void MainComponent::buttonClicked(juce::Button* button)
         startDetection();
     }
     else if (button == &applyButton)
-        applyAction();
+        requestApply();
     else if (button == &bpmHalfBtn || button == &bpmDoubleBtn)
     {
         float bpm = bpmEditor.getText().getFloatValue();
@@ -1660,7 +1711,7 @@ void MainComponent::buttonClicked(juce::Button* button)
         bpm = (button == &bpmHalfBtn) ? bpm / 2.0f : bpm * 2.0f;
         // Repeated clicks must not run the BPM out of any musical range -
         // downstream tempo map insertion has no clamp of its own
-        if (bpm < 20.0f || bpm > 999.0f) return;
+        if (bpm < kMinBpm || bpm > kMaxBpm) return;
         bpmEditor.setText(juce::String(bpm, 1), false);
 
         char was[32];
@@ -1671,6 +1722,7 @@ void MainComponent::buttonClicked(juce::Button* button)
     }
     else if (button == &setSessionTempoBtn)
     {
+        if (!checkBpmField(bpmEditor)) return;
         float bpm = bpmEditor.getText().getFloatValue();
         if (bpm <= 0) bpm = detection_.tempo;
 
