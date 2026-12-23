@@ -1,0 +1,42 @@
+@echo off
+rem Unit tests of the detection core with MSVC (see run.sh).
+rem
+rem   tests\unit\run_windows.cmd [ONNX Runtime folder]
+rem
+rem Default ONNX Runtime: vendor\onnxruntime; model: %USERPROFILE%\.reabeat\models or REABEAT_MODEL.
+setlocal
+pushd "%~dp0..\.."
+set "ORT=%~1"
+if "%ORT%"=="" set "ORT=%CD%\vendor\onnxruntime"
+if "%REABEAT_MODEL%"=="" set "REABEAT_MODEL=%USERPROFILE%\.reabeat\models\beat_this_final0.onnx"
+set "OUT=%TEMP%\reabeat-unit-%RANDOM%%RANDOM%"
+mkdir "%OUT%" || exit /b 1
+set RESULT=1
+
+where cl >nul 2>nul && goto compile
+for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -products * -latest -property installationPath`) do set "VS=%%i"
+call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || goto done
+
+:compile
+set "DIR=%CD:\=/%/tests/unit"
+set FLAGS=/nologo /std:c++20 /O2 /W3 /EHsc /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX "/DUNIT_TEST_DIR=\"%DIR%\"" /Isrc /Itests\unit /Ivendor /Ivendor\reaper-sdk\sdk /Ivendor\WDL /Ivendor\WDL\WDL "/Fo%OUT%\\"
+set CORE=src\BeatConsistency.cpp src\BeatDetector.cpp src\BeatInterpolator.cpp src\DownbeatCleaner.cpp src\FilenameParser.cpp src\MelSpectrogram.cpp src\MeterOverride.cpp src\Postprocessor.cpp src\Resampler.cpp src\TempoEstimator.cpp src\TimeSigDetector.cpp
+cl %FLAGS% /DREABEAT_HAS_ONNX=0 tests\unit\main.cpp tests\unit\reaper_api.cpp tests\unit\test_audio.cpp tests\unit\test_beats.cpp tests\unit\test_metadata.cpp %CORE% "/Fe%OUT%\unit.exe" || goto done
+"%OUT%\unit.exe" || goto done
+
+if not exist "%ORT%\lib\onnxruntime.dll" goto skip
+if not exist "%REABEAT_MODEL%" goto skip
+cl %FLAGS% /DREABEAT_HAS_ONNX=1 "/I%ORT%\include" tests\unit\main.cpp tests\unit\reaper_api.cpp tests\unit\test_model.cpp %CORE% src\InferenceProcessor.cpp src\InferenceThreads.cpp src\OrtRuntime.cpp "/Fe%OUT%\model.exe" /link "%ORT%\lib\onnxruntime.lib" delayimp.lib shlwapi.lib /DELAYLOAD:onnxruntime.dll || goto done
+copy "%ORT%\lib\onnxruntime.dll" "%OUT%" >nul
+"%OUT%\model.exe" || goto done
+set RESULT=0
+goto done
+
+:skip
+echo skipped: detector tests (no ONNX Runtime or no model)
+set RESULT=0
+
+:done
+rmdir /s /q "%OUT%"
+popd
+exit /b %RESULT%
