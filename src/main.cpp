@@ -2,8 +2,8 @@
 // REAPER extension entry point (JUCE + WDL/SWELL)
 
 #define REAPERAPI_IMPLEMENT
-#include "reaper_plugin.h"
-#include "reaper_plugin_functions.h"
+#include "ReaperApi.h"  // REAPER API (minimal function set)
+
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DockableWindow.h"
@@ -126,6 +126,39 @@ static void onExit()
     }
 }
 
+// --- Unsupported REAPER: explain instead of silently not loading ---
+
+static int g_cmdUnsupported = 0;
+
+static bool onUnsupportedAction(int command, int /*flag*/)
+{
+    if (command != g_cmdUnsupported || g_cmdUnsupported == 0)
+        return false;
+    // Only functions that exist in every REAPER with the extension API are
+    // used here; they are looked up by hand because the API table failed.
+    if (MB)
+        MB("ReaBeat cannot run in this REAPER version: it is missing functions "
+           "that ReaBeat needs.\n\nPlease update REAPER (Help > Check for updates), "
+           "then restart.", "ReaBeat", 0);
+    return true;
+}
+
+static int registerUnsupportedStub(reaper_plugin_info_t* rec)
+{
+    // MB is part of the minimal set; if even that is absent there is nothing
+    // useful to show and the load is refused as before.
+    if (!MB)
+        return 0;
+    g_cmdUnsupported = rec->Register("command_id", (void*)"ReaBeat_ShowWindow");
+    if (!g_cmdUnsupported)
+        return 0;
+    static gaccel_register_t accel = {{0, 0, 0}, "ReaBeat: Show/Hide Window"};
+    accel.accel.cmd = static_cast<unsigned short>(g_cmdUnsupported);
+    rec->Register("gaccel", &accel);
+    rec->Register("hookcommand", (void*)onUnsupportedAction);
+    return 1;
+}
+
 // --- Entry point ---
 
 extern "C" {
@@ -144,9 +177,12 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     if (rec->caller_version != REAPER_PLUGIN_VERSION)
         return 0;
 
-    // Load all REAPER API functions
+    // Resolve the REAPER API functions ReaBeat uses (minimal set, see ReaperApi.h).
+    // On a REAPER too old to provide one of them, do NOT fail silently (users then
+    // see "nothing happened" and cannot tell why): keep the action registered and
+    // explain what is wrong when it is run.
     if (REAPERAPI_LoadAPI(rec->GetFunc) != 0)
-        return 0;
+        return registerUnsupportedStub(rec);
 
 #ifdef _WIN32
     // Pre-load correct onnxruntime.dll from UserPlugins before any ORT call.

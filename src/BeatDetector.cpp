@@ -11,8 +11,8 @@
 #include "InferenceProcessor.h"
 #endif
 
-#include "reaper_plugin.h"
-#include "reaper_plugin_functions.h"
+#include "ReaperApi.h"  // REAPER API (minimal function set)
+
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <chrono>
 #include <cmath>

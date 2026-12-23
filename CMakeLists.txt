@@ -125,6 +125,19 @@ target_compile_definitions(reaper_reabeat PRIVATE
   $<$<CONFIG:Debug>:REABEAT_DEBUG>
 )
 
+# Symbol visibility: the plugin exports its entry point(s) and nothing else.
+# JUCE (with its bundled HarfBuzz, FreeType helpers, zlib, libpng) is compiled
+# INTO this library; with default visibility on Linux those symbols are
+# exported and interpose with other copies loaded into REAPER by other
+# extensions -> two versions of one library get mixed -> crash (issue #4).
+# ReaperPluginEntry / SWELL_dllMain carry explicit default visibility.
+set_target_properties(reaper_reabeat PROPERTIES
+  C_VISIBILITY_PRESET hidden
+  CXX_VISIBILITY_PRESET hidden
+  OBJCXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN YES
+)
+
 # Compiler warnings (MSVC runtime selection is done globally at top of file)
 if(MSVC)
   target_compile_options(reaper_reabeat PRIVATE /W3)
@@ -200,6 +213,18 @@ elseif(UNIX)
   set_target_properties(reaper_reabeat PROPERTIES
     LINK_FLAGS "-Wl,-rpath,$ORIGIN"
   )
+  # Defense in depth for the visibility settings above:
+  #  - the version script makes every symbol local except the entry points,
+  #    whatever flags a (static) dependency was compiled with;
+  #  - -Bsymbolic binds our own references inside the library at link time, so
+  #    no other library in the REAPER process can interpose on them.
+  target_link_options(reaper_reabeat PRIVATE
+    "-Wl,--version-script=${CMAKE_SOURCE_DIR}/src/linux-exports.map"
+    "-Wl,-Bsymbolic"
+    "-Wl,--exclude-libs,ALL"
+  )
+  set_property(TARGET reaper_reabeat APPEND PROPERTY
+    LINK_DEPENDS "${CMAKE_SOURCE_DIR}/src/linux-exports.map")
   target_link_libraries(reaper_reabeat PRIVATE dl pthread curl)
 
   # SWELL mod stub for Linux (REAPER provides SWELL implementation)

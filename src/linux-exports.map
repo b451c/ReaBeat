@@ -1,0 +1,15 @@
+/* Linux: export ONLY the two entry points REAPER looks up.
+ *
+ * Everything else (JUCE and the HarfBuzz/FreeType/zlib/png code compiled into
+ * it) must stay local. If those symbols are exported, the dynamic linker can
+ * bind our calls to another copy of the same library that some other extension
+ * loaded into REAPER (for example the system libharfbuzz pulled in by
+ * js_ReaScriptAPI), mixing two versions of one library and crashing on the
+ * first text render (GitHub issue #4). */
+{
+  global:
+    ReaperPluginEntry;
+    SWELL_dllMain;
+  local:
+    *;
+};

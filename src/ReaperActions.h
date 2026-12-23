@@ -1,7 +1,7 @@
 #pragma once
 
-#include "reaper_plugin.h"
-#include "reaper_plugin_functions.h"
+#include "ReaperApi.h"  // REAPER API (minimal function set)
+
 #include <vector>
 #include <string>
 

@@ -4,8 +4,8 @@
 #include "FilenameParser.h"
 #include "BinaryData.h"
 
-#include "reaper_plugin.h"
-#include "reaper_plugin_functions.h"
+#include "ReaperApi.h"  // REAPER API (minimal function set)
+
 
 // --- Custom LookAndFeel for radio buttons (circles instead of checkboxes) ---
 
