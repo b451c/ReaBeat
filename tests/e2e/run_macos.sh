@@ -18,7 +18,13 @@ else cp "$3" "$P/UserPlugins/libreabeat_onnxruntime-$ARCH.dylib" || exit 2; fi
 # A plug-in cache from an earlier run (profile/reaper-vstplugins*.ini) saves that scan.
 [ -z "${REABEAT_E2E_VSTCACHE:-}" ] || cp "$REABEAT_E2E_VSTCACHE" "$P/reaper-vstplugins$([ "$ARCH" = arm64 ] && echo _arm64 || echo 64).ini" || exit 2
 if [ $# -ge 7 ]; then
-  cp "$6" "$P/UserPlugins/reaper_aaa_ortclash.dylib" || exit 2
+  # REAPER loads extensions in directory order, which is not alphabetical here: take a name that comes before ReaBeat
+  for i in $(seq 50); do
+    CLASH=reaper_ortclash$i.dylib; cp "$6" "$P/UserPlugins/$CLASH" || exit 2
+    # shellcheck disable=SC2010
+    ls -f "$P/UserPlugins" | grep '^reaper_' | head -1 | grep -qx "$CLASH" && break
+    rm "$P/UserPlugins/$CLASH"
+  done
   REABEAT_ORTCLASH_LIB=$(realpath "$7") || exit 2; export REABEAT_ORTCLASH_LIB
 fi
 # Empty VST2/CLAP folders (the keys depend on the processor). REAPER still scans /Library/Audio/Plug-Ins/VST3.

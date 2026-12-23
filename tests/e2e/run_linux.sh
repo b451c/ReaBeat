@@ -15,7 +15,13 @@ cp "$2" "$P/UserPlugins/reaper_reabeat.so" || exit 2
 if [ "$3" = none ]; then export REABEAT_E2E_NO_ORT=1
 else cp "$3" "$P/UserPlugins/libreabeat_onnxruntime-$(uname -m).so" || exit 2; fi
 if [ $# -ge 7 ]; then
-  cp "$6" "$P/UserPlugins/reaper_aaa_ortclash.so" || exit 2
+  # REAPER loads extensions in directory order, which is not alphabetical here: take a name that comes before ReaBeat
+  for i in $(seq 50); do
+    CLASH=reaper_ortclash$i.so; cp "$6" "$P/UserPlugins/$CLASH" || exit 2
+    # shellcheck disable=SC2010
+    ls -f "$P/UserPlugins" | grep '^reaper_' | head -1 | grep -qx "$CLASH" && break
+    rm "$P/UserPlugins/$CLASH"
+  done
   REABEAT_ORTCLASH_LIB=$(realpath "$7") || exit 2; export REABEAT_ORTCLASH_LIB
 fi
 printf '[reaper]\ndefsplash=0\nsplashupdcheck=0\nautosavemode=0\nloadlastproj=0\nlinux_audio_mode=2\nvstpath=%s\n[verchk]\nlastt=2000000000\n' "$WORK/novst" > "$P/reaper.ini"
