@@ -37,6 +37,7 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    bool keyPressed(const juce::KeyPress& key) override;
     void timerCallback() override;
     void buttonClicked(juce::Button* button) override;
     void comboBoxChanged(juce::ComboBox* combo) override;

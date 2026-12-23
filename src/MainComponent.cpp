@@ -577,6 +577,22 @@ MainComponent::MainComponent()
     };
     addAndMakeVisible(tooltipCheckbox);
 
+    // Clicking a button, list or slider must not steal the keyboard: Space
+    // would press the button again instead of play/stop, and Enter would open
+    // the list instead of Apply. Focus stays here; keyPressed() handles it.
+    setWantsKeyboardFocus(true);
+    for (auto* child : getChildren())
+        if (dynamic_cast<juce::Button*>(child) || dynamic_cast<juce::ComboBox*>(child)
+            || dynamic_cast<juce::Slider*>(child))
+            child->setWantsKeyboardFocus(false);
+
+    // Return / Escape finish typing and give the shortcuts back
+    for (auto* field : {&bpmEditor, &targetBpmEditor})
+    {
+        field->onReturnKey = [this]() { grabKeyboardFocus(); };
+        field->onEscapeKey = [this]() { grabKeyboardFocus(); };
+    }
+
     setSize(460, 660);
 
     // Restore persisted UI scale (flark / 4K-display request)
@@ -1681,6 +1697,20 @@ void MainComponent::applyAction()
             break;
         }
     }
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress& key)
+{
+    // Same shortcuts as in the waveform, wherever the focus is in the window
+    if (detected_)
+        return waveformView.keyPressed(key);
+
+    if (key.getKeyCode() == juce::KeyPress::spaceKey)
+    {
+        Main_OnCommand(40044, 0);  // Transport: Play/Stop
+        return true;
+    }
+    return false;
 }
 
 // --- Button callbacks ---
