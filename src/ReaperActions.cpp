@@ -358,6 +358,7 @@ public:
         firstMeasure_ = m;
         nextMeasure_ = m;
         appendMeasure();
+        appendMeasure();    // the anchor may lie just before a bar line
         for (size_t i = 1; i < lines_.size(); ++i)
             if (std::abs(lines_[i] - anchor) < std::abs(lines_[anchor_] - anchor))
                 anchor_ = i;
@@ -665,13 +666,14 @@ void setBarSignature(TempoPoint& p, double quarters, int num, int denom)
 
 // Constant grid through a downbeat, extended back over `pickup` quarters so that
 // the beats before the downbeat are on it too.
-std::vector<TempoPoint> constantTempoPoints(double downbeat, double pickup, double quarterBpm,
-                                            int num, int denom)
+std::vector<TempoPoint> constantTempoPoints(double downbeat, double pickup, double beatQuarters,
+                                            double quarterBpm, int num, int denom)
 {
     const double barQuarters = Meter::quartersPerBar(num, denom);
     const double quarter = 60.0 / quarterBpm;
-    while (pickup > 0 && downbeat - pickup * quarter < -0.25 * quarter)
-        pickup = std::max(0.0, pickup - barQuarters);
+    // Nothing is before 0. Beat by beat: what is left still covers every audible beat
+    while (pickup > 1e-6 && downbeat - pickup * quarter < -0.25 * beatQuarters * quarter)
+        pickup = std::max(0.0, pickup - beatQuarters);
 
     std::vector<TempoPoint> points;
     const double wholeBars = std::floor(pickup / barQuarters + 1e-6) * barQuarters;
@@ -1053,7 +1055,7 @@ int ReaperActions::insertTempoMap(MediaItem_Take* take, MediaItem* item,
         const size_t down = firstDownbeat(beats);
         points = constantTempoPoints(
             beats[down].time + toDownbeat * beatQuarters * 60.0 / quarterBpm,
-            (stepsBetween(beats, 0, down) + toDownbeat) * beatQuarters,
+            (stepsBetween(beats, 0, down) + toDownbeat) * beatQuarters, beatQuarters,
             quarterBpm, data.timeSigNum, data.timeSigDenom);
     }
     if (!validPoints(points))
@@ -1195,7 +1197,7 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
         (stepsBetween(beats, down, beats.size() - 1) + 1) * octave);
 
     const double quartersPerBeat = Meter::quartersPerBeat(ref.timeSigDenom);
-    auto points = constantTempoPoints(downTime, pickup * quartersPerBeat, quarterBpm,
+    auto points = constantTempoPoints(downTime, pickup * quartersPerBeat, quartersPerBeat, quarterBpm,
                                       ref.timeSigNum, ref.timeSigDenom);
     if (!validPoints(points))
         return 0;
@@ -1242,7 +1244,8 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
         params.bpm = ref.tempo;
         insertStretchMarkers(refTake, refItem, ref, params);
 
-        params.anchorTime += barsLater * barLen;
+        if (barsLater > 0)
+            params.anchorTime = downTime + barsLater * barLen;
         params.anchorSrc = beats[down].src;
         params.bpm = bpm;
         count = insertStretchMarkers(take, item, data, params);

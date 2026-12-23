@@ -7,7 +7,7 @@ local T = dofile(dir .. "lib.lua")
 local only = os.getenv("REABEAT_E2E_ONLY") or ""
 
 local function main()
-  T.log("REAPER " .. r.GetAppVersion() .. ", partial-measure flag " .. (r.GetSetTempoTimeSigMarkerFlag and "yes" or "no (lead-in fallback)"))
+  T.log("REAPER " .. r.GetAppVersion() .. ", partial-measure flag " .. (r.GetSetTempoTimeSigMarkerFlag and "yes" or "no (signature set by index)"))
   if not r.ReaBeat_Test_Apply then
     T.check("test hook registered", false, "ReaBeat not loaded or REABEAT_TEST_API=1 not set")
   else

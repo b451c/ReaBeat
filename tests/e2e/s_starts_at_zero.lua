@@ -34,4 +34,24 @@ return function(T)
   local item = T.open({ items = { { file = T.wav("al", b, 14), len = 14 } } })
   T.set(item, b, d, 100); T.apply(item, "action=match;target=120;align=1")
   T.near("s align, first downbeat 1.5: on a bar line", T.bar_distance(T.heard(item, 1.5)), 0, 1e-4)
+  -- the reference's downbeat is taken over by bar 1 (18 ms) and the slave starts one bar later
+  do
+    local b, d = T.beats(0.018, 0.4, 60, 2)
+    local b2, d2 = T.beats(0.76, 0.5, 60, 2)
+    local ref, slave = T.open({ items = { { file = T.wav("w1", {}, 25), len = 24.5 }, { file = T.wav("w2", {}, 32), len = 31 } } })
+    T.set(ref, b, d, 150, 6, 8); T.set(slave, b2, d2, 120, 6, 8)
+    T.apply(slave, "action=sync;ref=" .. T.guid(ref))
+    T.near("s sync, slave one bar later: downbeats on bar lines", T.max_dev(d2, function(t) return T.bar_distance(T.heard(slave, t)) end), 0, 0.001)
+  end
+  -- the slave has a longer pickup than fits before the reference's downbeat: the reference's own
+  -- pickup is on the grid all the same
+  do
+    local b, d = T.beats(0.067, 0.46, 50, 4, 2)
+    local b2, d2 = T.beats(0.1, 0.5, 50, 4, 3)
+    local ref, slave = T.open({ tempo = 110, items = { { file = T.wav("v1", {}, 24), len = 23 }, { file = T.wav("v2", {}, 26), len = 25 } } })
+    T.set(ref, b, d, 60 / 0.46); T.set(slave, b2, d2, 120)
+    T.apply(slave, "action=sync;ref=" .. T.guid(ref))
+    local lo, hi = T.rates(ref)
+    T.check("s sync, slave pickup does not fit: reference keeps its speed", lo > 0.99 and hi < 1.01, string.format("%.3f-%.3f", lo, hi))
+  end
 end
