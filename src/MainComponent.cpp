@@ -876,7 +876,9 @@ void MainComponent::timerCallback()
                 float beatTime = static_cast<float>(srcpos);
                 if (beatTime >= 0 && beatTime <= detection_.duration)
                     srcPositions.push_back(beatTime);
-                pairs.push_back({srcpos, pos});
+                // pos counts from the item start - shift it into the same
+                // source-absolute space the waveform view works in
+                pairs.push_back({srcpos, pos + takeOffset});
             }
             std::sort(srcPositions.begin(), srcPositions.end());
             waveformView.setReaperMarkers(srcPositions, pairs);

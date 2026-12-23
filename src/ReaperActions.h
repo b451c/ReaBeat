@@ -66,7 +66,8 @@ public:
     static bool deleteOneStretchMarker(MediaItem_Take* take, MediaItem* item,
                                         double src);
 
-    // Compute destination for a new marker by interpolating adjacent markers.
+    // Compute REAPER's marker pos (item-relative, see insertStretchMarkers)
+    // for a new marker by interpolating adjacent markers.
     static double interpolateDst(MediaItem_Take* take, double newSrc);
 
     // Get current project BPM.

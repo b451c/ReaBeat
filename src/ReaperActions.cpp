@@ -92,14 +92,15 @@ int ReaperActions::insertStretchMarkers(
     double itemPos = GetMediaItemInfo_Value(item, "D_POSITION");
     double halfBeat = (detectedBpm > 0) ? 60.0 / detectedBpm / 2.0 : 0.25;
 
-    // Coordinate conventions (empirically verified):
+    // Coordinate conventions (verified in REAPER with rendered audio):
     // - detection beat times are SOURCE-ABSOLUTE (detection reads the source
-    //   file from 0, independent of item trim), and stretch marker pos/srcpos
-    //   are also source coordinates - so srcpos = beat time DIRECTLY, with
-    //   no D_STARTOFFS term. Adding takeOffset here shifts every marker
-    //   D_STARTOFFS seconds past the actual transient on trimmed items.
-    // - timeline <-> pos conversion is the only place takeOffset appears:
-    //   timeline = itemPos + (pos - takeOffset) / playrate
+    //   file from 0, independent of item trim) and so is a stretch marker's
+    //   srcpos: srcpos = beat time DIRECTLY, with no D_STARTOFFS term.
+    // - a stretch marker's pos is NOT: it counts from the ITEM start (in take
+    //   time), so timeline = itemPos + pos / playrate and an unstretched
+    //   marker has pos = srcpos - takeOffset.
+    // All math below (Marker::dst) stays source-absolute, i.e. pos + takeOffset;
+    // takeOffset is subtracted only when the marker is written to REAPER.
 
     struct Marker { double src; double dst; };
     std::vector<Marker> markers;
@@ -308,7 +309,7 @@ int ReaperActions::insertStretchMarkers(
     int count = 0;
     for (const auto& m : markers)
     {
-        int idx = SetTakeStretchMarker(take, -1, m.dst, &m.src);
+        int idx = SetTakeStretchMarker(take, -1, m.dst - takeOffset, &m.src);
         if (idx >= 0) ++count;
     }
 
@@ -522,7 +523,8 @@ double ReaperActions::interpolateDst(MediaItem_Take* take, double newSrc)
     // its stretch offset - returning newSrc directly would create a ratio
     // discontinuity on a stretched take.
     int n = GetTakeNumStretchMarkers(take);
-    if (n < 1) return newSrc;
+    if (n < 1)
+        return newSrc - GetMediaItemTakeInfo_Value(take, "D_STARTOFFS");
 
     double prevSrc = -1e9, prevDst = -1e9;
     double nextSrc = 1e9, nextDst = 1e9;
