@@ -888,11 +888,11 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         snapped[anchor] = lines.at(0);
         // Beats nobody hears continue at the speed of the nearest audible segment:
         // whatever the grid does out there must not bend the edges of the item
-        auto continued = [&](size_t i, size_t near, size_t far)
+        auto continued = [&](size_t i, size_t nearIdx, size_t farIdx)
         {
-            const double speed = far < beats.size() && isAudible(beats[far], map) && isAudible(beats[near], map)
-                ? (snapped[near] - snapped[far]) / (beats[near].time - beats[far].time) : 1.0;
-            return snapped[near] + (beats[i].time - beats[near].time) * speed;
+            const double speed = farIdx < beats.size() && isAudible(beats[farIdx], map) && isAudible(beats[nearIdx], map)
+                ? (snapped[nearIdx] - snapped[farIdx]) / (beats[nearIdx].time - beats[farIdx].time) : 1.0;
+            return snapped[nearIdx] + (beats[i].time - beats[nearIdx].time) * speed;
         };
         const size_t none = beats.size();
         size_t edge = none, inner = none;
