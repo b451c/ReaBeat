@@ -63,6 +63,20 @@ public:
 
 static RadioLookAndFeel radioLookAndFeel;
 
+// --- Text helpers ---
+
+// REAPER and std::string carry UTF-8. juce::String's char* constructor expects
+// plain ASCII, and cutting a std::string by bytes can split a character.
+static juce::String fromUtf8(const std::string& s)
+{
+    return juce::String::fromUTF8(s.data(), static_cast<int>(s.size()));
+}
+
+static juce::String shortened(const juce::String& s, int maxChars)
+{
+    return s.length() > maxChars ? s.substring(0, maxChars - 3) + "..." : s;
+}
+
 // --- Background detection thread ---
 
 class MainComponent::DetectionThread : public juce::Thread
@@ -1045,15 +1059,14 @@ void MainComponent::updateSelectedItem()
     // Require an actual audio source - MIDI items and in-project sources have empty audioPath.
     bool hasAudio = !currentItem_.audioPath.empty();
 
-    std::string displayName = hasAudio ? currentItem_.name : std::string("[No audio source]");
-    if (displayName.length() > 40)
-        displayName = displayName.substr(0, 37) + "...";
+    juce::String displayName = hasAudio ? shortened(fromUtf8(currentItem_.name), 40)
+                                        : juce::String("[No audio source]");
 
     int mins = static_cast<int>(currentItem_.duration) / 60;
     int secs = static_cast<int>(currentItem_.duration) % 60;
-    char info[128];
-    snprintf(info, sizeof(info), "%s  (%d:%02d)", displayName.c_str(), mins, secs);
-    sourceLabel.setText(info, juce::dontSendNotification);
+    char length[24];
+    snprintf(length, sizeof(length), "  (%d:%02d)", mins, secs);
+    sourceLabel.setText(displayName + juce::String(length), juce::dontSendNotification);
     sourceLabel.setColour(juce::Label::textColourId, hasAudio ? Colors::text : Colors::textDim);
     // While detecting, the button acts as Cancel - don't retitle/disable it
     // just because the selection changed under a running detection
@@ -1185,7 +1198,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     if (!result.error.empty())
     {
-        setStatus(result.error, Colors::error);
+        setStatus(fromUtf8(result.error), Colors::error);  // may contain a file path
         return;
     }
 
@@ -1200,11 +1213,9 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
             cacheInfo_[forGuid] = {forName, result.tempo, result.confidence, 0.0};
             rebuildMatchRefCombo();
         }
-        char msg[160];
-        snprintf(msg, sizeof(msg),
-                 "Detection of '%s' finished (cached) - re-select it to view",
-                 forName.c_str());
-        setStatus(msg, Colors::warning);
+        setStatus("Detection of '" + shortened(fromUtf8(forName), 40)
+                      + "' finished (cached) - re-select it to view",
+                  Colors::warning);
         return;
     }
 
@@ -1968,15 +1979,10 @@ void MainComponent::rebuildMatchRefCombo()
         if (guid == currentItem_.guid) continue;
 
         // Shorten name for display
-        std::string displayName = info.name;
-        if (displayName.length() > 28)
-            displayName = displayName.substr(0, 25) + "...";
-
-        char label[128];
-        snprintf(label, sizeof(label), "%s %.1f BPM %d%%",
-                 displayName.c_str(), info.tempo,
+        char tempo[48];
+        snprintf(tempo, sizeof(tempo), " %.1f BPM %d%%", info.tempo,
                  static_cast<int>(info.confidence * 100));
-        matchRefCombo.addItem(label, id);
+        matchRefCombo.addItem(shortened(fromUtf8(info.name), 28) + juce::String(tempo), id);
         matchRefGuids_.push_back(guid);
         ++id;
     }
