@@ -5,11 +5,14 @@
 #include "OrtRuntime.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <locale>
 #include <map>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 
@@ -29,18 +32,25 @@ int error(const std::string& message)
     return -1;
 }
 
-std::vector<float> parseCsv(const char* csv)
+// Independent of the C locale; rejects "nan", "inf", overflow and trailing text.
+bool parseNumber(const std::string& text, double& value)
 {
-    std::vector<float> out;
-    for (const char* p = csv ? csv : ""; *p;)
+    std::istringstream in(text);
+    in.imbue(std::locale::classic());
+    return (in >> value) && (in >> std::ws).eof() && std::isfinite(static_cast<float>(value));
+}
+
+bool parseCsv(const char* csv, std::vector<float>& out)
+{
+    std::istringstream in(csv ? csv : "");
+    for (std::string token; std::getline(in, token, ',');)
     {
-        char* end = nullptr;
-        const double v = std::strtod(p, &end);
-        if (end == p) { ++p; continue; }  // separator
-        out.push_back(static_cast<float>(v));
-        p = end;
+        double value = 0;
+        if (!parseNumber(token, value))
+            return false;
+        out.push_back(static_cast<float>(value));
     }
-    return out;
+    return true;
 }
 
 std::map<std::string, std::string> parseSpec(const char* spec)
@@ -75,10 +85,11 @@ bool choose(const std::map<std::string, std::string>& spec, const char* key,
     return true;
 }
 
-double number(const std::map<std::string, std::string>& spec, const char* key, double fallback)
+// Leaves value alone if the key is absent; false = not a number.
+bool number(const std::map<std::string, std::string>& spec, const char* key, double& value)
 {
     const auto it = spec.find(key);
-    return it == spec.end() ? fallback : std::atof(it->second.c_str());
+    return it == spec.end() || parseNumber(it->second, value);
 }
 
 // --- ReaBeat_Test_SetBeats ---
@@ -90,9 +101,10 @@ int setBeats(MediaItem* item, const char* beatsCsv, const char* downbeatsCsv,
     if (!take)
         return error("SetBeats: invalid item");
     BeatData data;
-    data.beats = parseCsv(beatsCsv);
-    data.downbeats = parseCsv(downbeatsCsv);
-    data.tempo = static_cast<float>(bpm);
+    if (!parseCsv(beatsCsv, data.beats) || !parseCsv(downbeatsCsv, data.downbeats)
+        || !std::isfinite(bpm) || bpm < 0)
+        return error("SetBeats: not a number");
+    data.tempo = bpm;
     data.timeSigNum = timeSigNum > 0 ? timeSigNum : 4;
     data.timeSigDenom = timeSigDenom > 0 ? timeSigDenom : 4;
     const int count = static_cast<int>(data.beats.size());
@@ -145,11 +157,14 @@ int apply(MediaItem* item, const char* specText)
          {"beats", ReaperActions::kVariableBeats}}, o.tempoMode);
     if (!ok)
         return error("Apply: unknown action or option in spec");
-    o.strength = number(spec, "strength", 100) / 100.0;
-    o.downbeatsOnly = number(spec, "downbeatsOnly", 0) != 0;
-    o.alignDownbeat = number(spec, "align", 0) != 0;
-    o.targetBpm = number(spec, "target", 0);
-    o.userBpm = number(spec, "userBpm", 0);
+    double strength = 100, downbeatsOnly = 0, align = 0;
+    if (!number(spec, "strength", strength) || !number(spec, "downbeatsOnly", downbeatsOnly)
+        || !number(spec, "align", align) || !number(spec, "target", o.targetBpm)
+        || !number(spec, "userBpm", o.userBpm))
+        return error("Apply: not a number in spec");
+    o.strength = strength / 100.0;
+    o.downbeatsOnly = downbeatsOnly != 0;
+    o.alignDownbeat = align != 0;
 
     Reference ref;
     if (o.action == Action::kSync)

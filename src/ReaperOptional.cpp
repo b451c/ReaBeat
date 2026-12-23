@@ -13,6 +13,7 @@ void loadReaperOptionalApi(void* (*getFunc)(const char*))
     if (!getFunc)
         return;
     resolve(g_reaperOptional.GetSetTempoTimeSigMarkerFlag, getFunc, "GetSetTempoTimeSigMarkerFlag");
+    resolve(g_reaperOptional.GetSetProjectInfo, getFunc, "GetSetProjectInfo");
     resolve(g_reaperOptional.projectconfig_var_getoffs, getFunc, "projectconfig_var_getoffs");
     resolve(g_reaperOptional.projectconfig_var_addr, getFunc, "projectconfig_var_addr");
 }
