@@ -104,6 +104,7 @@ add_library(reaper_reabeat SHARED ${REABEAT_SOURCES})
 target_link_libraries(reaper_reabeat PRIVATE
   juce::juce_gui_basics
   juce::juce_gui_extra
+  juce::juce_cryptography
   juce::juce_audio_formats
   ReaBeatResources
 )

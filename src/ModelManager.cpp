@@ -1,10 +1,16 @@
 #include "ModelManager.h"
 #include <juce_core/juce_core.h>
+#include <juce_cryptography/juce_cryptography.h>
 
 #ifdef _WIN32
   #include <windows.h>
 #else
   #include <dlfcn.h>
+#endif
+
+#ifndef REABEAT_MODEL_URL
+#define REABEAT_MODEL_URL \
+    "https://github.com/b451c/ReaBeat/releases/download/v2.0.0-model/beat_this_final0.onnx"
 #endif
 
 // Resolve the directory containing this plugin binary. Used to look for
@@ -35,46 +41,68 @@ std::string ModelManager::getModelDir()
     return home.getChildFile(".reabeat").getChildFile("models").getFullPathName().toStdString();
 }
 
-// A candidate model file counts only when its size is plausible; a
-// truncated portable file must not shadow a good downloaded one.
-static bool isPlausibleModelFile(const juce::File& f)
+// A truncated portable file must not shadow a good downloaded one
+static bool hasPlausibleSize(const juce::File& f)
 {
     if (!f.existsAsFile())
         return false;
-    auto size = f.getSize();
-    return size >= static_cast<juce::int64>(ModelManager::kExpectedSizeMin)
-        && size <= static_cast<juce::int64>(ModelManager::kExpectedSizeMax);
+    const auto size = f.getSize();
+    return size >= ModelManager::kPlausibleSizeMin && size <= ModelManager::kPlausibleSizeMax;
 }
 
-std::string ModelManager::getModelPath()
+static juce::File managedModelFile()
 {
-    // Search order:
-    //   1. Plugin directory (portable: UserPlugins/beat_this_final0.onnx)
-    //   2. Plugin directory / "ReaBeat" / "models" subfolder (organized portable)
-    //   3. ~/.reabeat/models/ (auto-download default)
-    auto pluginDir = getPluginDirectory();
+    return juce::File(juce::String::fromUTF8(ModelManager::getModelDir().c_str()))
+        .getChildFile(ModelManager::kModelFilename);
+}
+
+static bool isIntactFile(const juce::File& f)
+{
+    if (f.getSize() != ModelManager::kModelSize)
+        return false;
+    juce::FileInputStream file(f);
+    if (!file.openedOk())
+        return false;
+    juce::BufferedInputStream buffered(file, 1 << 20);  // the hash reads 64 bytes at a time
+    return juce::SHA256(buffered).toHexString() == ModelManager::kModelSha256;
+}
+
+std::vector<std::string> ModelManager::findModels()
+{
+    std::vector<juce::File> places;
+    const auto pluginDir = getPluginDirectory();
     if (pluginDir != juce::File())
     {
-        auto flat = pluginDir.getChildFile(kModelFilename);
-        if (isPlausibleModelFile(flat))
-            return flat.getFullPathName().toStdString();
-
-        auto sub = pluginDir.getChildFile("ReaBeat").getChildFile("models").getChildFile(kModelFilename);
-        if (isPlausibleModelFile(sub))
-            return sub.getFullPathName().toStdString();
+        places.push_back(pluginDir.getChildFile(kModelFilename));
+        places.push_back(pluginDir.getChildFile("ReaBeat").getChildFile("models").getChildFile(kModelFilename));
     }
+    places.push_back(managedModelFile());
 
-    auto home = juce::File(getModelDir()).getChildFile(kModelFilename);
-    if (isPlausibleModelFile(home))
-        return home.getFullPathName().toStdString();
-
-    return {};
+    std::vector<std::string> found;
+    for (auto& f : places)
+        if (hasPlausibleSize(f))
+            found.push_back(f.getFullPathName().toStdString());
+    return found;
 }
 
-bool ModelManager::isModelCached()
+bool ModelManager::isManagedCopy(const std::string& path)
 {
-    // getModelPath only returns size-validated candidates
-    return !getModelPath().empty();
+    return juce::File(juce::String::fromUTF8(path.c_str())) == managedModelFile();
+}
+
+bool ModelManager::isIntact(const std::string& path)
+{
+    return isIntactFile(juce::File(juce::String::fromUTF8(path.c_str())));
+}
+
+// --- Download ---
+
+void ModelDownload::cancel()
+{
+    cancelled_ = true;
+    const std::lock_guard<std::mutex> lock(streamLock_);
+    if (stream_)
+        stream_->cancel();
 }
 
 // Linux: JUCE loads libcurl on first use (JUCE_LOAD_CURL_SYMBOLS_LAZILY) and
@@ -96,103 +124,78 @@ static bool isNetworkAvailable()
 #endif
 }
 
-bool ModelManager::downloadModel(std::function<void(float)> progressCb,
-                                 std::function<bool()> shouldCancel)
+ModelDownload::Result ModelDownload::run(const std::function<void(float)>& onProgress)
 {
     if (!isNetworkAvailable())
-        return false;
+        return Result::networkError;
 
-    // Create directory
-    auto dir = juce::File(getModelDir());
-    if (!dir.exists())
-        dir.createDirectory();
+    const auto destFile = managedModelFile();
+    const auto dir = destFile.getParentDirectory();
+    if (!dir.isDirectory() && dir.createDirectory().failed())
+        return Result::diskError;
 
-    auto destFile = dir.getChildFile(kModelFilename);
+    // Left behind by a killed process. The age keeps a download that another
+    // REAPER instance is running right now.
+    for (auto& old : dir.findChildFiles(juce::File::findFiles, false,
+                                        juce::String(ModelManager::kModelFilename) + "*.part"))
+        if (old.getLastModificationTime() < juce::Time::getCurrentTime() - juce::RelativeTime::days(1))
+            old.deleteFile();
 
-    // Download into a temp file and rename into place only after full
-    // validation. Writing destFile directly is unsafe twice over:
-    // juce::FileOutputStream APPENDS to an existing file, so a leftover
-    // partial download (killed process) would grow into a size-plausible
-    // corrupt model; and a concurrent isModelCached() could see a
-    // half-written file as valid.
-    auto tempFile = dir.getChildFile(juce::String(kModelFilename) + ".part");
-    tempFile.deleteFile();
-
-    // Download URL - hosted on GitHub Releases
-    juce::URL url("https://github.com/b451c/ReaBeat/releases/download/v2.0.0-model/beat_this_final0.onnx");
-
-    // Use JUCE URL download with progress
-    auto inputStream = url.createInputStream(
-        juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-            .withConnectionTimeoutMs(30000)
-            .withStatusCode(nullptr));
-
-    if (!inputStream)
-        return false;
-
-    // Get content length for progress + completeness validation
-    auto contentLength = inputStream->getTotalLength();
-
-    auto outputStream = tempFile.createOutputStream();
-    if (!outputStream)
-        return false;
-
-    // Download in chunks
-    constexpr int kBufferSize = 65536;
-    juce::HeapBlock<char> buffer(kBufferSize);
-    juce::int64 totalRead = 0;
-
-    while (!inputStream->isExhausted())
+    // The final name only ever holds a complete, verified file. The temporary
+    // name is unique: two REAPER instances may download at the same time.
+    const auto tempFile = dir.getChildFile(juce::String(ModelManager::kModelFilename) + "."
+                                           + juce::Uuid().toString() + ".part");
+    struct TempCleanup
     {
-        if (shouldCancel && shouldCancel())
+        const juce::File& file;
+        ~TempCleanup() { file.deleteFile(); }
+    } cleanup{tempFile};
+
+    juce::WebInputStream* stream = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(streamLock_);
+        stream_ = std::make_unique<juce::WebInputStream>(juce::URL(REABEAT_MODEL_URL), false);
+        stream_->withConnectionTimeout(30000);
+        stream = stream_.get();
+    }
+    if (cancelled_) return Result::cancelled;
+    if (!stream->connect(nullptr) || stream->isError() || stream->getStatusCode() != 200)
+        return cancelled_ ? Result::cancelled : Result::networkError;
+
+    juce::int64 received = 0;
+    {
+        juce::FileOutputStream out(tempFile);
+        if (out.failedToOpen())
+            return Result::diskError;
+
+        constexpr int kBufferSize = 65536;
+        juce::HeapBlock<char> buffer(kBufferSize);
+        int lastPercent = -1;
+        while (!cancelled_)
         {
-            outputStream.reset();
-            tempFile.deleteFile();
-            return false;
+            const int n = stream->read(buffer.getData(), kBufferSize);
+            if (n <= 0) break;
+            received += n;
+            if (received > ModelManager::kModelSize) break;  // not our file
+            if (!out.write(buffer.getData(), static_cast<size_t>(n)))
+                return Result::diskError;
+
+            const int percent = static_cast<int>(received * 100 / ModelManager::kModelSize);
+            if (onProgress && percent != lastPercent)
+                onProgress(static_cast<float>(received) / static_cast<float>(ModelManager::kModelSize));
+            lastPercent = percent;
         }
-
-        auto bytesRead = inputStream->read(buffer.getData(), kBufferSize);
-        if (bytesRead <= 0)
-            break;
-
-        if (!outputStream->write(buffer.getData(), static_cast<size_t>(bytesRead)))
-        {
-            // Disk full or I/O error - a silent break here would leave a
-            // truncated file that can pass the size check below
-            outputStream.reset();
-            tempFile.deleteFile();
-            return false;
-        }
-        totalRead += bytesRead;
-
-        if (progressCb && contentLength > 0)
-            progressCb(static_cast<float>(totalRead) / static_cast<float>(contentLength));
+        out.flush();
+        if (out.getStatus().failed())
+            return Result::diskError;
     }
+    if (cancelled_) return Result::cancelled;
+    if (received < ModelManager::kModelSize) return Result::networkError;  // connection dropped
+    if (!isIntactFile(tempFile)) return Result::corrupt;
 
-    outputStream->flush();
-    bool writeOk = outputStream->getStatus().wasOk();
-    outputStream.reset();
-
-    // Validate: write status, completeness vs Content-Length (a dropped
-    // connection past 70 MB would otherwise pass the size range check),
-    // and plausible size
-    auto size = tempFile.getSize();
-    bool sizeOk = size >= static_cast<juce::int64>(kExpectedSizeMin)
-               && size <= static_cast<juce::int64>(kExpectedSizeMax);
-    bool complete = contentLength <= 0 || totalRead == contentLength;
-
-    if (!writeOk || !sizeOk || !complete)
-    {
-        tempFile.deleteFile();
-        return false;
-    }
-
-    destFile.deleteFile();
-    if (!tempFile.moveFileTo(destFile))
-    {
-        tempFile.deleteFile();
-        return false;
-    }
-
-    return true;
+    // Another instance may have finished first; on Windows its copy is then
+    // open in ONNX Runtime and cannot be replaced - and need not be
+    if (destFile.getSize() == ModelManager::kModelSize && isIntactFile(destFile))
+        return Result::ok;
+    return tempFile.replaceFileIn(destFile) ? Result::ok : Result::diskError;
 }

@@ -28,7 +28,12 @@ public:
     void setData(const std::vector<float>& peaks,  // RMS envelope (100/sec, 0-1)
                  const std::vector<float>& beats,
                  const std::vector<float>& downbeats,
-                 float duration);
+                 float duration,
+                 int meterId = 1);
+    // New bars for the same beats (time signature changed). Keeps zoom, mode
+    // and undo history; the change itself can be undone. meterId is the
+    // owner's name for the meter and comes back through onMeterRestored.
+    void setMeter(const std::vector<float>& downbeats, int meterId);
 
     void setItemInfo(double itemPos, double takeOffset, double playrate);
     // Set REAPER stretch markers for display + seek correction.
@@ -36,6 +41,8 @@ public:
     void setReaperMarkers(const std::vector<float>& srcPositions,
                           const std::vector<std::pair<double,double>>& pairs);
     void clear();
+    // The playhead timer runs only while active (window visible) and data is shown
+    void setActive(bool active);
     void zoomToFit();
 
     // Callback: playhead crossed a beat during playback (param: isDownbeat)
@@ -43,6 +50,12 @@ public:
 
     // Callback: user edited beats - receives updated beats and downbeats (beat mode)
     std::function<void(const std::vector<float>&, const std::vector<float>&)> onBeatsEdited;
+
+    // Undo/redo brought back beats of another meter; onBeatsEdited follows
+    std::function<void(int)> onMeterRestored;
+    // Cmd+Z / Cmd+Shift+Z, asked before the edit history. True = the owner
+    // undid (redid) something newer than the edits made here.
+    std::function<bool(bool redo)> onUndoRequested;
 
     // Callbacks: direct REAPER stretch marker editing (marker mode)
     std::function<void(float srcTime)> onMarkerAdd;
@@ -90,6 +103,8 @@ public:
     void timerCallback() override;
 
 private:
+    friend struct UiTestAccess;  // automated UI tests (TestUiHooks.cpp)
+
     // Audio data
     std::vector<float> peaks_;
     std::vector<float> beats_;       // mutable: user can edit
@@ -100,6 +115,8 @@ private:
     std::vector<StretchPair> stretchPairs_; // sorted by src
     float duration_ = 0;
     bool hasData_ = false;
+    bool active_ = false;
+    void updateTimer();
 
     // Item timeline (REAPER seek + playhead)
     double itemPos_ = 0;
@@ -153,7 +170,9 @@ private:
     double navStartViewStart_ = 0;
 
     // Undo/redo for beat edits
-    struct BeatSnapshot { std::vector<float> beats, downbeats; };
+    struct BeatSnapshot { std::vector<float> beats, downbeats; int meterId; };
+    int meterId_ = 1;
+    void restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to);
     std::vector<BeatSnapshot> undoStack_;
     std::vector<BeatSnapshot> redoStack_;
     static constexpr int kMaxUndo = 50;
@@ -164,6 +183,14 @@ private:
     double xToTime(float x) const;
     int findNearestBeat(float x, float maxDistPx = 8.0f) const;
     bool isBeatDownbeat(int beatIdx) const;
+    void repaintColumn(float x, float halfWidth = 2.0f);  // a full-height strip
+
+    // Suspected missing beats: intervals over 1.35x the median. Computed when
+    // needed after a change (gapsDirty_), not on every paint.
+    struct Gaps { float median = 0; std::vector<int> endBeats; };
+    const Gaps& gaps() const;
+    mutable Gaps gaps_;
+    mutable bool gapsDirty_ = true;
     void notifyBeatsEdited();
     double srcTimeToTimeline(double srcTime) const; // accounts for stretch markers
     double timelineToSrcTime(double timeline) const; // inverse (playhead)

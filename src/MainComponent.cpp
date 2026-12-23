@@ -1,7 +1,7 @@
 #include "MainComponent.h"
 #include "ReaperActions.h"
 #include "ActionRunner.h"
-#include "Meter.h"
+#include "MeterOverride.h"
 #include "ModelManager.h"
 #include "FilenameParser.h"
 #include "BinaryData.h"
@@ -66,6 +66,61 @@ public:
 
 static RadioLookAndFeel radioLookAndFeel;
 
+// --- Text helpers ---
+
+// REAPER and std::string carry UTF-8. juce::String's char* constructor expects
+// plain ASCII, and cutting a std::string by bytes can split a character.
+static juce::String fromUtf8(const std::string& s)
+{
+    return juce::String::fromUTF8(s.data(), static_cast<int>(s.size()));
+}
+
+static juce::String shortened(const juce::String& s, int maxChars)
+{
+    return s.length() > maxChars ? s.substring(0, maxChars - 3) + "..." : s;
+}
+
+// --- BPM fields ---
+
+// Accepts a decimal comma as well (typed or pasted "127,5" used to become
+// "1275") and stores it as a dot, so every reader of the field sees one format.
+class BpmInputFilter : public juce::TextEditor::InputFilter
+{
+public:
+    juce::String filterNewText(juce::TextEditor& ed, const juce::String& input) override
+    {
+        const auto selected = ed.getHighlightedText();
+        auto text = input.replaceCharacter(',', '.').retainCharacters("0123456789.");
+        if (ed.getText().containsChar('.') && !selected.containsChar('.'))
+            text = text.removeCharacters(".");
+        return text.substring(0, std::max(0, kMaxChars - ed.getTotalNumChars() + selected.length()));
+    }
+
+private:
+    static constexpr int kMaxChars = 8;
+};
+
+static constexpr double kMinBpm = 20.0;
+static constexpr double kMaxBpm = 999.0;
+
+// An empty field is fine: it means "use the detected / project tempo"
+static bool isUsableBpmText(const juce::String& text)
+{
+    if (text.trim().isEmpty()) return true;
+    const double v = text.getDoubleValue();
+    return v >= kMinBpm && v <= kMaxBpm;
+}
+
+static juce::String bpmText(double bpm) { return juce::String(bpm, 1); }
+
+// Manual time signatures; timeSigCombo id = index + 2 (1 = Auto)
+static constexpr TimeSignature kMeters[] = {{2, 4}, {3, 4}, {4, 4}, {6, 8}, {9, 8}, {12, 8}};
+
+static juce::String meterText(TimeSignature m)
+{
+    return juce::String(m.num) + "/" + juce::String(m.denom);
+}
+
 // --- Background detection thread ---
 
 class MainComponent::DetectionThread : public juce::Thread
@@ -116,48 +171,131 @@ private:
     BeatDetector& detector_;
 };
 
-class MainComponent::ModelDownloadThread : public juce::Thread
+class MainComponent::ModelThread : public juce::Thread
 {
 public:
-    ModelDownloadThread(MainComponent& owner)
-        : juce::Thread("ReaBeat Model Download"),
-          safeOwner_(&owner) {}
+    explicit ModelThread(MainComponent& owner)
+        : juce::Thread("ReaBeat Model"), safeOwner_(&owner), detector_(owner.beatDetector_) {}
+
+    ~ModelThread() override { stop(); }
+
+    // Also interrupts a hanging connection; stopThread() alone would time out
+    // and kill the thread in the middle of a network call
+    void stop()
+    {
+        signalThreadShouldExit();
+        download_.cancel();
+        stopThread(20000);
+    }
 
     void run() override
     {
-        bool ok = ModelManager::downloadModel([this](float progress)
-        {
-            auto safe = safeOwner_;
-            juce::MessageManager::callAsync([safe, progress]()
-            {
-                if (auto* owner = safe.getComponent())
-                {
-                    char msg[64];
-                    snprintf(msg, sizeof(msg), "Downloading model: %d%%",
-                             static_cast<int>(progress * 100));
-                    owner->progressValue = progress;
-                    owner->progressLabel.setText(msg, juce::dontSendNotification);
-                    owner->setStatus(msg, Colors::warning);
-                }
-            });
-        },
-        [this]() { return threadShouldExit(); });
+        juce::String error;
+        bool downloaded = false;
+        const bool ok = loadExisting(error) || (!threadShouldExit() && canDownload_ && fetch(error, downloaded));
 
-        auto safe = safeOwner_;
-        juce::MessageManager::callAsync([safe, ok]()
+        juce::MessageManager::callAsync([safe = safeOwner_, ok, downloaded, error]()
         {
             if (auto* owner = safe.getComponent())
-                owner->onModelDownloadComplete(ok);
+                owner->onModelThreadDone(ok, downloaded, error);
         });
     }
 
 private:
+    bool loadExisting(juce::String& error)
+    {
+        // Nothing can load without the runtime, so do not download a model either
+        if (!OrtRuntime::isUsable())
+        {
+            error = OrtRuntime::error();
+            canDownload_ = false;
+            return false;
+        }
+
+        for (auto& path : ModelManager::findModels())
+        {
+            if (threadShouldExit()) return false;
+            if (detector_.loadModel(path)) return true;
+
+            // A good file that does not load is not a file problem, and
+            // downloading it again would not help
+            if (ModelManager::isIntact(path))
+            {
+                error = "The model file is fine but ONNX Runtime could not load it";
+                canDownload_ = false;
+                return false;
+            }
+            // Damaged. Our own copy is replaced by a fresh download; a
+            // portable copy belongs to the user and stays as it is.
+            if (ModelManager::isManagedCopy(path))
+                juce::File(fromUtf8(path)).deleteFile();
+        }
+        return false;
+    }
+
+    bool fetch(juce::String& error, bool& downloaded)
+    {
+        reportProgress(0.0f);
+        const auto result = download_.run([this](float p) { reportProgress(p); });
+        switch (result)
+        {
+            case ModelDownload::Result::ok: break;
+            case ModelDownload::Result::cancelled: return false;
+            case ModelDownload::Result::networkError:
+                error = "Model download failed - check the internet connection";
+                return false;
+            case ModelDownload::Result::diskError:
+                error = "Model download failed - cannot write to " + fromUtf8(ModelManager::getModelDir());
+                return false;
+            case ModelDownload::Result::corrupt:
+                error = "Model download failed - the received file is damaged";
+                return false;
+        }
+        downloaded = true;
+        for (auto& path : ModelManager::findModels())
+            if (!threadShouldExit() && detector_.loadModel(path)) return true;
+        error = "The model was downloaded but ONNX Runtime could not load it";
+        return false;
+    }
+
+    void reportProgress(float progress)
+    {
+        juce::MessageManager::callAsync([safe = safeOwner_, progress]()
+        {
+            if (auto* owner = safe.getComponent())
+                owner->onModelDownloading(progress);
+        });
+    }
+
     juce::Component::SafePointer<MainComponent> safeOwner_;
+    BeatDetector& detector_;
+    ModelDownload download_;
+    bool canDownload_ = true;
 };
+
+// UI scale for a user who never chose one. Only Windows needs it: macOS sizes
+// are points already, and on Linux JUCE has its own display scale. A process
+// without DPI awareness reports 96 dpi here and is scaled by Windows itself.
+static float defaultUiScale()
+{
+#ifdef _WIN32
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);  // Windows 10 1607+
+    static const auto getDpi = reinterpret_cast<GetDpiForWindowFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
+    const float dpiScale = getDpi ? static_cast<float>(getDpi(GetMainHwnd())) / 96.0f : 1.0f;
+    float best = 1.0f;
+    for (float s : {1.25f, 1.5f, 2.0f})  // the largest menu entry that is not too big
+        if (s <= dpiScale + 0.01f) best = s;
+    return best;
+#else
+    return 1.0f;
+#endif
+}
 
 // --- Constructor ---
 
 MainComponent::MainComponent()
+    : icon_(juce::ImageFileFormat::loadFrom(BinaryData::icon_png, BinaryData::icon_pngSize))
 {
     // Header
     titleLabel.setText("ReaBeat", juce::dontSendNotification);
@@ -203,7 +341,7 @@ MainComponent::MainComponent()
         beatFlashing_ = true;
         beatFlashDownbeat_ = isDownbeat;
         beatFlashTime_ = juce::Time::getMillisecondCounter();
-        repaint();
+        repaintBeatDot();
     };
 
     waveformView.onBeatsEdited = [this](const std::vector<float>& beats,
@@ -211,6 +349,10 @@ MainComponent::MainComponent()
     {
         detection_.beats = beats;
         detection_.downbeats = downbeats;
+        if (meterId_ == 1) autoDownbeats_ = downbeats;
+        applyUndoPoint_.clear();  // the edit is newer than the last Apply
+        applyRedoPoint_.clear();
+        updateGrid();
 
         // Update beat/bar counts
         int bars = downbeats.empty() ? 0 : static_cast<int>(downbeats.size());
@@ -223,7 +365,14 @@ MainComponent::MainComponent()
         setStatus(msg, Colors::warning);
     };
 
-    waveformView.onApplyRequested = [this]() { applyAction(); };
+    waveformView.onMeterRestored = [this](int id)
+    {
+        setMeterFields(id);
+        updateUI();
+    };
+    waveformView.onUndoRequested = [this](bool redo) { return undoLastApply(redo); };
+
+    waveformView.onApplyRequested = [this]() { requestApply(); };
 
     // Marker edit mode callbacks: direct REAPER stretch marker manipulation.
     // Detection beat times ARE source positions (detection reads the source
@@ -295,23 +444,20 @@ MainComponent::MainComponent()
     bpmEditor.setColour(juce::TextEditor::backgroundColourId, Colors::inputBg);
     bpmEditor.setColour(juce::TextEditor::textColourId, Colors::accent);
     bpmEditor.setJustification(juce::Justification::centred);
-    bpmEditor.setInputRestrictions(8, "0123456789.");
+    bpmEditor.setInputFilter(new BpmInputFilter(), true);
     bpmEditor.onTextChange = [this]()
     {
-        float edited = bpmEditor.getText().getFloatValue();
-        bool wasVisible = bpmOriginalLabel.isVisible();
-        bool nowVisible = (edited > 0 && std::abs(edited - originalTempo_) > 0.05f);
-        if (nowVisible)
+        bpmEditor.applyColourToAllText(isUsableBpmText(bpmEditor.getText()) ? Colors::accent : Colors::error);
+        const auto text = bpmEditor.getText();
+        if (isUsableBpmText(text))
         {
-            char was[32];
-            snprintf(was, sizeof(was), "(was %.1f)", originalTempo_);
-            bpmOriginalLabel.setText(was, juce::dontSendNotification);
+            bpm_ = text.trim().isEmpty() ? detection_.tempo : text.getDoubleValue();
+            updateBpmHint();
         }
-        bpmOriginalLabel.setVisible(nowVisible);
-        // The layout reserves an extra row for the label - relayout on
-        // visibility change or the label overlaps the Action row
-        if (wasVisible != nowVisible)
-            resized();
+    };
+    bpmEditor.onFocusLost = [this]()
+    {
+        if (detected_ && bpmEditor.isEmpty()) setBpm(bpm_);
     };
     addChildComponent(bpmEditor);
 
@@ -321,7 +467,7 @@ MainComponent::MainComponent()
 
     setSessionTempoBtn.setColour(juce::TextButton::buttonColourId, Colors::buttonBg);
     setSessionTempoBtn.setColour(juce::TextButton::textColourOnId, Colors::accent);
-    setSessionTempoBtn.setTooltip("Set REAPER session tempo to detected BPM");
+    setSessionTempoBtn.setTooltip("Set the REAPER session tempo to this BPM");
     setSessionTempoBtn.addListener(this);
     addChildComponent(setSessionTempoBtn);
 
@@ -329,12 +475,8 @@ MainComponent::MainComponent()
     // Compound meters (6/8, 9/8, 12/8) are commonly detected as 4/4 - the
     // override recomputes downbeats from the chosen meter.
     timeSigCombo.addItem("Auto", 1);
-    timeSigCombo.addItem("2/4", 2);
-    timeSigCombo.addItem("3/4", 3);
-    timeSigCombo.addItem("4/4", 4);
-    timeSigCombo.addItem("6/8", 5);
-    timeSigCombo.addItem("9/8", 6);
-    timeSigCombo.addItem("12/8", 7);
+    for (int id = 2; id < 2 + static_cast<int>(std::size(kMeters)); ++id)
+        timeSigCombo.addItem(meterText(kMeters[id - 2]), id);
     timeSigCombo.setSelectedId(1, juce::dontSendNotification);
     timeSigCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
     timeSigCombo.setColour(juce::ComboBox::textColourId, Colors::text);
@@ -347,6 +489,8 @@ MainComponent::MainComponent()
     addChildComponent(beatCountLabel);
 
     confidenceLabel.setFont(juce::FontOptions(11.0f));
+    confidenceLabel.setTooltip("How much of the result was really detected at an even spacing. "
+                               "Lower means more filled-in or uneven beats: check them in the waveform first");
     addChildComponent(confidenceLabel);
 
     // Action mode - use custom LookAndFeel for radio circles
@@ -411,22 +555,8 @@ MainComponent::MainComponent()
                 matchRefSelection_[currentItem_.guid] = "";
         }
 
-        // Update target BPM
-        if (id == 1)
-        {
-            float projBpm = ReaperActions::getProjectBpm();
-            targetBpmEditor.setText(juce::String(projBpm, 1), false);
-        }
-        else if (id >= 2)
-        {
-            int idx = id - 2;
-            if (idx >= 0 && idx < static_cast<int>(matchRefGuids_.size()))
-            {
-                auto it = cacheInfo_.find(matchRefGuids_[idx]);
-                if (it != cacheInfo_.end())
-                    targetBpmEditor.setText(juce::String(it->second.tempo, 1), false);
-            }
-        }
+        targetTyped_ = false;
+        refreshTarget();
     };
     addChildComponent(matchRefCombo);
 
@@ -438,7 +568,15 @@ MainComponent::MainComponent()
     targetBpmEditor.setFont(juce::FontOptions(13.0f));
     targetBpmEditor.setColour(juce::TextEditor::backgroundColourId, Colors::inputBg);
     targetBpmEditor.setColour(juce::TextEditor::textColourId, Colors::text);
-    targetBpmEditor.setInputRestrictions(8, "0123456789.");
+    targetBpmEditor.setInputFilter(new BpmInputFilter(), true);
+    targetBpmEditor.onTextChange = [this]()
+    {
+        const auto text = targetBpmEditor.getText();
+        const bool usable = isUsableBpmText(text);
+        targetBpmEditor.applyColourToAllText(usable ? Colors::text : Colors::error);
+        targetTyped_ = text.trim().isNotEmpty();
+        if (targetTyped_ && usable) targetBpm_ = text.getDoubleValue();
+    };
     addChildComponent(targetBpmEditor);
 
     alignCheckbox.setToggleState(true, juce::dontSendNotification);
@@ -524,7 +662,8 @@ MainComponent::MainComponent()
     // Status
     statusLabel.setFont(juce::FontOptions(11.0f));
     statusLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    statusLabel.setJustificationType(juce::Justification::centredLeft);
+    statusLabel.setJustificationType(juce::Justification::topLeft);
+    statusLabel.setMinimumHorizontalScale(0.85f);
     addAndMakeVisible(statusLabel);
 
     // Tooltips
@@ -542,25 +681,36 @@ MainComponent::MainComponent()
     };
     addAndMakeVisible(tooltipCheckbox);
 
-    setSize(460, 660);
+    // Clicking a button, list or slider must not steal the keyboard: Space
+    // would press the button again instead of play/stop, and Enter would open
+    // the list instead of Apply. Focus stays here; keyPressed() handles it.
+    setWantsKeyboardFocus(true);
+    for (auto* child : getChildren())
+        if (dynamic_cast<juce::Button*>(child) || dynamic_cast<juce::ComboBox*>(child)
+            || dynamic_cast<juce::Slider*>(child))
+            child->setWantsKeyboardFocus(false);
 
-    // Restore persisted UI scale (flark / 4K-display request)
-    if (GetExtState)
+    // Return / Escape finish typing and give the shortcuts back
+    for (auto* field : {&bpmEditor, &targetBpmEditor})
     {
-        const char* s = GetExtState("ReaBeat", "uiscale");
-        if (s && s[0])
-        {
-            float f = static_cast<float>(atof(s));
-            if (f >= 1.0f && f <= 2.0f && f != 1.0f)
-            {
-                uiScale_ = f;
-                setTransform(juce::AffineTransform::scale(uiScale_));
-            }
-        }
+        field->onReturnKey = [this]() { grabKeyboardFocus(); };
+        field->onEscapeKey = [this]() { grabKeyboardFocus(); };
     }
 
-    loadOrDownloadModel();
-    startTimer(200);
+    setSize(460, 660);
+
+    // The scale the user picked, otherwise one that fits the display
+    const char* savedScale = GetExtState("ReaBeat", "uiscale");
+    if (savedScale && savedScale[0])
+    {
+        const float f = static_cast<float>(atof(savedScale));
+        if (f >= 1.0f && f <= 2.0f)
+            uiScale_ = f;
+    }
+    else
+        uiScale_ = defaultUiScale();
+
+    startModelThread();
 }
 
 MainComponent::~MainComponent()
@@ -576,8 +726,7 @@ MainComponent::~MainComponent()
     stopTimer();
     if (detectionThread_)
         detectionThread_->stopThread(5000);
-    if (modelDownloadThread_)
-        modelDownloadThread_->stopThread(10000);
+    modelThread_.reset();
 }
 
 // --- Paint ---
@@ -619,9 +768,6 @@ void MainComponent::paint(juce::Graphics& g)
         int splashH = getHeight() - splashTop - 30;
         if (splashH < 100) return;
 
-        static auto icon = juce::ImageFileFormat::loadFrom(
-            BinaryData::icon_png, BinaryData::icon_pngSize);
-
         // Title
         juce::String title("ReaBeat");
         juce::String tagline("Neural beat detection for REAPER");
@@ -660,13 +806,13 @@ void MainComponent::paint(juce::Graphics& g)
         int cy = splashTop + (splashH - splashBlockH) * 2 / 5;  // slightly above center
 
         // Icon (drawn bigger, offset to compensate SVG padding)
-        if (icon.isValid())
+        if (icon_.isValid())
         {
             g.setOpacity(0.85f);
-            g.drawImage(icon,
+            g.drawImage(icon_,
                 static_cast<int>(blockX) - iconPad, cy - iconPad,
                 iconDraw, iconDraw,
-                0, 0, icon.getWidth(), icon.getHeight());
+                0, 0, icon_.getWidth(), icon_.getHeight());
             g.setOpacity(1.0f);
         }
 
@@ -692,6 +838,9 @@ void MainComponent::paint(juce::Graphics& g)
 }
 
 // --- Layout ---
+
+static constexpr int kStatusH = 28;   // two lines: warnings can be long
+static constexpr int kMinWaveH = 60;
 
 void MainComponent::resized()
 {
@@ -719,28 +868,27 @@ void MainComponent::resized()
     // detection - model-load and download errors land in statusLabel and
     // would otherwise render into a zero-size (invisible) label.
     {
-        int statusY = std::max(y + 40, area.getBottom() - 14);
-        statusLabel.setBounds(area.getX(), statusY, w - 76, 14);
+        int statusY = std::max(y + 40, area.getBottom() - kStatusH);
+        statusLabel.setBounds(area.getX(), statusY, w - 76, kStatusH);
         tooltipCheckbox.setBounds(area.getRight() - 72, statusY - 2, 72, 16);
     }
 
     if (!detected_) return;
 
-    // Fixed space for controls below waveform (worst-case: stretch markers options)
-    // Using constant so waveform height stays stable when switching action modes
-    int controlsH = 6    // gap after waveform
-                   + 32   // BPM row
-                   + 26   // Action label
-                   + 112  // 4 radio buttons (28 * 4)
-                   + 90   // worst-case options (stretch: 30+30+30)
-                   + 16   // gap before Apply
-                   + 30   // Apply button
-                   + 38;  // gap + status row
-    int statusH = 0;     // status is now relative to Apply, not bottom
+    // Everything below the waveform, for the mode with the most options
+    // (stretch markers). A constant, so the waveform keeps its height when the
+    // mode changes. Must match the steps below.
+    constexpr int controlsH = 6                    // gap after the waveform
+                            + 32 + 14              // BPM row, "(was X)" row
+                            + 26                   // "Action"
+                            + 4 * 28               // radio buttons
+                            + 30 + 28 + 28 + 30    // stretch marker options
+                            + 8 + 32               // gap, Apply
+                            + kStatusH;
 
-    // Waveform fills remaining space (min 100px)
-    int waveH = area.getBottom() - y - controlsH - statusH;
-    if (waveH < 100) waveH = 100;
+    // The waveform takes the rest. It gives way first when the window is low:
+    // Apply and the status must stay reachable.
+    const int waveH = std::max(kMinWaveH, area.getBottom() - y - controlsH);
 
     waveformView.setBounds(area.getX(), y, w, waveH);
     y += waveH + 6;
@@ -830,16 +978,32 @@ void MainComponent::resized()
     applyButton.setBounds(area.getX(), y, w, 28);
 
     // Status (pinned to bottom edge, with minimum gap below Apply)
-    int statusY = std::max(y + 32, area.getBottom() - 14);
-    statusLabel.setBounds(area.getX(), statusY, w - 76, 14);
+    int statusY = std::max(y + 32, area.getBottom() - kStatusH);
+    statusLabel.setBounds(area.getX(), statusY, w - 76, kStatusH);
     tooltipCheckbox.setBounds(area.getRight() - 72, statusY - 2, 72, 16);
 }
 
 // --- Timer: poll selected item ---
 
+void MainComponent::setHostVisible(bool visible)
+{
+    if (visible == hostVisible_) return;
+    hostVisible_ = visible;
+    waveformView.setActive(visible);
+    if (visible)
+    {
+        startTimer(200);
+        timerCallback();  // show the current selection at once
+    }
+    else
+        stopTimer();
+}
+
 void MainComponent::timerCallback()
 {
     updateSelectedItem();
+    refreshDetectButton();
+    if (detected_) refreshTarget();  // the tempo map or the item may have changed
 
     // Keep waveform item position in sync (user may move item on timeline)
     if (detected_ && currentItem_.item && currentItem_.take)
@@ -917,7 +1081,7 @@ void MainComponent::timerCallback()
         if (elapsed >= 120)
         {
             beatFlashing_ = false;
-            repaint();
+            repaintBeatDot();
         }
     }
 
@@ -1000,15 +1164,14 @@ void MainComponent::updateSelectedItem()
     // Require an actual audio source - MIDI items and in-project sources have empty audioPath.
     bool hasAudio = !currentItem_.audioPath.empty();
 
-    std::string displayName = hasAudio ? currentItem_.name : std::string("[No audio source]");
-    if (displayName.length() > 40)
-        displayName = displayName.substr(0, 37) + "...";
+    juce::String displayName = hasAudio ? shortened(fromUtf8(currentItem_.name), 40)
+                                        : juce::String("[No audio source]");
 
     int mins = static_cast<int>(currentItem_.duration) / 60;
     int secs = static_cast<int>(currentItem_.duration) % 60;
-    char info[128];
-    snprintf(info, sizeof(info), "%s  (%d:%02d)", displayName.c_str(), mins, secs);
-    sourceLabel.setText(info, juce::dontSendNotification);
+    char length[24];
+    snprintf(length, sizeof(length), "  (%d:%02d)", mins, secs);
+    sourceLabel.setText(displayName + juce::String(length), juce::dontSendNotification);
     sourceLabel.setColour(juce::Label::textColourId, hasAudio ? Colors::text : Colors::textDim);
     // While detecting, the button acts as Cancel - don't retitle/disable it
     // just because the selection changed under a running detection
@@ -1023,57 +1186,7 @@ void MainComponent::updateSelectedItem()
             detectButton.setTooltip("Run neural beat detection on the selected audio item");
     }
 
-    auto it = cache_.find(guid);
-    if (it != cache_.end())
-    {
-        detection_ = it->second;
-        detected_ = true;
-        originalTempo_ = detection_.tempo;
-
-        // Restore the user's corrected BPM if one was saved
-        float restoredBpm = detection_.tempo;
-        auto infoIt = cacheInfo_.find(guid);
-        if (infoIt != cacheInfo_.end() && infoIt->second.tempo > 0)
-            restoredBpm = infoIt->second.tempo;
-
-        // The cached downbeats already reflect any meter override, so they
-        // double as the Auto snapshot after a restore (the pre-override
-        // neural downbeats are not persisted per item)
-        autoDownbeats_ = detection_.downbeats;
-        autoTimeSigNum_ = detection_.timeSigNum;
-        autoTimeSigDenom_ = detection_.timeSigDenom;
-        timeSigCombo.setSelectedId(
-            infoIt != cacheInfo_.end() ? infoIt->second.timeSigComboId : 1,
-            juce::dontSendNotification);
-        bpmEditor.setText(juce::String(restoredBpm, 1), false);
-        if (std::abs(restoredBpm - detection_.tempo) > 0.05f)
-        {
-            char was[32];
-            snprintf(was, sizeof(was), "(was %.1f)", detection_.tempo);
-            bpmOriginalLabel.setText(was, juce::dontSendNotification);
-            bpmOriginalLabel.setVisible(true);
-        }
-        else
-        {
-            bpmOriginalLabel.setVisible(false);
-        }
-
-        waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats, detection_.duration);
-        waveformView.setGridBpm(restoredBpm,
-            detection_.beats.empty() ? 0 : detection_.beats[0]);
-        {
-            auto* mi = static_cast<MediaItem*>(currentItem_.item);
-            auto* mt = static_cast<MediaItem_Take*>(currentItem_.take);
-            waveformView.setItemInfo(
-                GetMediaItemInfo_Value(mi, "D_POSITION"),
-                GetMediaItemTakeInfo_Value(mt, "D_STARTOFFS"),
-                GetMediaItemTakeInfo_Value(mt, "D_PLAYRATE"));
-        }
-        waveformView.setVisible(true);
-        updateUI();
-        setStatus("(cached)", Colors::textDim);
-    }
-    else
+    if (!showCachedResult())
     {
         detected_ = false;
         waveformView.clear();
@@ -1081,9 +1194,42 @@ void MainComponent::updateSelectedItem()
         showResults(false);
     }
 
+    targetTyped_ = false;
     rebuildMatchRefCombo();
     resized();
     repaint();
+}
+
+bool MainComponent::showCachedResult()
+{
+    const auto it = cache_.find(currentItem_.guid);
+    if (it == cache_.end()) return false;
+
+    detection_ = it->second;
+    detected_ = true;
+
+    auto& info = cacheInfo_[currentItem_.guid];
+    autoDownbeats_ = info.autoDownbeats;
+    autoTimeSigNum_ = info.autoTimeSigNum;
+    autoTimeSigDenom_ = info.autoTimeSigDenom;
+    setMeterFields(info.meterId);
+    setBpm(info.tempo > 0 ? info.tempo : detection_.tempo);
+
+    auto* item = static_cast<MediaItem*>(currentItem_.item);
+    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+    waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats,
+                         detection_.duration, meterId_);
+    waveformView.setItemInfo(GetMediaItemInfo_Value(item, "D_POSITION"),
+                             GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+                             GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
+    lastStretchMarkerCount_ = -1;
+    if (info.markerMode && GetTakeNumStretchMarkers(take) > 0)
+        waveformView.setMarkerEditMode(true);
+    waveformView.setVisible(true);
+    updateUI();
+    if (detection_.warning.empty()) setStatus("(cached)", Colors::textDim);
+    else setStatus("(cached) " + fromUtf8(detection_.warning), Colors::warning);
+    return true;
 }
 
 bool MainComponent::currentItemValid() const
@@ -1092,14 +1238,68 @@ bool MainComponent::currentItemValid() const
                                   static_cast<MediaItem_Take*>(currentItem_.take));
 }
 
-double MainComponent::displayedBpm() const
+void MainComponent::setBpm(double bpm)
 {
-    // The field shows one decimal. While it still shows the detected tempo, use
-    // the exact value - 0.05 BPM of rounding drifts by 0.1 s in 5 minutes.
-    const double shown = bpmEditor.getText().getDoubleValue();
-    if (shown <= 0 || std::abs(shown - detection_.tempo) < 0.051)
-        return detection_.tempo;
-    return shown;
+    bpm_ = bpm;
+    bpmEditor.setText(bpmText(bpm), false);
+    bpmEditor.applyColourToAllText(Colors::accent);
+    updateBpmHint();
+}
+
+void MainComponent::updateBpmHint()
+{
+    bpmEditor.setTooltip("Exact value: " + juce::String(bpm_, 3) + " BPM");
+    updateGrid();
+
+    const bool visible = std::abs(bpm_ - detection_.tempo) > 0.05;
+    if (visible)
+        bpmOriginalLabel.setText("(was " + bpmText(detection_.tempo) + ")", juce::dontSendNotification);
+    // The layout reserves an extra row for the label
+    const bool changed = visible != bpmOriginalLabel.isVisible();
+    bpmOriginalLabel.setVisible(visible);
+    if (changed) resized();
+}
+
+void MainComponent::updateGrid()
+{
+    waveformView.setGridBpm(static_cast<float>(bpm_),
+                            detection_.beats.empty() ? 0.0f : detection_.beats.front());
+}
+
+double MainComponent::projectTempo() const
+{
+    return ReaperActions::getProjectBpm();
+}
+
+void MainComponent::refreshTarget()
+{
+    const double project = projectTempo();
+    const auto label = "Project (" + bpmText(project) + " BPM)";
+    const int id = matchRefCombo.getSelectedId();
+    if (matchRefCombo.getItemText(matchRefCombo.indexOfItemId(1)) != label)
+    {
+        matchRefCombo.changeItemText(1, label);
+        if (id == 1) matchRefCombo.setSelectedId(1, juce::dontSendNotification);  // shows the new text
+    }
+
+    double target = project;
+    const int refIdx = id - 2;
+    if (refIdx >= 0 && refIdx < static_cast<int>(matchRefGuids_.size()))
+    {
+        const auto it = cacheInfo_.find(matchRefGuids_[static_cast<size_t>(refIdx)]);
+        if (it != cacheInfo_.end()) target = it->second.tempo;
+        targetTyped_ = false;
+    }
+    // Sync takes the tempo from the reference item, a typed one has no effect
+    targetBpmEditor.setEnabled(refIdx < 0);
+
+    if (targetTyped_ || targetBpmEditor.hasKeyboardFocus(true)) return;
+    targetBpm_ = target;
+    if (targetBpmEditor.getText() != bpmText(target))
+    {
+        targetBpmEditor.setText(bpmText(target), false);
+        targetBpmEditor.applyColourToAllText(Colors::text);
+    }
 }
 
 void MainComponent::saveCurrentItemState()
@@ -1117,15 +1317,16 @@ void MainComponent::saveCurrentItemState()
     cache_[currentItem_.guid] = detection_;
     // Preserve the user's BPM correction (/2, x2, typed) - restoring the raw
     // detection_.tempo would silently revert it on every click away and back
-    cacheInfo_[currentItem_.guid] = {currentItem_.name, static_cast<float>(displayedBpm()),
-                                     detection_.confidence, timeSigCombo.getSelectedId()};
+    cacheInfo_[currentItem_.guid] = {currentItem_.name, bpm_, detection_.confidence, meterId_,
+                                     autoDownbeats_, autoTimeSigNum_, autoTimeSigDenom_,
+                                     waveformView.isMarkerEditMode()};
 }
 
 // --- Detection ---
 
 void MainComponent::startDetection()
 {
-    if (currentItem_.audioPath.empty() || detecting_ || !currentItemValid())
+    if (!modelLoaded_ || currentItem_.audioPath.empty() || detecting_ || !currentItemValid())
         return;
 
     if (auto problem = ActionRunner::unsupportedSource(static_cast<MediaItem_Take*>(currentItem_.take));
@@ -1135,14 +1336,12 @@ void MainComponent::startDetection()
         return;
     }
 
+    saveCurrentItemState();  // comes back if the detection is cancelled or fails
     detecting_ = true;
     detected_ = false;
     progressValue = 0.0;
-    // The button doubles as Cancel while detection runs - the whole
-    // pipeline polls shouldCancel, so this is a clean cooperative stop
-    detectButton.setButtonText("Cancel");
-    detectButton.setTooltip("Cancel the running detection");
-    detectButton.setEnabled(true);
+    cancelRequested_ = false;
+    refreshDetectButton();
     waveformView.setVisible(false);
     showResults(false);
 
@@ -1170,9 +1369,14 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     progressBar->setVisible(false);
     progressLabel.setVisible(false);
-    detectButton.setButtonText("Detect Beats");
-    detectButton.setTooltip("Run neural beat detection on the selected audio item");
-    detectButton.setEnabled(modelLoaded_ && !currentItem_.audioPath.empty());
+    refreshDetectButton();
+
+    // No new result: the item keeps the one it had, with all manual edits
+    if (!result.error.empty() && forGuid == currentItem_.guid && !detected_ && currentItemValid())
+    {
+        showCachedResult();
+        refreshTarget();
+    }
 
     if (result.error == BeatDetector::kCancelledError)
     {
@@ -1182,7 +1386,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     if (!result.error.empty())
     {
-        setStatus(result.error, Colors::error);
+        setStatus(fromUtf8(result.error), Colors::error);  // may contain a file path
         return;
     }
 
@@ -1194,39 +1398,33 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
         if (!forGuid.empty())
         {
             cache_[forGuid] = result;
-            cacheInfo_[forGuid] = {forName, result.tempo, result.confidence};
+            cacheInfo_[forGuid] = {forName, result.tempo, result.confidence, 1,
+                                   result.downbeats, result.timeSigNum, result.timeSigDenom};
             rebuildMatchRefCombo();
         }
-        char msg[160];
-        snprintf(msg, sizeof(msg),
-                 "Detection of '%s' finished (cached) - re-select it to view",
-                 forName.c_str());
-        setStatus(msg, Colors::warning);
+        setStatus("Detection of '" + shortened(fromUtf8(forName), 40)
+                      + "' finished (cached) - re-select it to view",
+                  Colors::warning);
         return;
     }
 
     detection_ = result;
     detected_ = true;
-    originalTempo_ = result.tempo;
 
     // Snapshot the neural meter so the time-sig dropdown's Auto can
     // restore it after a manual override
     autoDownbeats_ = result.downbeats;
     autoTimeSigNum_ = result.timeSigNum;
     autoTimeSigDenom_ = result.timeSigDenom;
-    timeSigCombo.setSelectedId(1, juce::dontSendNotification);
+    setMeterFields(1);
 
-    bpmEditor.setText(juce::String(result.tempo, 1), false);
-    bpmOriginalLabel.setVisible(false);
+    setBpm(result.tempo);
 
     // Waveform with beat overlay + grid BPM for overlay
     waveformView.setData(result.peaks, result.beats, result.downbeats, result.duration);
-    waveformView.setGridBpm(result.tempo,
-        result.beats.empty() ? 0 : result.beats[0]);
     waveformView.setVisible(true);
 
-    float projBpm = ReaperActions::getProjectBpm();
-    targetBpmEditor.setText(juce::String(projBpm, 1), false);
+    targetTyped_ = false;
 
     // Check filename for BPM hint
     if (!currentItem_.name.empty())
@@ -1246,8 +1444,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     }
 
     // Save to cache info for "Match to:" dropdown
-    if (!currentItem_.guid.empty())
-        cacheInfo_[currentItem_.guid] = {currentItem_.name, result.tempo, result.confidence};
+    saveCurrentItemState();
     rebuildMatchRefCombo();
 
     updateUI();
@@ -1255,12 +1452,13 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     char status[128];
     snprintf(status, sizeof(status), "%zu beats, %.1f BPM (beat-this, %.1fs)",
              result.beats.size(), result.tempo, result.detectionTime);
-    setStatus(status, Colors::success);
+    if (result.warning.empty())
+        setStatus(status, Colors::success);
+    else
+        setStatus(juce::String(status) + " - " + fromUtf8(result.warning), Colors::warning);
 
     if (!currentItem_.guid.empty())
     {
-        cache_[currentItem_.guid] = result;
-
         // Evict oldest entries if cache exceeds limit (prevent unbounded memory growth)
         constexpr size_t kMaxCacheEntries = 50;
         if (cache_.size() > kMaxCacheEntries)
@@ -1298,9 +1496,25 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
 // --- Apply action ---
 
-static BeatData toBeatData(const DetectionResult& d, float tempo)
+bool MainComponent::checkBpmField(juce::TextEditor& field)
 {
-    return {d.beats, d.downbeats, tempo, d.timeSigNum, d.timeSigDenom};
+    if (isUsableBpmText(field.getText())) return true;
+    setStatus("BPM must be between 20 and 999", Colors::error);
+    field.grabKeyboardFocus();
+    return false;
+}
+
+void MainComponent::requestApply()
+{
+    if (!checkBpmField(bpmEditor)) return;
+    if (actionMode_ == kMatchTempo && !checkBpmField(targetBpmEditor)) return;
+    applyAction();
+}
+
+static BeatData toBeatData(const DetectionResult& d, double tempo)
+{
+    return {d.beats, d.downbeats, static_cast<decltype(BeatData::tempo)>(tempo),
+            d.timeSigNum, d.timeSigDenom};
 }
 
 void MainComponent::applyAction()
@@ -1309,7 +1523,7 @@ void MainComponent::applyAction()
         return;
 
     ActionRunner::Options options;
-    options.userBpm = displayedBpm();
+    options.userBpm = bpm_;
     ActionRunner::Reference reference;
     const ActionRunner::Reference* referencePtr = nullptr;
 
@@ -1322,10 +1536,7 @@ void MainComponent::applyAction()
             {
                 options.action = ActionRunner::Action::kMatchTempo;
                 options.alignDownbeat = alignCheckbox.getToggleState();
-                // Same rounding issue as in displayedBpm(): 0 = exact project tempo
-                const double target = targetBpmEditor.getText().getDoubleValue();
-                if (std::abs(target - ReaperActions::getProjectBpm()) >= 0.051)
-                    options.targetBpm = target;
+                options.targetBpm = targetTyped_ ? targetBpm_ : 0;  // 0 = project tempo
                 break;
             }
             options.action = ActionRunner::Action::kSync;
@@ -1387,7 +1598,43 @@ bool MainComponent::runAction(const ActionRunner::Options& options,
     setStatus(result.message, result.level == ActionRunner::Level::kSuccess ? Colors::success
                             : result.level == ActionRunner::Level::kWarning ? Colors::warning
                                                                             : Colors::error);
+    lastRun_ = options;
+    if (result.count > 0)
+    {
+        const char* point = Undo_CanUndo2(nullptr);
+        applyUndoPoint_ = point ? point : "";
+        applyRedoPoint_.clear();
+    }
     return result.count > 0;
+}
+
+bool MainComponent::undoLastApply(bool redo)
+{
+    auto& from = redo ? applyRedoPoint_ : applyUndoPoint_;
+    auto& to   = redo ? applyUndoPoint_ : applyRedoPoint_;
+    const char* point = redo ? Undo_CanRedo2(nullptr) : Undo_CanUndo2(nullptr);
+    if (from.empty() || !point || from != point) return false;
+
+    Main_OnCommand(redo ? 40030 : 40029, 0);
+    lastStretchMarkerCount_ = -1;  // show the new state on the next timer tick
+    to = from;
+    from.clear();
+    setStatus(redo ? "Redone: " + fromUtf8(to) : "Undone: " + fromUtf8(to), Colors::textDim);
+    return true;
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress& key)
+{
+    // Same shortcuts as in the waveform, wherever the focus is in the window
+    if (detected_)
+        return waveformView.keyPressed(key);
+
+    if (key.getKeyCode() == juce::KeyPress::spaceKey)
+    {
+        Main_OnCommand(40044, 0);  // Transport: Play/Stop
+        return true;
+    }
+    return false;
 }
 
 // --- Button callbacks ---
@@ -1402,41 +1649,34 @@ void MainComponent::buttonClicked(juce::Button* button)
             // pipeline's shouldCancel polling wind it down cooperatively
             if (detectionThread_)
                 detectionThread_->signalThreadShouldExit();
-            detectButton.setEnabled(false);  // re-enabled on completion
+            cancelRequested_ = true;  // disabled until completion
+            refreshDetectButton();
             setStatus("Cancelling...", Colors::warning);
             return;
         }
-        startDetection();
+        if (modelState_ == kModelFailed)
+            startModelThread();
+        else
+            startDetection();
     }
     else if (button == &applyButton)
-        applyAction();
+        requestApply();
     else if (button == &bpmHalfBtn || button == &bpmDoubleBtn)
     {
-        float bpm = bpmEditor.getText().getFloatValue();
-        if (bpm <= 0) return;
-
-        bpm = (button == &bpmHalfBtn) ? bpm / 2.0f : bpm * 2.0f;
-        // Repeated clicks must not run the BPM out of any musical range -
-        // downstream tempo map insertion has no clamp of its own
-        if (bpm < 20.0f || bpm > 999.0f) return;
-        bpmEditor.setText(juce::String(bpm, 1), false);
-
-        char was[32];
-        snprintf(was, sizeof(was), "(was %.1f)", originalTempo_);
-        bpmOriginalLabel.setText(was, juce::dontSendNotification);
-        bpmOriginalLabel.setVisible(true);
-        resized();
+        const double bpm = button == &bpmHalfBtn ? bpm_ / 2 : bpm_ * 2;
+        // Repeated clicks must not run the BPM out of any musical range
+        if (bpm >= kMinBpm && bpm <= kMaxBpm) setBpm(bpm);
     }
     else if (button == &setSessionTempoBtn)
     {
+        if (!checkBpmField(bpmEditor)) return;
         ActionRunner::Options options;
         options.action = ActionRunner::Action::kSetSession;
-        options.userBpm = displayedBpm();
+        options.userBpm = bpm_;
         if (runAction(options))
         {
-            targetBpmEditor.setText(juce::String(
-                Meter::toQuarterBpm(options.userBpm, detection_.timeSigDenom), 1), false);
-            rebuildMatchRefCombo();
+            targetTyped_ = false;
+            refreshTarget();
         }
     }
     else if (button == &metronomeBtn)
@@ -1456,7 +1696,8 @@ void MainComponent::buttonClicked(juce::Button* button)
         // Async: a synchronous modal loop would leave `this` dangling if
         // the window is destroyed while the menu is open (and the item
         // polling timer keeps mutating state under the modal loop)
-        menu.showMenuAsync(juce::PopupMenu::Options(), [](int choice)
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&supportButton),
+                           [](int choice)
         {
             juce::URL url;
             switch (choice)
@@ -1490,7 +1731,7 @@ void MainComponent::mouseDown(const juce::MouseEvent& e)
         scaleMenu.addItem(13, "200%", true, uiScale_ >= 1.75f);
         menu.addSubMenu("UI scale", scaleMenu);
 
-        menu.showMenuAsync(juce::PopupMenu::Options(),
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&titleLabel),
             [safe = juce::Component::SafePointer<MainComponent>(this)](int choice)
         {
             auto* self = safe.getComponent();
@@ -1508,8 +1749,6 @@ void MainComponent::mouseDown(const juce::MouseEvent& e)
 void MainComponent::setUiScale(float scale)
 {
     uiScale_ = juce::jlimit(1.0f, 2.0f, scale);
-    setTransform(uiScale_ == 1.0f ? juce::AffineTransform()
-                                  : juce::AffineTransform::scale(uiScale_));
     if (SetExtState)
     {
         char buf[16];
@@ -1618,13 +1857,14 @@ void MainComponent::updateUI()
 {
     if (!detected_) return;
 
-    // With Auto selected, show the detected meter as the combo's text
-    if (timeSigCombo.getSelectedId() <= 1)
-    {
-        char ts[16];
-        snprintf(ts, sizeof(ts), "%d/%d", detection_.timeSigNum, detection_.timeSigDenom);
-        timeSigCombo.setText(juce::String(ts), juce::dontSendNotification);
-    }
+    const TimeSignature autoMeter{autoTimeSigNum_, autoTimeSigDenom_};
+    timeSigCombo.changeItemText(1, "Auto (" + meterText(autoMeter) + ")");
+    // In Auto show just the meter. The trailing space keeps the combo from
+    // selecting the manual entry of the same name.
+    if (meterId_ == 1)
+        timeSigCombo.setText(meterText(autoMeter) + " ", juce::dontSendNotification);
+    else
+        timeSigCombo.setSelectedId(meterId_, juce::dontSendNotification);
 
     int bars = detection_.downbeats.empty() ? 0 : static_cast<int>(detection_.downbeats.size());
     char bc[64];
@@ -1650,71 +1890,41 @@ void MainComponent::updateUI()
 void MainComponent::setStatus(const juce::String& msg, juce::Colour colour)
 {
     statusLabel.setText(msg, juce::dontSendNotification);
+    statusLabel.setTooltip(msg);
     statusLabel.setColour(juce::Label::textColourId, colour);
 }
 
-void MainComponent::applyTimeSigSelection(int comboId)
+void MainComponent::setMeterFields(int meterId)
 {
-    if (!detected_)
-        return;
+    const bool manual = meterId >= 2 && meterId < 2 + static_cast<int>(std::size(kMeters));
+    meterId_ = manual ? meterId : 1;
+    const auto m = manual ? kMeters[meterId - 2] : TimeSignature{autoTimeSigNum_, autoTimeSigDenom_};
+    detection_.timeSigNum = m.num;
+    detection_.timeSigDenom = m.denom;
+}
 
-    struct MeterChoice { int num, den, beatsPerBar; };
-    // beatsPerBar counts DETECTED beats per bar: the model taps dotted
-    // quarters in compound meters, so 6/8 = 2 main beats, 9/8 = 3, 12/8 = 4
-    static const MeterChoice meters[] = {
-        {0, 0, 0},                        // index 0 unused (id 1 = Auto)
-        {2, 4, 2}, {3, 4, 3}, {4, 4, 4},  // ids 2-4
-        {6, 8, 2}, {9, 8, 3}, {12, 8, 4}, // ids 5-7
-    };
-
-    if (comboId <= 1)
+void MainComponent::applyTimeSigSelection(int meterId)
+{
+    if (!detected_ || meterId < 1) return;
+    if (meterId != meterId_)
     {
-        // Auto: restore the neural downbeats + detected meter
-        detection_.downbeats = autoDownbeats_;
-        detection_.timeSigNum = autoTimeSigNum_;
-        detection_.timeSigDenom = autoTimeSigDenom_;
-    }
-    else if (comboId - 1 < static_cast<int>(std::size(meters)))
-    {
-        const auto& m = meters[comboId - 1];
-        detection_.timeSigNum = m.num;
-        detection_.timeSigDenom = m.den;
+        const TimeSignature autoMeter{autoTimeSigNum_, autoTimeSigDenom_};
+        setMeterFields(meterId);
 
-        // Recompute downbeats as every Nth beat, anchored at the beat
-        // nearest the current first downbeat (respects manual edits)
-        std::vector<float> newDb;
-        if (!detection_.beats.empty())
-        {
-            size_t anchor = 0;
-            if (!detection_.downbeats.empty())
-            {
-                float target = detection_.downbeats[0];
-                float bestD = 1e9f;
-                for (size_t i = 0; i < detection_.beats.size(); ++i)
-                {
-                    float d = std::abs(detection_.beats[i] - target);
-                    if (d < bestD) { bestD = d; anchor = i; }
-                }
-            }
-            for (size_t i = anchor; i < detection_.beats.size();
-                 i += static_cast<size_t>(m.beatsPerBar))
-                newDb.push_back(detection_.beats[i]);
-        }
-        detection_.downbeats = std::move(newDb);
-    }
-    else
-        return;
+        // Beats may have been moved or deleted since the bars were noted
+        std::vector<float> bars;
+        for (float d : autoDownbeats_)
+            for (auto it = std::lower_bound(detection_.beats.begin(), detection_.beats.end(), d - 0.025f);
+                 it != detection_.beats.end() && *it <= d + 0.025f; ++it)
+                if (bars.empty() || *it > bars.back()) { bars.push_back(*it); break; }
 
-    if (!currentItem_.guid.empty())
-    {
-        auto it = cacheInfo_.find(currentItem_.guid);
-        if (it != cacheInfo_.end())
-            it->second.timeSigComboId = comboId;
-        cache_[currentItem_.guid] = detection_;
+        detection_.downbeats = MeterOverride::downbeats(detection_.beats, bars, autoMeter,
+            {detection_.timeSigNum, detection_.timeSigDenom});
+        applyUndoPoint_.clear();
+        applyRedoPoint_.clear();
+        waveformView.setMeter(detection_.downbeats, meterId_);
+        saveCurrentItemState();
     }
-
-    waveformView.setData(detection_.peaks, detection_.beats,
-                         detection_.downbeats, detection_.duration);
     updateUI();
 }
 
@@ -1724,16 +1934,7 @@ void MainComponent::rebuildMatchRefCombo()
     matchRefGuids_.clear();
 
     // First option: project tempo
-    char projLabel[64];
-    float projBpm = 0;
-    if (GetProjectTimeSignature2)
-    {
-        double bpm = 0, bpi = 0;
-        GetProjectTimeSignature2(nullptr, &bpm, &bpi);
-        projBpm = static_cast<float>(bpm);
-    }
-    snprintf(projLabel, sizeof(projLabel), "Project (%.1f BPM)", projBpm);
-    matchRefCombo.addItem(projLabel, 1);
+    matchRefCombo.addItem("Project", 1);  // refreshTarget() adds the tempo
 
     // Cached reference items (skip current item)
     int id = 2;
@@ -1742,15 +1943,10 @@ void MainComponent::rebuildMatchRefCombo()
         if (guid == currentItem_.guid) continue;
 
         // Shorten name for display
-        std::string displayName = info.name;
-        if (displayName.length() > 28)
-            displayName = displayName.substr(0, 25) + "...";
-
-        char label[128];
-        snprintf(label, sizeof(label), "%s %.1f BPM %d%%",
-                 displayName.c_str(), info.tempo,
+        char tempo[48];
+        snprintf(tempo, sizeof(tempo), " %.1f BPM %d%%", info.tempo,
                  static_cast<int>(info.confidence * 100));
-        matchRefCombo.addItem(label, id);
+        matchRefCombo.addItem(shortened(fromUtf8(info.name), 28) + juce::String(tempo), id);
         matchRefGuids_.push_back(guid);
         ++id;
     }
@@ -1765,80 +1961,103 @@ void MainComponent::rebuildMatchRefCombo()
             if (matchRefGuids_[i] == selIt->second)
             {
                 matchRefCombo.setSelectedId(i + 2, juce::dontSendNotification);
+                refreshTarget();
                 return;
             }
         }
     }
     matchRefCombo.setSelectedId(1, juce::dontSendNotification);
+    refreshTarget();
 }
 
-void MainComponent::loadOrDownloadModel()
+// --- Model ---
+
+void MainComponent::startModelThread()
 {
-    auto modelPath = ModelManager::getModelPath();
+    if (modelThread_) return;
+    modelState_ = kModelLoading;
+    modelError_.clear();
+    setStatus("Loading model...", Colors::textDim);
+    refreshDetectButton();
+    modelThread_ = std::make_unique<ModelThread>(*this);
+    modelThread_->startThread();
+}
 
-    if (!modelPath.empty())
-    {
-        if (beatDetector_.loadModel(modelPath))
-        {
-            modelLoaded_ = true;
-            setStatus("Ready", Colors::textDim);
-        }
-        else
-        {
-            setStatus(OrtRuntime::isUsable() ? "Failed to load model" : OrtRuntime::error(), Colors::error);
-        }
-        return;
-    }
-
-    // Download asynchronously so UI stays responsive
-    setStatus("Downloading model (79 MB)...", Colors::warning);
-    detectButton.setEnabled(false);
-    detectButton.setButtonText("Downloading model...");
-    detectButton.setTooltip("First-run download of the 79 MB neural network model");
-
-    progressValue = 0.0;
+void MainComponent::onModelDownloading(float progress)
+{
+    if (modelState_ != kModelLoading && modelState_ != kModelDownloading) return;
+    modelState_ = kModelDownloading;
+    progressValue = progress;
+    const auto msg = "Downloading model (79 MB): " + juce::String(static_cast<int>(progress * 100)) + "%";
     progressBar->setVisible(true);
-    progressLabel.setText("Downloading model: 0%", juce::dontSendNotification);
     progressLabel.setVisible(true);
-    resized();
-
-    modelDownloadThread_ = std::make_unique<ModelDownloadThread>(*this);
-    modelDownloadThread_->startThread();
+    progressLabel.setText(msg, juce::dontSendNotification);
+    setStatus(msg, Colors::warning);
+    refreshDetectButton();
 }
 
-void MainComponent::onModelDownloadComplete(bool ok)
+void MainComponent::onModelThreadDone(bool ok, bool downloaded, const juce::String& error)
 {
-    if (modelDownloadThread_)
-    {
-        // The thread posted this callback as its final statement; wait for
-        // run() to actually return before destroying the object
-        modelDownloadThread_->stopThread(2000);
-        modelDownloadThread_.reset();
-    }
-
-    // Always restore button label and hide progress UI after download attempt.
-    detectButton.setButtonText("Detect Beats");
+    modelThread_.reset();  // it posted this as its final statement
     progressBar->setVisible(false);
     progressLabel.setVisible(false);
 
+    modelLoaded_ = ok;
+    modelState_ = ok ? kModelReady : kModelFailed;
+    modelError_ = error;
     if (ok)
+        setStatus(downloaded ? "Model downloaded - Ready" : "Ready",
+                  downloaded ? Colors::success : Colors::textDim);
+    else
+        setStatus(error, Colors::error);
+    refreshDetectButton();
+}
+
+void MainComponent::refreshDetectButton()
+{
+    const bool hasAudio = !currentItem_.audioPath.empty();
+    juce::String text = "Detect Beats", tip;
+    bool enabled = false;
+
+    if (detecting_)
     {
-        auto modelPath = ModelManager::getModelPath();
-        if (!modelPath.empty() && beatDetector_.loadModel(modelPath))
-        {
-            modelLoaded_ = true;
-            setStatus("Model downloaded - Ready", Colors::success);
-            bool hasAudio = !currentItem_.audioPath.empty();
-            detectButton.setEnabled(!detecting_ && hasAudio);
-        }
-        else
-        {
-            setStatus(OrtRuntime::isUsable() ? "Model download OK but failed to load" : OrtRuntime::error(), Colors::error);
-        }
+        // The button doubles as Cancel: the pipeline polls for it, so this is
+        // a clean cooperative stop
+        text = "Cancel";
+        tip = "Cancel the running detection";
+        enabled = !cancelRequested_;
+    }
+    else if (modelState_ == kModelLoading)
+    {
+        text = "Loading model...";
+        tip = "Loading the neural network";
+    }
+    else if (modelState_ == kModelDownloading)
+    {
+        text = "Downloading...";
+        tip = "First-run download of the 79 MB neural network model";
+    }
+    else if (modelState_ == kModelFailed && !OrtRuntime::isUsable())
+    {
+        // It is loaded once per REAPER session, so trying again is pointless
+        tip = modelError_ + ", then restart REAPER";
+    }
+    else if (modelState_ == kModelFailed)
+    {
+        text = "Retry model";
+        tip = modelError_ + ". Click to try again, or place " + ModelManager::kModelFilename
+            + " in " + fromUtf8(ModelManager::getModelDir()) + " or next to the plugin and click.";
+        enabled = true;
     }
     else
     {
-        setStatus("Download failed. Place beat_this_final0.onnx in ~/.reabeat/models/ or next to the plugin",
-                  Colors::error);
+        tip = hasAudio ? "Run neural beat detection on the selected audio item"
+            : currentItem_.item ? "Selected item has no audio source (MIDI or empty)"
+                                : "Select an audio item in REAPER";
+        enabled = hasAudio;
     }
+
+    detectButton.setButtonText(text);
+    detectButton.setEnabled(enabled);
+    if (detectButton.getTooltip() != tip) detectButton.setTooltip(tip);
 }

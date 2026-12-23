@@ -8,6 +8,7 @@
 #include "DockableWindow.h"
 #include "ReaperOptional.h"
 #include "TestApi.h"
+#include "TestUiHooks.h"
 
 
 #include <cstring>
@@ -19,23 +20,26 @@ static std::unique_ptr<DockableWindow> g_window;
 static int g_cmdToggle = 0;
 static bool g_juceInitialised = false;
 
-// --- JUCE message pump ---
-// Pumps JUCE's internal message queue from REAPER's timer.
-// Needed for juce::MessageManager::callAsync, juce::Timer, repaint, etc.
-// Lightweight no-op when JUCE is not initialised.
+DockableWindow* getReaBeatWindow() { return g_window.get(); }
+
+// --- JUCE message pump (Linux only) ---
+// On Windows and macOS JUCE posts its messages to a hidden window / the main
+// run loop, so REAPER's own loop delivers them. Pumping there as well is not
+// just unnecessary: runDispatchLoopUntil pulls messages of the whole thread,
+// including REAPER's keyboard events, and dispatches them past REAPER's
+// accelerator handling (Space/Esc/F3 needed several presses).
+// On Linux nobody else reads JUCE's X11 connection and message queue, and the
+// pump touches nothing of REAPER's.
+#if defined(__linux__) || defined(__FreeBSD__)
+#define REABEAT_NEEDS_JUCE_PUMP 1
 
 static void juceMessagePump()
 {
-    // Pump ONLY while the plugin window exists and is visible.
-    // runDispatchLoopUntil pulls messages from the whole thread queue, so
-    // on Windows it can dispatch REAPER's own keyboard events past
-    // REAPER's accelerator handling (keys like Space/Esc/F3 appear to need
-    // several presses). Running unconditionally meant this kept happening
-    // forever after the window was closed - now the pump stops with the
-    // window and queued JUCE messages are delivered on next open.
+    // Only while the window is visible: queued messages wait for the next open
     if (g_juceInitialised && g_window && g_window->isVisible())
         juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
 }
+#endif
 
 // --- Action handler ---
 
@@ -110,6 +114,7 @@ static void onExit()
 
     if (g_juceInitialised)
     {
+        shutdownUiTestHooks();
         juce::shutdownJuce_GUI();
         g_juceInitialised = false;
     }
@@ -180,8 +185,9 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     if (!g_cmdToggle)
         return 0;
 
-    // Register timer for JUCE message pump (no-op while window hidden)
+#if REABEAT_NEEDS_JUCE_PUMP
     rec->Register("timer", (void*)(void(*)())juceMessagePump);
+#endif
 
     static gaccel_register_t accel = {{0, 0, 0}, "ReaBeat: Show/Hide Window"};
     accel.accel.cmd = static_cast<unsigned short>(g_cmdToggle);
@@ -195,6 +201,10 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     // Extensions > ReaBeat: Show/Hide Window
     rec->Register("hookcustommenu", (void*)onCustomMenu);
     AddExtensionsMainMenu();
+
+    // Automated UI tests only (REABEAT_TEST_API=1 in REAPER's environment)
+    if (uiTestHooksRequested())
+        registerUiTestHooks(rec);
 
     return 1;
 }

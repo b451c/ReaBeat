@@ -22,20 +22,36 @@ public:
     // Callback: UI scale changed - host window must re-fit the component
     std::function<void()> onUiScaleChanged;
 
-    // UI scale (1.0-2.0): rendered via setTransform, so all fonts, layout
-    // and mouse coordinates scale together. Persisted in REAPER ExtState.
+    // UI scale (1.0-2.0), persisted in REAPER ExtState. It is reported to JUCE
+    // as this window's desktop scale factor: painting, repaint regions, mouse
+    // positions, screen coordinates and popup menus then all use it. Do NOT
+    // use setTransform() for this - JUCE ignores a transform on the top-level
+    // component when it maps the mouse, so controls are painted in one place
+    // and clickable in another (GitHub issue #3).
     float getUiScale() const { return uiScale_; }
     void setUiScale(float scale);
+    float getDesktopScaleFactor() const override
+    {
+        return uiScale_ * juce::Desktop::getInstance().getGlobalScaleFactor();
+    }
+
+    // Polling and playhead timers run only while the window is on screen
+    void setHostVisible(bool visible);
 
     void paint(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    bool keyPressed(const juce::KeyPress& key) override;
     void timerCallback() override;
     void buttonClicked(juce::Button* button) override;
     void comboBoxChanged(juce::ComboBox* combo) override;
 
 private:
+    friend struct UiTestAccess;  // TestUiHooks.cpp
+
     // --- UI Components ---
+
+    juce::Image icon_;  // a member: a static image would outlive JUCE's shutdown
 
     // Header
     juce::Label titleLabel;
@@ -118,14 +134,28 @@ private:
     };
     ItemState currentItem_;
 
+    bool hostVisible_ = false;
     bool detecting_ = false;
     bool detected_ = false;
     DetectionResult detection_;
-    float originalTempo_ = 0;
+
+    // Exact BPM of the current item (detected beats per minute). The field only
+    // shows it: rounding to its one decimal would drift by 0.1 s in 5 minutes.
+    // Set by detection, cache restore, /2 and x2; by the text only when typed.
+    double bpm_ = 0;
+
+    // Match Tempo target. Follows the project / the reference item until the
+    // user types a value.
+    double targetBpm_ = 0;
+    bool targetTyped_ = false;
+
     float uiScale_ = 1.0f;
 
-    // Auto-detected meter snapshot so "Auto" in the time-sig dropdown can
-    // restore the neural downbeats after a manual override
+    // Time signature choice: 1 = Auto, else a timeSigCombo item. Kept here
+    // because the combo has no selected item while it shows the detected meter.
+    int meterId_ = 1;
+    // Bars of the detected meter, incl. manual edits made in Auto - "Auto"
+    // brings them back after another meter was chosen
     std::vector<float> autoDownbeats_;
     int autoTimeSigNum_ = 4;
     int autoTimeSigDenom_ = 4;
@@ -135,6 +165,7 @@ private:
     bool beatFlashDownbeat_ = false;
     uint32_t beatFlashTime_ = 0;
     int bpmRowY_ = 0;  // y position of BPM row, set in resized()
+    void repaintBeatDot() { repaint(2, bpmRowY_ + 6, 14, 14); }
 
     std::unordered_map<std::string, DetectionResult> cache_;
     int lastStretchMarkerCount_ = -1; // poll for REAPER stretch marker changes
@@ -143,9 +174,12 @@ private:
     // Reference item info for "Match to:" dropdown
     struct CachedItemInfo {
         std::string name;
-        float tempo;
-        float confidence;
-        int timeSigComboId = 1;        // 1 = Auto, else manual override
+        double tempo = 0;              // incl. the user's correction
+        float confidence = 0;
+        int meterId = 1;
+        std::vector<float> autoDownbeats;
+        int autoTimeSigNum = 4, autoTimeSigDenom = 4;
+        bool markerMode = false;       // stretch markers were being edited
     };
     std::unordered_map<std::string, CachedItemInfo> cacheInfo_;
     std::vector<std::string> matchRefGuids_;
@@ -155,18 +189,35 @@ private:
     class DetectionThread;
     std::unique_ptr<DetectionThread> detectionThread_;
 
-    class ModelDownloadThread;
-    std::unique_ptr<ModelDownloadThread> modelDownloadThread_;
-
     BeatDetector beatDetector_;
-    bool modelLoaded_ = false;
+
+    // The model is loaded (and downloaded when missing) on a worker thread;
+    // beatDetector_ belongs to that thread until modelState_ is kModelReady.
+    class ModelThread;
+    std::unique_ptr<ModelThread> modelThread_;
+    enum ModelState { kModelLoading, kModelDownloading, kModelReady, kModelFailed };
+    ModelState modelState_ = kModelLoading;
+    juce::String modelError_;
+    bool modelLoaded_ = false;      // same as modelState_ == kModelReady
+    // Undo point of the last Apply as REAPER names it. In beat mode Cmd+Z
+    // undoes the Apply only while it still is REAPER's newest undo point.
+    std::string applyUndoPoint_, applyRedoPoint_;
+
+    ActionRunner::Options lastRun_;    // for the UI test hooks
+
+    bool cancelRequested_ = false;  // Cancel clicked, detection still winding down
 
     // --- Methods ---
 
     void updateSelectedItem();
     bool currentItemValid() const;
-    // BPM field value; exact detected tempo while the field still shows it
-    double displayedBpm() const;
+    void setBpm(double bpm);           // state + field + "(was X)" hint
+    void updateBpmHint();
+    void updateGrid();                 // grid overlay in the waveform
+    // Session tempo that "Match to: Project" aims at - the one place that says
+    // which tempo that is; label, target field and Apply all follow it
+    double projectTempo() const;
+    void refreshTarget();              // label and target field, from the timer too
     // Remember edits, BPM, meter and reference choice of the current item
     void saveCurrentItemState();
     void startDetection();
@@ -175,19 +226,31 @@ private:
     void onDetectionComplete(const DetectionResult& result,
                              const std::string& forGuid,
                              const std::string& forName);
+    // User entry point (Apply button, Enter): validates the fields, then applies
+    void requestApply();
     void applyAction();
+    // False (with a status message) when the field holds a number outside 20-999
+    bool checkBpmField(juce::TextEditor& field);
     // Run on the current item and show the status. Returns true if anything changed.
     bool runAction(const ActionRunner::Options& options,
                    const ActionRunner::Reference* reference = nullptr);
     void updateUI();
     // Apply a time-sig dropdown selection: override meter + recompute
     // downbeats (or restore neural ones for Auto)
-    void applyTimeSigSelection(int comboId);
+    void applyTimeSigSelection(int meterId);
+    void setMeterFields(int meterId);  // meterId_ and the meter of detection_
+    // Show cache_[current item] as it was left (BPM, meter, marker mode)
+    bool showCachedResult();
+    bool undoLastApply(bool redo);
     void showResults(bool show);
     void setActionMode(ActionMode mode);
     void setStatus(const juce::String& msg, juce::Colour colour);
-    void loadOrDownloadModel();
-    void onModelDownloadComplete(bool ok);
+    void startModelThread();
+    void onModelDownloading(float progress);
+    void onModelThreadDone(bool ok, bool downloaded, const juce::String& error);
+    // Text, enabled state and tooltip of the Detect / Cancel / Retry button,
+    // derived from the state above - the only place that sets them for good
+    void refreshDetectButton();
 
     // Custom radio button painting
     void paintRadioButton(juce::Graphics& g, juce::ToggleButton& btn);

@@ -6,14 +6,7 @@
 # The vendor/ submodules must be present (PocketFFT and REAPER SDK headers).
 # With ONNX Runtime (vendor/onnxruntime, or set ORT_DIR) its loader is tested as well, and with the model
 # (default ~/.reabeat/models/, or set REABEAT_MODEL) the detector end to end.
-#
-# Windows, in a Visual Studio x64 prompt at the repository root, with onnxruntime.dll copied to the
-# current directory as reabeat_onnxruntime-x64.dll and REABEAT_MODEL set:
-#   cl /std:c++20 /O2 /EHsc /MT /DNOMINMAX /DREABEAT_HAS_ONNX=1 /DORT_API_MANUAL_INIT /DUNIT_TEST_DIR=\"tests/unit\"
-#      /Isrc /Itests/unit /Ivendor /Ivendor/reaper-sdk/sdk /Ivendor/WDL /Ivendor/WDL/WDL /I<onnxruntime>/include
-#      tests/unit/main.cpp tests/unit/reaper_api.cpp tests/unit/test_*.cpp src/Beat*.cpp src/DownbeatCleaner.cpp
-#      src/FilenameParser.cpp src/Inference*.cpp src/MelSpectrogram.cpp src/MeterOverride.cpp src/OrtRuntime.cpp
-#      src/Postprocessor.cpp src/Resampler.cpp src/TempoEstimator.cpp src/TimeSigDetector.cpp /Fe:unit.exe
+# Windows: run_windows.cmd.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
