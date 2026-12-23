@@ -151,6 +151,38 @@ function T.max_dev(list, fn)
   return worst
 end
 
+-- The grid at a time: distance to the nearest bar line, tempo, signature
+function T.grid(t)
+  local num, den, bpm = r.TimeMap_GetTimeSigAtTime(0, t + 1e-5)
+  return { off = T.bar_distance(t), bpm = bpm, sig = num .. "/" .. den }
+end
+
+-- Smallest and largest playback rate between two stretch markers (1 = unchanged)
+function T.rates(item)
+  local m, lo, hi = T.stretch(item), 99, 0
+  for i = 2, #m do
+    local v = (m[i].src - m[i - 1].src) / (m[i].pos - m[i - 1].pos)
+    lo, hi = math.min(lo, v), math.max(hi, v)
+  end
+  return lo, hi
+end
+
+-- Project time at which a source time plays, from REAPER's stretch markers
+function T.heard(item, src)
+  local x, m = T.info(item), T.stretch(item)
+  local pos = src - x.offs
+  if #m > 0 then
+    local k = 1
+    while k < #m - 1 and m[k + 1].src <= src do k = k + 1 end
+    if src <= m[1].src or #m == 1 then pos = m[1].pos + src - m[1].src
+    elseif src >= m[#m].src then pos = m[#m].pos + src - m[#m].src
+    else pos = m[k].pos + (src - m[k].src) * (m[k + 1].pos - m[k].pos) / (m[k + 1].src - m[k].src) end
+  end
+  return x.pos + pos / x.rate
+end
+
+function T.guid(item) return select(2, r.GetSetMediaItemInfo_String(item, "GUID", "", false)) end
+
 -- Everything an action may change, as text
 function T.snapshot()
   local o = { "tracks " .. r.CountTracks(0), string.format("bpm %.6f", r.GetProjectTimeSignature2(0)) }

@@ -1,0 +1,37 @@
+-- (s) Items at project start: an item cannot begin before 0, and a computed start of a few
+-- hundredths of a millisecond below 0 must not push it a whole bar to the right.
+-- RED on bb3b773: Sync and Match + Align moved the item to about 2 s.
+return function(T)
+  for _, c in ipairs({ { 0.500, 119.99, 0.500, 120 }, { 0.500, 120, 0.505, 120 }, { 0.505, 120, 0.500, 120 }, { 0.500, 120, 0.500, 120 } }) do
+    local name = string.format("s sync, downbeats %.3f/%.3f, %g/%g BPM: ", table.unpack({ c[1], c[3], c[2], c[4] }))
+    local b, d = T.beats(c[1], 60 / c[2], 40, 4)
+    local b2, d2 = T.beats(c[3], 60 / c[4], 40, 4)
+    local ref, item = T.open({ items = { { file = T.wav("z1", b, 21), len = 21 }, { file = T.wav("z2", b2, 21), len = 21 } } })
+    T.set(ref, b, d, c[2]); T.set(item, b2, d2, c[4])
+    T.apply(item, "action=sync;ref=" .. T.guid(ref))
+    T.near(name .. "slave stays at the start", T.info(item).pos, 0, 0.0061)
+    T.near(name .. "beats coincide", T.max_dev(b, function(_, i) return T.heard(item, b2[i]) - T.heard(ref, b[i]) end), 0, 0.001)
+    T.near(name .. "downbeats on bar lines", T.max_dev(d2, function(t) return T.bar_distance(T.heard(item, t)) end), 0, 0.001)
+  end
+  for _, t0 in ipairs({ 0, 0.003, 0.020 }) do
+    local b, d = T.beats(t0, 0.6, 20, 4)
+    local file = T.wav("al", b, 13)
+    for _, marked in ipairs({ false, true }) do
+      local name = string.format("s align, first downbeat %.3f%s: ", t0, marked and ", with stretch markers" or "")
+      local item = T.open({ items = { { file = file, len = 13 } } })
+      T.set(item, b, d, 100)
+      if marked then T.apply(item, "action=stretch;quantize=off") end
+      T.apply(item, "action=match;target=120;align=1")
+      local x = T.info(item)
+      T.near(name .. "item stays at the start", x.pos, 0, 1e-6)
+      -- stretch markers count from the item start, so with them the lead-in cannot be cut
+      T.near(name .. "downbeat on bar 1", T.heard(item, t0), 0, marked and t0 or 1e-4)
+      T.near(name .. "same end of the source", x.offs + x.len * x.rate, 13, 1e-4)
+    end
+  end
+  -- a real deficit still moves to the next bar
+  local b, d = T.beats(1.5, 0.6, 20, 4)
+  local item = T.open({ items = { { file = T.wav("al", b, 14), len = 14 } } })
+  T.set(item, b, d, 100); T.apply(item, "action=match;target=120;align=1")
+  T.near("s align, first downbeat 1.5: on a bar line", T.bar_distance(T.heard(item, 1.5)), 0, 1e-4)
+end
