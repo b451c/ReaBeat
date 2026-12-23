@@ -7,6 +7,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DockableWindow.h"
+#include "TestUiHooks.h"
 
 #include <memory>
 
@@ -50,6 +51,8 @@ static void preloadOnnxRuntime()
 static std::unique_ptr<DockableWindow> g_window;
 static int g_cmdToggle = 0;
 static bool g_juceInitialised = false;
+
+DockableWindow* getReaBeatWindow() { return g_window.get(); }
 
 // --- JUCE message pump ---
 // Pumps JUCE's internal message queue from REAPER's timer.
@@ -121,6 +124,7 @@ static void onExit()
 
     if (g_juceInitialised)
     {
+        shutdownUiTestHooks();
         juce::shutdownJuce_GUI();
         g_juceInitialised = false;
     }
@@ -206,6 +210,10 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     rec->Register("hookcommand", (void*)onAction);
     rec->Register("toggleaction", (void*)toggleActionState);
     rec->Register("atexit", (void*)onExit);
+
+    // Automated UI tests only (REABEAT_TEST_API=1 in REAPER's environment)
+    if (uiTestHooksRequested())
+        registerUiTestHooks(rec);
 
     return 1;
 }

@@ -34,6 +34,8 @@ public:
     void comboBoxChanged(juce::ComboBox* combo) override;
 
 private:
+    friend struct UiTestAccess;  // TestUiHooks.cpp
+
     // --- UI Components ---
 
     // Header

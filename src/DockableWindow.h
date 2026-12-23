@@ -113,6 +113,7 @@ public:
     bool isVisible() const { return hwnd_ && IsWindowVisible(hwnd_); }
     bool isDocked() const { return isDocked_; }
     MainComponent* getContent() const { return content_.get(); }
+    HWND getHwnd() const { return hwnd_; }
 
     // Re-fit the JUCE component after a UI scale change
     void relayoutContent() { resizeJuceToFit(); }
