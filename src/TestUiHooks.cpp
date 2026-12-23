@@ -339,21 +339,20 @@ int uiClick(int x, int y, int button, int clicks)
 
     if (isCovered(x, y)) return 2;
 
+    // Point at it first
     g_lastHit = "none";
-    if (clicks <= 0)  // only point at it
+    if (!inject(*mc, pos, up, clock)) return 0;
+    if (auto* src = findSource())
+        g_lastHit = UiTestAccess::nameOf(*mc, src->getComponentUnderMouse());
+    if (g_lastHit == "none"
+        && mc->getLocalBounds().toFloat().contains(mc->getLocalPoint(nullptr, mc->getPeer()->localToGlobal(pos))))
     {
-        inject(*mc, pos, up, clock);
-        if (auto* src = findSource())
-            g_lastHit = UiTestAccess::nameOf(*mc, src->getComponentUnderMouse());
+        g_lastHit = "covered by a window that has just opened";
+        return 2;
     }
     for (int i = 0; i < clicks; ++i)
     {
         if (mc == nullptr || !inject(*mc, pos, up, clock)) return 0;
-        if (i == 0)
-        {
-            if (auto* src = findSource())
-                g_lastHit = UiTestAccess::nameOf(*mc, src->getComponentUnderMouse());
-        }
         if (!inject(*mc, pos, down, clock + 10)) return 0;
         if (mc == nullptr || !inject(*mc, pos, up, clock + 40)) return 0;
         clock += 120;
