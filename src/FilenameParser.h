@@ -15,6 +15,6 @@ class FilenameParser
 {
 public:
     // Parse BPM and meter from filename (not full path).
-    // Matches: "120bpm", "120_bpm", "BPM120", "4-4", "3/4", etc.
+    // Matches: "120bpm", "120_bpm", "128.5 bpm", "BPM120", "4-4", "3/4", etc.
     static FilenameHints parse(const std::string& filename);
 };
