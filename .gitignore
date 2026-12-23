@@ -42,6 +42,7 @@ docs/issue-analysis-*.md
 tests/*
 !tests/e2e/
 !tests/reaproof/
+!tests/unit/
 legacy/v1-lua/tests/
 __pycache__/
 
