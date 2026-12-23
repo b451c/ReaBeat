@@ -216,6 +216,29 @@ void uiState(char* buf, int bufSize)
     line.copyToUTF8(buf, static_cast<size_t>(bufSize));
 }
 
+// On Windows JUCE asks the system which window is at a point, so a window of
+// another program over ReaBeat swallows the click. Empty when nothing does.
+juce::String coveringWindow(int x, int y)
+{
+#ifdef _WIN32
+    HWND own = getReaBeatWindow()->getHwnd();
+    POINT pt{x, y};
+    ClientToScreen(own, &pt);
+    HWND top = WindowFromPoint(pt);
+    if (!top || top == own || IsChild(own, top)) return {};
+    wchar_t title[128] = L"";
+    GetWindowTextW(GetAncestor(top, GA_ROOT), title, 128);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(top, &pid);
+    return "covered by " + juce::String(pid == GetCurrentProcessId() ? "REAPER itself" : "pid " + juce::String((int)pid))
+         + " " + juce::String(title).replaceCharacters(";=", "  ");
+#else
+    juce::ignoreUnused(x, y);
+    return {};
+#endif
+}
+
+// Returns 1 when delivered, 2 when another window covers the point
 int uiClick(int x, int y, int button, int clicks)
 {
     juce::Component::SafePointer<MainComponent> mc(UiTestAccess::content());
@@ -232,6 +255,20 @@ int uiClick(int x, int y, int button, int clicks)
     // after the previous one in event time.
     static juce::int64 clock = 0;
     clock = std::max(clock + 5000, juce::Time::currentTimeMillis());
+
+    g_lastHit = coveringWindow(x, y);
+#ifdef _WIN32
+    if (g_lastHit.startsWith("covered by pid"))
+    {
+        // Bring our own window up once, without activating it. Only when needed:
+        // it can end up behind its owner, REAPER's main window, afterwards.
+        HWND root = GetAncestor(getReaBeatWindow()->getHwnd(), GA_ROOT);
+        for (HWND after : {HWND_TOPMOST, HWND_NOTOPMOST})
+            SetWindowPos(root, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        g_lastHit = coveringWindow(x, y);
+    }
+#endif
+    if (g_lastHit.isNotEmpty()) return 2;
 
     g_lastHit = "none";
     for (int i = 0; i < std::max(1, clicks); ++i)
@@ -264,6 +301,19 @@ int uiDock(int dock)
     auto* win = getReaBeatWindow();
     if (!UiTestAccess::content()) return 0;
     if (win->isDocked() != (dock != 0)) win->toggleDock();
+    return 1;
+}
+
+// Resizes the native window to a client size, like dragging its edge
+int uiResize(int w, int h)
+{
+    auto* win = getReaBeatWindow();
+    if (!UiTestAccess::content() || win->isDocked()) return 0;
+    RECT c{}, o{};
+    GetClientRect(win->getHwnd(), &c);
+    GetWindowRect(win->getHwnd(), &o);
+    SetWindowPos(win->getHwnd(), nullptr, 0, 0, (o.right - o.left) - (c.right - c.left) + w,
+                 (o.bottom - o.top) - (c.bottom - c.top) + h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     return 1;
 }
 
@@ -330,6 +380,7 @@ void* vaState(void** a, int n)    { if (n >= 2) uiState(static_cast<char*>(a[0])
 void* vaClick(void** a, int n)    { return fromInt(n >= 4 ? uiClick(toInt(a[0]), toInt(a[1]), toInt(a[2]), toInt(a[3])) : 0); }
 void* vaScale(void** a, int n)    { return fromInt(n >= 1 ? uiSetScale(toInt(a[0])) : 0); }
 void* vaDock(void** a, int n)     { return fromInt(n >= 1 ? uiDock(toInt(a[0])) : 0); }
+void* vaResize(void** a, int n)   { return fromInt(n >= 2 ? uiResize(toInt(a[0]), toInt(a[1])) : 0); }
 void* vaType(void** a, int n)     { return fromInt(n >= 1 ? uiType(static_cast<const char*>(a[0])) : 0); }
 void* vaSnapshot(void** a, int n) { return fromInt(n >= 1 ? uiSnapshot(static_cast<const char*>(a[0])) : 0); }
 } // namespace
@@ -355,6 +406,9 @@ void registerUiTestHooks(reaper_plugin_info_t* rec)
         {"API_ReaBeat_Test_UiDock", (void*)uiDock, "APIvararg_ReaBeat_Test_UiDock", (void*)vaDock,
          "APIdef_ReaBeat_Test_UiDock",
          "int\0int\0dock\0Test only: dock (1) or undock (0) the window."},
+        {"API_ReaBeat_Test_UiResize", (void*)uiResize, "APIvararg_ReaBeat_Test_UiResize", (void*)vaResize,
+         "APIdef_ReaBeat_Test_UiResize",
+         "int\0int,int\0width,height\0Test only: resize the floating window to a client size."},
         {"API_ReaBeat_Test_UiType", (void*)uiType, "APIvararg_ReaBeat_Test_UiType", (void*)vaType,
          "APIdef_ReaBeat_Test_UiType",
          "int\0const char*\0text\0Test only: type text into the focused field."},
