@@ -300,7 +300,7 @@ MainComponent::MainComponent()
         beatFlashing_ = true;
         beatFlashDownbeat_ = isDownbeat;
         beatFlashTime_ = juce::Time::getMillisecondCounter();
-        repaint();
+        repaintBeatDot();
     };
 
     waveformView.onBeatsEdited = [this](const std::vector<float>& beats,
@@ -1021,7 +1021,7 @@ void MainComponent::timerCallback()
         if (elapsed >= 120)
         {
             beatFlashing_ = false;
-            repaint();
+            repaintBeatDot();
         }
     }
 

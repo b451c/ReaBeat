@@ -145,6 +145,7 @@ private:
     bool beatFlashDownbeat_ = false;
     uint32_t beatFlashTime_ = 0;
     int bpmRowY_ = 0;  // y position of BPM row, set in resized()
+    void repaintBeatDot() { repaint(2, bpmRowY_ + 6, 14, 14); }
 
     std::unordered_map<std::string, DetectionResult> cache_;
     int lastStretchMarkerCount_ = -1; // poll for REAPER stretch marker changes

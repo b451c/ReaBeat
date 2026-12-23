@@ -168,6 +168,14 @@ private:
     double xToTime(float x) const;
     int findNearestBeat(float x, float maxDistPx = 8.0f) const;
     bool isBeatDownbeat(int beatIdx) const;
+    void repaintColumn(float x, float halfWidth = 2.0f);  // a full-height strip
+
+    // Suspected missing beats: intervals over 1.35x the median. Computed when
+    // needed after a change (gapsDirty_), not on every paint.
+    struct Gaps { float median = 0; std::vector<int> endBeats; };
+    const Gaps& gaps() const;
+    mutable Gaps gaps_;
+    mutable bool gapsDirty_ = true;
     void notifyBeatsEdited();
     double srcTimeToTimeline(double srcTime) const; // accounts for stretch markers
     double timelineToSrcTime(double timeline) const; // inverse (playhead)
