@@ -8,7 +8,7 @@ local U = dofile(os.getenv("REABEAT_E2E_DIR") .. "/ui_lib.lua")
 local OUT, SEP, NAME, WAV = U.OUT, U.SEP, U.NAME, U.WAV
 local log, check, state, nums, rect = U.log, U.check, U.state, U.nums, U.rect
 local sleep, waitFor, points, click, clickOn = U.sleep, U.waitFor, U.points, U.click, U.clickOn
-local detect, setMode, snapshot = U.detect, U.setMode, U.snapshot
+local detect, setMode, snapshot, reveal = U.detect, U.setMode, U.snapshot, U.reveal
 
 local function inside(px, py, r)
   return px >= r.x and px < r.x + r.w and py >= r.y and py < r.y + r.h
@@ -29,12 +29,6 @@ local function workAreaHeight()
 end
 
 -- ---- checks at one scale --------------------------------------------------
-
--- The layout needs about 526 logical pixels; on a low screen a large scale
--- cannot show everything
-local function tooLow(scale)
-  return nums(state().client)[2] / scale < 526
-end
 
 local function clicksHitControls(tag, scale)
   -- Detect: a click must start a detection (and a second one cancel it)
@@ -62,12 +56,11 @@ local function clicksHitControls(tag, scale)
   end
 
   if not check(tag .. " detection completes", detect(), state().status) then return end
-  if tooLow(scale) then log("SKIP  " .. tag .. " lower controls: the screen is too low"); return end
 
   -- Mode radios: the action mode must change
   for _, p in ipairs({ 1, 2, 3, 4, 5 }) do
     setMode("stretch", "2")
-    local pt = points(rect(state().tempomap))[p]
+    local pt = points(reveal("tempomap"))[p]
     click(pt[2], pt[3])
     local s = state()
     check(tag .. " Tempo Map radio " .. pt[1], s.mode == "1", "mode=" .. s.mode .. " hit=" .. s.hit)
@@ -78,7 +71,7 @@ local function clicksHitControls(tag, scale)
   -- Apply: REAPER itself must have stretch markers afterwards
   for i = 1, 5 do
     clearMarkers()
-    local pt = points(rect(state().apply))[i]
+    local pt = points(reveal("apply"))[i]
     click(pt[2], pt[3])
     check(tag .. " Apply " .. pt[1], markerCount() > 10, markerCount() .. " markers, hit=" .. state().hit)
   end
@@ -148,8 +141,7 @@ local function main()
     s = state()
     local r = rect(s.apply)
     c = nums(s.client)
-    if tooLow(scale) then log("SKIP  " .. tag .. " Apply is inside the window: the screen is too low")
-    else check(tag .. " Apply is inside the window", r and r.y + r.h <= c[2] and r.x + r.w <= c[1], tostring(s.apply) .. " in " .. s.client) end
+    check(tag .. " Apply is inside the window", r and r.y + r.h <= c[2] and r.x + r.w <= c[1], tostring(s.apply) .. " in " .. s.client)
     snapshot("scale-" .. pct)
   end
 
@@ -250,7 +242,7 @@ local function main()
   local c, p = nums(s.client), nums(s.peer)
   check("docked content covers the client area", math.abs(p[1] - c[1]) <= 1 and math.abs(p[2] - c[2]) <= 1, s.peer .. " vs " .. s.client)
   if detect() then
-    local r = rect(state().tempomap)
+    local r = reveal("tempomap")
     check("docked: stretch mode still selected", state().mode == "2", state().mode)
     local pt = r and points(r)[1]
     if check("docked 150%: radio is visible", r and r.y + r.h < c[2], tostring(state().tempomap)) then

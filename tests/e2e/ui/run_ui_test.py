@@ -52,8 +52,6 @@ def snapshot_checks(out):
             if rect == "-" or (control == "detect" and state.get("detectEnabled") == "0"):  # disabled = gray
                 continue
             x, y, w, h = map(float, rect.split(","))
-            if y + h > img.height:      # docked in a low docker
-                continue
             inner = [(x + w * f, y + 4) for f in (0.1, 0.5, 0.9)] + [(x + w * f, y + h - 4) for f in (0.1, 0.5, 0.9)]
             outer = [(x + w * 0.5, y - 5), (x + w * 0.5, y + h + 5)]
             good = all(gold(*p) for p in inner) and not any(gold(*p) for p in outer)
@@ -103,6 +101,7 @@ def main():
     ap.add_argument("--set", action="append", default=[], help="extra environment variable KEY=VALUE")
     ap.add_argument("--bpm", type=float, default=120, help="tempo of the generated test audio")
     ap.add_argument("--seconds", type=float, default=60, help="its length")
+    ap.add_argument("--dockheight", type=int, default=700, help="height of REAPER's docker")
     ap.add_argument("--licence", help="reaper-license.rk; without it the evaluation dialog covers the window")
     ap.add_argument("--extra-plugin", action="append", default=[])
     ap.add_argument("--timeout", type=int, default=600)
@@ -127,7 +126,7 @@ def main():
     novst = os.path.join(out, "novst")  # do not scan the plugins of this machine
     os.makedirs(novst)
     with open(os.path.join(prof, "reaper.ini"), "w") as f:
-        f.write("[reaper]\nverchk=0\nsplash=0\ndockheight=700\n"
+        f.write("[reaper]\nverchk=0\nsplash=0\ndockheight=%d\n" % a.dockheight
                 + "".join("%s=%s\n" % (k, novst) for k in ("vstpath", "vstpath64", "vstpath_arm64")) +
                 "linux_audio_mode=2\nlinux_audio_srate=44100\nlinux_audio_bsize=512\n"
                 "linux_audio_nch_in=2\nlinux_audio_nch_out=2\n"
