@@ -7,7 +7,7 @@ Thank you for considering contributing to ReaBeat! Here's how you can help.
 ### Prerequisites
 - C++20 compiler (Clang 14+, GCC 12+, MSVC 2022+)
 - CMake 3.22+
-- ONNX Runtime (see vendor/onnxruntime/)
+- ONNX Runtime, unpacked to `vendor/onnxruntime/` or anywhere else with `-DREABEAT_ORT_DIR=/path` (versions: see `.github/workflows/build.yml`)
 
 ### Building
 
@@ -21,7 +21,9 @@ cmake .. -DCMAKE_BUILD_TYPE=Debug
 cmake --build .
 ```
 
-Copy the built binary to REAPER's UserPlugins folder and restart REAPER.
+Copy the built plugin and the ONNX Runtime library to REAPER's UserPlugins folder and restart REAPER.
+
+The version number lives in one place, `REABEAT_VERSION` at the top of `CMakeLists.txt`. CI refuses a tag that differs from it or has no section in `CHANGELOG.md`. Maintainers: run the Build workflow by hand from `main` before tagging; it does everything except publishing.
 
 ## Code Style
 
@@ -50,6 +52,10 @@ Please include:
 ## Feature Requests
 
 Open an issue with the `enhancement` label. Describe the use case, not just the feature.
+
+## Licenses
+
+ReaBeat's source is MIT, contributions are accepted under the same license. The binaries include JUCE and are distributed under the AGPLv3. When you add a dependency, add its license text to `THIRD_PARTY_NOTICES.md`.
 
 ## Architecture
 

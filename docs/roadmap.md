@@ -2,9 +2,9 @@
 
 Tracking deferred fixes and feature requests by user/source. Anything actionable lives here so it doesn't fall out of memory between sessions.
 
-Updated: 2026-07-31
+Updated: 2026-12-23
 
-## Done in v2.0.3 (unreleased — full audit round, see CHANGELOG)
+## Done in v2.0.3 (released 2026-07-31, see CHANGELOG)
 
 - Daodan #4 — middle-mouse pan + draggable/clickable scroll thumb
 - Cancel button during detection (cooperative cancellation runs through the whole pipeline)
@@ -13,7 +13,7 @@ Updated: 2026-07-31
 - poydepzaj1616 — keyboard hijack: JUCE message pump now gated on window visibility
 - bobo198504 — Unicode home dir fix (MultiByteToWideChar) shipped
 - Model download corruption class (append-to-partial, truncation passing validation, portable shadowing)
-- takeOffset/srcpos convention fix (stretch markers on trimmed items) — NEEDS E2E TEST with slip-edited item before release
+- takeOffset/srcpos convention fix (stretch markers on trimmed items)
 - Confidence vs octave-corrected tempo, tempo-map measure-per-beat, matchTempo length/dialog, sync effective BPM, OOM guards, drag OOB safety, N key, ruler double-click, playhead warp — full list in CHANGELOG
 
 ## Model research (2026-07-30)
@@ -131,7 +131,7 @@ Need from user:
 Candidate causes:
 - glibc/libstdc++ ABI: we build on Ubuntu 22.04 (glibc 2.35) - Debian Trixie has 2.41, should be forward-compatible
 - Wayland-only session: REAPER under native Wayland can't open X11 socket, our XBridge fails
-- Missing system libs: `libfreetype6`, `libcurl4`, `mesa-utils`
+- Missing system libs: `libfreetype6`, `libfontconfig1` (libcurl is optional since v2.0.4)
 
 Mitigations to consider:
 - Build on Ubuntu 20.04 instead of 22.04 (older glibc baseline)
@@ -162,13 +162,11 @@ MainComponent (title menu > UI scale), persisted in ExtState "ReaBeat/uiscale".
 - **Exception-safe undo blocks** - Undo_BeginBlock/EndBlock pairs are not RAII; a bad_alloc between them leaks an open undo block. Low practical risk, noted in audit.
 - **"Set session" with compound meter** - sets the dotted-quarter BPM as session tempo while the sig is /8; should scale by 1.5 like the tempo map path does.
 - **C++ unit tests** - none exist today. At minimum: MelSpectrogram numerical regression test vs Python output, BeatInterpolator gap-fill logic, ReaperActions stretch marker construction (without actually calling REAPER API).
-- **Cancel button during detection** - reuse "Detect Beats" as "Cancel" while detecting. Pattern from reamix.me_native: `alive_` shared atomic + `threadShouldExit()` between stages.
 - **Free `mono` buffer after resample** - release ~900 MB on long files. Requires changing detect() signature to take rvalue ref or moving the call site.
 - **Compound meter heuristic in `TimeSigDetector`** (BPM > 130 && bar=2 → 6/8 hint). Better than nothing, but Daodan #9 dropdown is more honest.
 - **CI maintenance**:
-  - `ubuntu-22.04` GitHub-hosted runners will be removed at some point - bump to 24.04 when needed (or stay on older for glibc compat)
-  - `actions/checkout@v4`, `actions/upload-artifact@v4` use Node 20 which is deprecated June 2026
-  - `windows-latest` redirects to `windows-2025-vs2026` by June 15, 2026 - confirm v2026 toolset works
+  - GitHub removes the `ubuntu-22.04` image on 2027-04-17. It sets our glibc minimum (2.35); move to a container with an old glibc rather than to a newer runner image
+  - ONNX Runtime: stay at 1.28.x or older (official 1.29+ builds ship with telemetry on by default). macOS is held back by the OS minimum: 1.19.2 on arm64, 1.16.3 on Intel
 - **Sample-perfect alignment for long files** - if streaming OnsetRefinement still can't keep up, alternative: run refinement only within a small window around each model-predicted beat (sparse, O(beats x small window) instead of O(audio_length)).
 
 ---
