@@ -252,9 +252,29 @@ private:
     bool canDownload_ = true;
 };
 
+// UI scale for a user who never chose one. Only Windows needs it: macOS sizes
+// are points already, and on Linux JUCE has its own display scale. A process
+// without DPI awareness reports 96 dpi here and is scaled by Windows itself.
+static float defaultUiScale()
+{
+#ifdef _WIN32
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);  // Windows 10 1607+
+    static const auto getDpi = reinterpret_cast<GetDpiForWindowFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
+    const float dpiScale = getDpi ? static_cast<float>(getDpi(GetMainHwnd())) / 96.0f : 1.0f;
+    float best = 1.0f;
+    for (float s : {1.25f, 1.5f, 2.0f})  // the largest menu entry that is not too big
+        if (s <= dpiScale + 0.01f) best = s;
+    return best;
+#else
+    return 1.0f;
+#endif
+}
+
 // --- Constructor ---
 
 MainComponent::MainComponent()
+    : icon_(juce::ImageFileFormat::loadFrom(BinaryData::icon_png, BinaryData::icon_pngSize))
 {
     // Header
     titleLabel.setText("ReaBeat", juce::dontSendNotification);
@@ -650,17 +670,16 @@ MainComponent::MainComponent()
 
     setSize(460, 660);
 
-    // Restore persisted UI scale (flark / 4K-display request)
-    if (GetExtState)
+    // The scale the user picked, otherwise one that fits the display
+    const char* savedScale = GetExtState("ReaBeat", "uiscale");
+    if (savedScale && savedScale[0])
     {
-        const char* s = GetExtState("ReaBeat", "uiscale");
-        if (s && s[0])
-        {
-            float f = static_cast<float>(atof(s));
-            if (f >= 1.0f && f <= 2.0f)
-                uiScale_ = f;
-        }
+        const float f = static_cast<float>(atof(savedScale));
+        if (f >= 1.0f && f <= 2.0f)
+            uiScale_ = f;
     }
+    else
+        uiScale_ = defaultUiScale();
 
     startModelThread();
 }
@@ -719,9 +738,6 @@ void MainComponent::paint(juce::Graphics& g)
         int splashH = getHeight() - splashTop - 30;
         if (splashH < 100) return;
 
-        static auto icon = juce::ImageFileFormat::loadFrom(
-            BinaryData::icon_png, BinaryData::icon_pngSize);
-
         // Title
         juce::String title("ReaBeat");
         juce::String tagline("Neural beat detection for REAPER");
@@ -760,13 +776,13 @@ void MainComponent::paint(juce::Graphics& g)
         int cy = splashTop + (splashH - splashBlockH) * 2 / 5;  // slightly above center
 
         // Icon (drawn bigger, offset to compensate SVG padding)
-        if (icon.isValid())
+        if (icon_.isValid())
         {
             g.setOpacity(0.85f);
-            g.drawImage(icon,
+            g.drawImage(icon_,
                 static_cast<int>(blockX) - iconPad, cy - iconPad,
                 iconDraw, iconDraw,
-                0, 0, icon.getWidth(), icon.getHeight());
+                0, 0, icon_.getWidth(), icon_.getHeight());
             g.setOpacity(1.0f);
         }
 

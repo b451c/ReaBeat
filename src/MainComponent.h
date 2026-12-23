@@ -50,6 +50,8 @@ private:
 
     // --- UI Components ---
 
+    juce::Image icon_;  // a member: a static image would outlive JUCE's shutdown
+
     // Header
     juce::Label titleLabel;
     juce::Label versionLabel;

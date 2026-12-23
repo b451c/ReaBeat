@@ -41,5 +41,6 @@ docs/issue-analysis-*.md
 # excluded directory.
 tests/*
 !tests/reaproof/
+!tests/e2e/
 legacy/v1-lua/tests/
 __pycache__/
