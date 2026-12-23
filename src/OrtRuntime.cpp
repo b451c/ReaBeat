@@ -10,7 +10,7 @@
 #include <shlwapi.h>
 
 static HMODULE g_ortModule = nullptr;
-static bool g_ortFileMissing = false;
+static DWORD g_ortLoadError = 0;
 
 void OrtRuntime::preload()
 {
@@ -35,14 +35,21 @@ void OrtRuntime::preload()
 
     if (!PathFileExistsW(ortPath))
     {
-        g_ortFileMissing = true;
+        g_ortLoadError = ERROR_FILE_NOT_FOUND;
         return;
     }
 
     // Dependencies (the Visual C++ runtime) are looked up next to the DLL and
     // in the standard system directories
+    // Windows would otherwise show a modal error box during REAPER's startup
+    // for a damaged file; the ReaBeat window reports it instead
+    DWORD oldMode = 0;
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
     g_ortModule = LoadLibraryExW(ortPath, nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!g_ortModule)
+        g_ortLoadError = GetLastError();
+    SetThreadErrorMode(oldMode, nullptr);
 }
 
 // Delay-load resolves by bare name, so it could pick another onnxruntime.dll
@@ -66,14 +73,18 @@ const char* OrtRuntime::error()
 #if REABEAT_HAS_ONNX
 #ifdef _WIN32
     if (!g_ortModule)
-        return g_ortFileMissing
-            ? "onnxruntime.dll is missing - copy it next to the ReaBeat DLL in UserPlugins"
-            : "onnxruntime.dll did not load - install the Microsoft Visual C++ 2015-2022 x64 runtime";
+    {
+        if (g_ortLoadError == ERROR_FILE_NOT_FOUND)
+            return "onnxruntime.dll is missing - copy it next to the ReaBeat DLL in UserPlugins";
+        if (g_ortLoadError == ERROR_BAD_EXE_FORMAT)
+            return "onnxruntime.dll is damaged or not 64-bit - reinstall ReaBeat";
+        return "onnxruntime.dll did not load - install the Visual C++ 2015-2022 x64 runtime";
+    }
 #endif
     // A runtime older than the headers returns null here, and the C++ API
     // would dereference it
     static const bool versionOk = OrtGetApiBase()->GetApi(ORT_API_VERSION) != nullptr;
-    return versionOk ? "" : "The installed ONNX Runtime is too old - reinstall ReaBeat with both of its files";
+    return versionOk ? "" : "The ONNX Runtime next to the plugin is too old - reinstall ReaBeat (both files)";
 #else
     return "This build of ReaBeat has no ONNX Runtime";
 #endif
