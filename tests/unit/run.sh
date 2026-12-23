@@ -21,12 +21,12 @@ flags=(-std=c++20 -O2 -Wall -DNOMINMAX "-DUNIT_TEST_DIR=\"$here\""
        "-I$src" "-I$here" "-I$vendor" "-I$vendor/reaper-sdk/sdk" "-I$vendor/WDL" "-I$vendor/WDL/WDL")
 core=()
 for name in BeatConsistency BeatDetector BeatInterpolator DownbeatCleaner FilenameParser \
-            MelSpectrogram MeterOverride Postprocessor Resampler TempoEstimator TimeSigDetector; do
+            MelSpectrogram MeterOverride MetricalLevel Postprocessor Resampler TempoEstimator TimeSigDetector; do
     core+=("$src/$name.cpp")
 done
 
 "$CXX" "${flags[@]}" -DREABEAT_HAS_ONNX=0 \
-    "$here"/{main,reaper_api}.cpp "$here"/test_{audio,beats,metadata}.cpp "${core[@]}" -o "$out/unit"
+    "$here"/{main,reaper_api}.cpp "$here"/test_{audio,beats,level,metadata}.cpp "${core[@]}" -o "$out/unit"
 "$out/unit" "$@"
 
 ort="${ORT_DIR:-$vendor/onnxruntime}"

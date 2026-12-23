@@ -23,13 +23,14 @@ static float expectedInterval(const std::vector<float>& intervals, size_t i, flo
 std::vector<float> BeatInterpolator::interpolate(
     const std::vector<float>& beats,
     const std::vector<float>& beatLogits,
-    float fps)
+    float fps,
+    float usualInterval)
 {
     if (beats.size() < 3)
         return beats;
 
     const auto intervals = intervalsOf(beats);
-    const float globalMedian = medianOf(intervals);
+    const float globalMedian = usualInterval > 0.0f ? usualInterval : medianOf(intervals);
     if (globalMedian <= 0.0f)
         return beats;
 

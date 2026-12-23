@@ -6,6 +6,7 @@
 #include "TimeSigDetector.h"
 #include "BeatInterpolator.h"
 #include "BeatConsistency.h"
+#include "MetricalLevel.h"
 #include "IntervalStats.h"
 #include "Resampler.h"
 
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <stdexcept>
 
 BeatDetector::BeatDetector() = default;
@@ -267,20 +269,27 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
     if (neural.beatTimes.size() < 2)
         throw DetectionError("Not enough beats detected");
 
-    // Fill gaps in quiet sections, then drop isolated false positives
+    // One pulse for the whole piece, then fill gaps in quiet sections and drop
+    // isolated false positives
+    const auto level = MetricalLevel::normalise(neural.beatTimes, neural.downbeatTimes, neural.beatLogits, kFps);
     result.beats = BeatConsistency::removeOutliers(
-        BeatInterpolator::interpolate(neural.beatTimes, neural.beatLogits, kFps));
+        BeatInterpolator::interpolate(level.beats, neural.beatLogits, kFps, level.interval));
+
+    std::vector<float> downbeats;  // those on the beats that were kept
+    std::set_intersection(neural.downbeatTimes.begin(), neural.downbeatTimes.end(),
+                          level.beats.begin(), level.beats.end(), std::back_inserter(downbeats));
 
     result.tempo = TempoEstimator::compute(result.beats);
 
     result.timeSigNum = 4;
     result.timeSigDenom = 4;
     result.downbeats.clear();
-    if (neural.downbeatTimes.size() >= 2)
+    if (downbeats.size() >= 2)
     {
-        result.timeSigNum = TimeSigDetector::detect(result.beats, neural.downbeatTimes);
-        result.downbeats = DownbeatCleaner::clean(neural.downbeatTimes, result.beats,
-                                                  result.tempo, result.timeSigNum);
+        const auto usual = MetricalLevel::outside(level.sections, downbeats);
+        result.timeSigNum = TimeSigDetector::detect(result.beats, usual.size() >= 4 ? usual : downbeats);
+        downbeats = MetricalLevel::continueBars(level.sections, downbeats, result.beats, result.timeSigNum);
+        result.downbeats = DownbeatCleaner::clean(downbeats, result.beats, result.tempo, result.timeSigNum);
     }
     else
     {
@@ -289,7 +298,7 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
             result.downbeats.push_back(result.beats[i]);
     }
 
-    result.confidence = computeConfidence(neural.beatTimes, result.beats.size());
+    result.confidence = computeConfidence(level.beats, result.beats.size());
 }
 
 // --- Detection ---

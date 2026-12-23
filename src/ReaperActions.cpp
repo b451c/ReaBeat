@@ -196,6 +196,46 @@ void countSteps(std::vector<Beat>& beats)
     }
 }
 
+// Grid beats from every beat to the next one, for conforming to a grid. The network
+// analyses 30 s at a time and may tap a stretch in double or half time. That is a
+// change of the metrical level, not of the tempo: such beats are half or two grid
+// beats apart. Any other change of the spacing is a tempo change: one beat, one step.
+std::vector<double> gridSteps(const std::vector<Beat>& beats, double interval)
+{
+    std::vector<double> steps(beats.empty() ? 0 : beats.size() - 1);
+    double beat = interval;         // length of a grid beat, follows the tempo
+    size_t runStart = 0;
+    double runSteps = 0;            // > 0: inside a run at another level
+    auto endRun = [&](size_t end)
+    {
+        // Behind the run the beats are on whole grid beats again. A remainder is
+        // spread over the run
+        const double whole = std::max(1.0, std::round(runSteps));
+        for (size_t i = runStart; i < end && runSteps > 0; ++i)
+            steps[i] *= whole / runSteps;
+        runSteps = 0;
+    };
+    for (size_t i = 0; i < steps.size(); ++i)
+    {
+        const double unit = (beats[i + 1].src - beats[i].src) / beats[i].steps;
+        const double octaves = beat > 0 ? std::log2(unit / beat) : 0.0;
+        const double level = std::round(octaves);
+        const double factor = std::abs(octaves - level) < 0.2 ? std::exp2(level) : 1.0;
+        steps[i] = beats[i].steps * factor;
+        beat = unit / factor;
+        if (factor == 1.0)
+            endRun(i);
+        else
+        {
+            if (runSteps == 0)
+                runStart = i;
+            runSteps += steps[i];
+        }
+    }
+    endRun(steps.size());
+    return steps;
+}
+
 int stepsBetween(const std::vector<Beat>& beats, size_t from, size_t to)
 {
     int n = 0;
@@ -364,10 +404,20 @@ public:
                 anchor_ = i;
     }
 
-    // Project time of the grid line for the n-th beat after (n < 0: before) the anchor
-    double at(int n)
+    // Project time of beat n after (n < 0: before) the anchor; between two beats
+    // for a subdivision
+    double at(double n)
     {
-        const long k = static_cast<long>(n) * stride_;
+        const double whole = std::floor(n + 1e-6);
+        const double part = n - whole;
+        const double t = line(static_cast<long>(whole));
+        return part > 1e-6 ? t + part * (line(static_cast<long>(whole) + 1) - t) : t;
+    }
+
+private:
+    double line(long n)
+    {
+        const long k = n * stride_;
         while (static_cast<long>(anchor_) + k < 0)
             prependMeasure();
         while (static_cast<long>(anchor_) + k >= static_cast<long>(lines_.size()))
@@ -375,7 +425,6 @@ public:
         return lines_[static_cast<size_t>(static_cast<long>(anchor_) + k)];
     }
 
-private:
     std::vector<double> measureLines(int measure) const
     {
         const double start = barLineTime(measure), end = barLineTime(measure + 1);
@@ -812,6 +861,32 @@ double SourceMap::toTimeline(double src) const
 //  Insert Stretch Markers
 // ============================================================
 
+// Straight has one grid for the whole item, which only fits beats played at its
+// tempo. Beats of a stretch in another tempo or at another metrical level (double
+// time, 3 against 2) are left out: one grid step for each of them would stretch the
+// audio there and move everything behind it. The beats at both ends of the stretch
+// stay. If the tempo does not fit the beats at all (typed by the user), it is meant
+// as the new tempo and every beat counts.
+static BeatData beatsAtTempo(const BeatData& data, double interval)
+{
+    BeatData result = data;
+    auto& beats = result.beats;
+    std::sort(beats.begin(), beats.end());
+    const std::vector<float> all = beats;
+    auto atTempo = [&](size_t i)    // the gap behind beat i
+    {
+        return i + 1 < all.size()
+            && std::abs((static_cast<double>(all[i + 1]) - all[i]) / interval - 1.0) <= 0.25;
+    };
+    beats.clear();
+    for (size_t i = 0; i < all.size(); ++i)
+        if (atTempo(i) || (i > 0 && atTempo(i - 1)))
+            beats.push_back(all[i]);
+    if (beats.size() * 4 < all.size())
+        beats = all;
+    return result;
+}
+
 int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
                                         const BeatData& data, const StretchParams& params)
 {
@@ -847,7 +922,8 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
     }
 
     // Bars and Project grid follow the local tempo, Straight has one interval
-    const auto beats = collectBeats(data, map,
+    const bool oneGrid = quantize == kStraight || (quantize == kBars && data.downbeats.size() < 2);
+    const auto beats = collectBeats(oneGrid && interval > 0 ? beatsAtTempo(data, interval) : data, map,
         quantize == kOff ? 0.001 : quantize == kStraight ? interval * 0.5 : -1.0);
 
     std::vector<double> target(beats.size());
@@ -894,12 +970,13 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
                 ? (snapped[nearIdx] - snapped[farIdx]) / (beats[nearIdx].time - beats[farIdx].time) : 1.0;
             return snapped[nearIdx] + (beats[i].time - beats[nearIdx].time) * speed;
         };
+        const auto steps = gridSteps(beats, median > 0 ? median : interval);
         const size_t none = beats.size();
         size_t edge = none, inner = none;
-        int n = 0;
+        double n = 0;
         for (size_t i = anchor + 1; i < beats.size(); ++i)
         {
-            n += beats[i - 1].steps;
+            n += steps[i - 1];
             if (edge == none && beats[i].time > map.itemEnd() + kSameTime)
             {
                 edge = i - 1;
@@ -911,7 +988,7 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         edge = inner = none;
         for (size_t i = anchor; i-- > 0;)
         {
-            n -= beats[i].steps;
+            n -= steps[i];
             if (edge == none)
             {
                 snapped[i] = lines.at(n);
@@ -955,10 +1032,6 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         // One continuous mathematical grid. Beats get their grid index by local
         // gap rounding (no drift). The anchor is the first AUDIBLE marker, so
         // the audible part of a trimmed item starts where it was.
-        std::vector<double> index(beats.size(), 0.0);
-        for (size_t i = 1; i < beats.size(); ++i)
-            index[i] = index[i - 1]
-                + std::max(1.0, std::round((beats[i].src - beats[i - 1].src) / interval));
         size_t anchor = beats.size();
         for (size_t i = 0; i < beats.size(); ++i)
         {
@@ -967,9 +1040,21 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
             if (anchor == beats.size() || beats[anchor].src < takeOffset - 0.001)
                 anchor = i;
         }
-        if (anchor < beats.size())
-            for (size_t i = 0; i < beats.size(); ++i)
-                target[i] = beats[anchor].src + (index[i] - index[anchor]) * interval;
+        // moved: how far the last beat is from where it was. Across a long stretch
+        // without beats at this tempo the grid line is taken that keeps the audio
+        // behind it nearest to its place: whole beats fit exactly, anything else
+        // is spread over the stretch.
+        auto gridBeats = [&](double gap, double moved)
+        {
+            const double n = gap / interval;
+            return std::max(1.0, std::round(n >= 8 ? n - moved / interval : n));
+        };
+        for (size_t i = anchor + 1; i < beats.size(); ++i)
+            target[i] = target[i - 1]
+                + interval * gridBeats(beats[i].src - beats[i - 1].src, target[i - 1] - beats[i - 1].src);
+        for (size_t i = std::min(anchor, beats.size()); i-- > 0 && anchor < beats.size();)
+            target[i] = target[i + 1]
+                - interval * gridBeats(beats[i + 1].src - beats[i].src, beats[i + 1].src - target[i + 1]);
     }
 
     struct Marker { double src, dst; };
@@ -1192,9 +1277,16 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
     const double octave = Meter::octaveFactor(bpm, data.beats);
     const double pickup = std::max(stepsBetween(refBeats, 0, refDown) * refOctave,
                                    stepsBetween(beats, 0, down) * octave);
-    const double behind = std::max(
-        (stepsBetween(refBeats, refDown, refBeats.size() - 1) + 1) * refOctave,
-        (stepsBetween(beats, down, beats.size() - 1) + 1) * octave);
+    auto gridBeatsBehind = [](const std::vector<Beat>& all, size_t from, const BeatData& source)
+    {
+        const auto steps = gridSteps(all, Meter::medianInterval(source.beats));
+        double n = 1;
+        for (size_t i = from; i < steps.size(); ++i)
+            n += steps[i];
+        return n;
+    };
+    const double behind = std::max(gridBeatsBehind(refBeats, refDown, ref) * refOctave,
+                                   gridBeatsBehind(beats, down, data) * octave);
 
     const double quartersPerBeat = Meter::quartersPerBeat(ref.timeSigDenom);
     auto points = constantTempoPoints(downTime, pickup * quartersPerBeat, quartersPerBeat, quarterBpm,
