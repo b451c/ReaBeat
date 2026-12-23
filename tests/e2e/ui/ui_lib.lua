@@ -122,6 +122,9 @@ local function selectOnly(item)
   reaper.SelectAllMediaItems(0, false)
   if item then reaper.SetMediaItemSelected(item, true) end
   reaper.UpdateArrange()
+  -- As a mouse click does. Undo restores the selection of the last undo point,
+  -- so without this one the next undo would bring back an older selection.
+  reaper.Undo_OnStateChangeEx2(0, "Change media item selection", -1, -1)
   sleep(0.5)  -- the window polls the selection
 end
 

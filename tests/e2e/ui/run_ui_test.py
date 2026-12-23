@@ -46,7 +46,7 @@ def snapshot_checks(out):
 
         for control in ("detect", "apply"):
             rect = state.get(control, "-")
-            if rect == "-":
+            if rect == "-" or (control == "detect" and state.get("detectEnabled") == "0"):  # disabled = gray
                 continue
             x, y, w, h = map(float, rect.split(","))
             if y + h > img.height:      # docked in a low docker

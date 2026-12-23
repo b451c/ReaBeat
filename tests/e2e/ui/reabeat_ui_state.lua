@@ -126,6 +126,18 @@ end
 local function markerModePerItem(a, b)
   setMode("stretch", "2"); clickOn("apply"); sleep(0.4)
   check("Apply enters marker mode", state().markerMode == "1", state().status)
+  local take = reaper.GetActiveTake(a)
+  local n = reaper.GetTakeNumStretchMarkers(take)
+  keys(UNDO); sleep(0.5)
+  local s = state()
+  check("undo key removes the markers, back to beat mode", reaper.GetTakeNumStretchMarkers(reaper.GetActiveTake(a)) == 0
+        and s.markerMode == "0" and s.detected == "1",
+        s.status .. " / marker mode " .. s.markerMode .. " / detected " .. s.detected)
+  keys(REDO); sleep(0.5)
+  check("redo key brings the markers back", reaper.GetTakeNumStretchMarkers(reaper.GetActiveTake(a)) == n and n > 10,
+        reaper.GetTakeNumStretchMarkers(reaper.GetActiveTake(a)) .. " of " .. n)
+  clickOn("apply"); sleep(0.4)
+  check("Apply again: marker mode", state().markerMode == "1", state().status .. " / hit " .. state().hit)
   combo("meter", 3)
   check("a meter change stays in marker mode", state().markerMode == "1")
   combo("meter", 1)
