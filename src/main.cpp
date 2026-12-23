@@ -7,6 +7,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DockableWindow.h"
+#include "ReaperOptional.h"
 
 #include <memory>
 
@@ -183,6 +184,7 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     // explain what is wrong when it is run.
     if (REAPERAPI_LoadAPI(rec->GetFunc) != 0)
         return registerUnsupportedStub(rec);
+    loadReaperOptionalApi(rec->GetFunc);
 
 #ifdef _WIN32
     // Pre-load correct onnxruntime.dll from UserPlugins before any ORT call.

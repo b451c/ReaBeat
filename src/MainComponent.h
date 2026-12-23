@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "ActionRunner.h"
 #include "BeatDetector.h"
 #include "WaveformView.h"
 #include <unordered_map>
@@ -70,6 +71,7 @@ private:
     juce::ToggleButton matchTempoRadio{"Match Tempo"};
     juce::ToggleButton tempoMapRadio{"Insert Tempo Map"};
     juce::ToggleButton stretchRadio{"Insert Stretch Markers"};
+    juce::ToggleButton clickTrackRadio{"MIDI Click Track"};
 
     // Match Tempo options
     juce::Label matchRefLabel;      // "Match to:"
@@ -89,6 +91,9 @@ private:
     juce::Slider strengthSlider;
     juce::ComboBox stretchQualityCombo;
 
+    // Click track: no options, only a hint
+    juce::Label clickTrackHint;
+
     // Apply
     juce::TextButton applyButton{"Apply"};
 
@@ -99,14 +104,14 @@ private:
 
     // --- State ---
 
-    enum ActionMode { kMatchTempo = 0, kTempoMap = 1, kStretchMarkers = 2 };
+    enum ActionMode { kMatchTempo = 0, kTempoMap = 1, kStretchMarkers = 2, kClickTrack = 3 };
     ActionMode actionMode_ = kMatchTempo;
 
     struct ItemState
     {
         void* item = nullptr;
         void* take = nullptr;
-        std::string guid;
+        std::string guid;  // ReaperActions::itemKey: item GUID + take GUID
         std::string name;
         float duration = 0;
         std::string audioPath;
@@ -140,7 +145,6 @@ private:
         std::string name;
         float tempo;
         float confidence;
-        double firstDownbeatTimeline;  // where first downbeat plays on timeline
         int timeSigComboId = 1;        // 1 = Auto, else manual override
     };
     std::unordered_map<std::string, CachedItemInfo> cacheInfo_;
@@ -160,6 +164,11 @@ private:
     // --- Methods ---
 
     void updateSelectedItem();
+    bool currentItemValid() const;
+    // BPM field value; exact detected tempo while the field still shows it
+    double displayedBpm() const;
+    // Remember edits, BPM, meter and reference choice of the current item
+    void saveCurrentItemState();
     void startDetection();
     // forGuid/forName identify the item the detection was STARTED for -
     // the user may have selected a different item while it ran
@@ -167,6 +176,9 @@ private:
                              const std::string& forGuid,
                              const std::string& forName);
     void applyAction();
+    // Run on the current item and show the status. Returns true if anything changed.
+    bool runAction(const ActionRunner::Options& options,
+                   const ActionRunner::Reference* reference = nullptr);
     void updateUI();
     // Apply a time-sig dropdown selection: override meter + recompute
     // downbeats (or restore neural ones for Auto)

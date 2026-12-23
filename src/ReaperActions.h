@@ -2,55 +2,90 @@
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
-#include <vector>
+#include <limits>
 #include <string>
+#include <vector>
 
-// Direct REAPER API action calls for beat detection results.
-// Port of reabeat_actions.lua - all actions wrapped in undo blocks.
+// Beat positions of one take, in SOURCE-ABSOLUTE seconds (detection reads the
+// source file from 0, independent of item trim).
+struct BeatData
+{
+    std::vector<float> beats;
+    std::vector<float> downbeats;
+    float tempo = 0.0f;      // detected beats per minute (dotted quarters in x/8 meters)
+    int timeSigNum = 4;
+    int timeSigDenom = 4;
+};
 
+// Converts source positions of a take to project time, through playrate, item
+// trim and stretch markers. Reads the take once - rebuild it after changes.
+class SourceMap
+{
+public:
+    // ignoreMarkers: treat the take as if it had no stretch markers
+    SourceMap(MediaItem_Take* take, MediaItem* item, bool ignoreMarkers = false);
+    double toTimeline(double src) const;
+    double itemStart() const { return itemPos_; }
+    double itemEnd() const { return itemPos_ + itemLen_; }
+    double playrate() const { return rate_; }
+
+private:
+    struct Pair { double src, pos; };  // pos counts from the item start
+    std::vector<Pair> pairs_;
+    double itemPos_ = 0, itemLen_ = 0, offset_ = 0, rate_ = 1;
+};
+
+// Direct REAPER API action calls for beat detection results. Every function that
+// changes the project does so in ONE undo block, and validates its input before
+// touching anything. No UI code here; see ActionRunner for option handling.
 class ReaperActions
 {
 public:
-    // Insert stretch markers at beat positions.
-    // Returns count of markers inserted, or 0 if cancelled.
-    // quantizeMode: 1=off, 2=straight (mathematical grid), 3=bars (downbeat subdivision), 4=project grid (REAPER grid)
-    static int insertStretchMarkers(
-        MediaItem_Take* take,
-        MediaItem* item,
-        const std::vector<float>& beatTimes,
-        int quantizeMode,
-        int stretchFlag,       // 1=balanced, 2=tonal, 4=transient, 0=no override
-        float detectedBpm = 0,
-        const std::vector<float>& downbeats = {},
-        int timeSigNum = 4,
-        float strength = 1.0f); // 0.0=no change, 1.0=full quantize
+    enum Quantize { kOff = 1, kStraight = 2, kBars = 3, kProjectGrid = 4 };
+    enum TempoMapMode { kConstant = 1, kVariableBars = 2, kVariableBeats = 3 };
 
-    // Insert tempo map markers.
-    // mode: "constant", "variable_bars", "variable_beats"
-    // tempo must be in QUARTER-NOTE BPM (REAPER's unit) - for compound
-    // meters the caller scales the detected dotted-quarter BPM by 1.5.
-    // quartersPerMarker: quarter notes between consecutive beatList entries
-    // (fractional for compound meters, e.g. 9/8 bar = 4.5 quarters).
-    // Returns count of markers inserted, or 0 if cancelled.
-    static int insertTempoMap(
-        MediaItem_Take* take,
-        MediaItem* item,
-        float tempo,
-        const std::vector<float>& beatList,
-        double quartersPerMarker,
-        int timeSigNum,
-        int timeSigDenom,
-        const std::string& mode);
+    struct StretchParams
+    {
+        int quantize = kOff;
+        int stretchFlag = 1;        // 1=balanced, 2=tonal, 4=transient, 0=no override
+        double bpm = 0;             // BPM shown to the user
+        double strength = 1.0;      // 0=no change, 1=full quantize
+        bool downbeatsOnly = false;
+        // Project grid only: beats before this project time get no marker
+        double gridFrom = -std::numeric_limits<double>::infinity();
+    };
 
-    // Match item playrate to target BPM (pitch preserved).
-    // firstDownbeatSrc: source position of first downbeat for auto-align (-1 to skip).
-    // Returns true on success.
-    static bool matchTempo(
-        MediaItem_Take* take,
-        MediaItem* item,
-        float detectedBpm,
-        float targetBpm,
-        float firstDownbeatSrc = -1.0f);
+    // Replace the take's stretch markers with markers at the detected beats.
+    // Returns the number of markers inserted (0 = nothing changed).
+    static int insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
+                                    const BeatData& data, const StretchParams& params);
+
+    // Make the project grid follow the audio. bpm is the BPM shown to the user;
+    // it sets the tempo in constant mode and only the octave in variable modes.
+    // Returns the number of tempo markers inserted (0 = nothing changed).
+    static int insertTempoMap(MediaItem_Take* take, MediaItem* item,
+                              const BeatData& data, TempoMapMode mode, double bpm);
+
+    // Set the item's playrate so that bpm (beats) plays at targetQuarterBpm.
+    // alignDownbeat moves the item so its first audible downbeat is on a bar line.
+    static bool matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
+                           double bpm, double targetQuarterBpm, bool alignDownbeat);
+
+    // Reference defines the grid; both items get stretch markers on it.
+    // Returns the number of stretch markers on the slave.
+    static int syncToReference(MediaItem_Take* refTake, MediaItem* refItem, const BeatData& ref,
+                               MediaItem_Take* take, MediaItem* item, const BeatData& data,
+                               double bpm);
+
+    // New track below the item's track with one MIDI note per beat.
+    // Returns the number of notes.
+    static int insertClickTrack(MediaItem_Take* take, MediaItem* item, const BeatData& data);
+
+    // Set the project tempo without stretching audio items.
+    static bool setSessionTempo(double quarterBpm);
+
+    // Project tempo from the project settings (does not reflect a tempo map).
+    static float getProjectBpm();
 
     // --- Single stretch marker operations (marker edit mode) ---
 
@@ -70,9 +105,12 @@ public:
     // for a new marker by interpolating adjacent markers.
     static double interpolateDst(MediaItem_Take* take, double newSrc);
 
-    // Get current project BPM.
-    static float getProjectBpm();
+    // --- Item identity ---
 
-    // Set project BPM (master tempo).
-    static void setProjectBpm(float bpm);
+    // Both pointers still exist in the current project.
+    static bool isValid(MediaItem* item, MediaItem_Take* take);
+
+    // Identity of an analysed take: item GUID + take GUID. Two takes of one item
+    // hold different audio, so detection results are keyed by both.
+    static std::string itemKey(MediaItem* item, MediaItem_Take* take);
 };

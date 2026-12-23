@@ -1,0 +1,221 @@
+#include "ActionRunner.h"
+#include "Meter.h"
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+
+namespace
+{
+
+using ActionRunner::Level;
+using ActionRunner::Result;
+
+std::string format(const char* fmt, ...)
+{
+    char buf[256];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    return buf;
+}
+
+Result fail(Level level, std::string message) { return {0, level, std::move(message)}; }
+
+bool isLocked(MediaItem* item)
+{
+    return (static_cast<int>(GetMediaItemInfo_Value(item, "C_LOCK")) & 1) != 0;
+}
+
+// The item repeats its source: beats are known for the first pass only.
+bool playsPastSourceEnd(MediaItem* item, MediaItem_Take* take)
+{
+    if (GetMediaItemInfo_Value(item, "B_LOOPSRC") == 0)
+        return false;
+    auto* source = GetMediaItemTake_Source(take);
+    bool isQN = false;
+    const double srcLen = source ? GetMediaSourceLength(source, &isQN) : 0;
+    if (srcLen <= 0 || isQN)
+        return false;
+    const double used = GetMediaItemInfo_Value(item, "D_LENGTH")
+                      * GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
+    return GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") + used > srcLen + 0.1;
+}
+
+bool extremeRatio(double r) { return r < 0.25 || r > 4.0; }
+
+} // namespace
+
+std::string ActionRunner::unsupportedSource(MediaItem_Take* take)
+{
+    auto* source = take ? GetMediaItemTake_Source(take) : nullptr;
+    if (!source)
+        return "Item has no media source";
+    double offs = 0, len = 0;
+    bool reversed = false;
+    if (!PCM_Source_GetSectionInfo(source, &offs, &len, &reversed))
+        return {};
+    return reversed ? "Reversed item - glue it first, then detect again"
+                    : "Item uses a section of its source - glue it first, then detect again";
+}
+
+bool ActionRunner::findByKey(const std::string& key, MediaItem*& item, MediaItem_Take*& take)
+{
+    const int n = CountMediaItems(nullptr);
+    for (int i = 0; i < n; ++i)
+    {
+        auto* candidate = GetMediaItem(nullptr, i);
+        auto* active = candidate ? GetActiveTake(candidate) : nullptr;
+        if (active && ReaperActions::itemKey(candidate, active) == key)
+        {
+            item = candidate;
+            take = active;
+            return true;
+        }
+    }
+    return false;
+}
+
+ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, const BeatData& data,
+                                       const Options& options, const Reference* reference)
+{
+    if (!ReaperActions::isValid(item, take))
+        return fail(Level::kError, "Item no longer exists - select it again");
+
+    const double bpm = options.userBpm > 0 ? options.userBpm : data.tempo;
+    const double quarterBpm = Meter::toQuarterBpm(bpm, data.timeSigDenom);
+    if (bpm <= 0)
+        return fail(Level::kError, "No tempo detected - run detection first");
+
+    if (options.action == Action::kSetSession)
+    {
+        if (!ReaperActions::setSessionTempo(quarterBpm))
+            return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", quarterBpm));
+        return {1, Level::kSuccess, format("Session tempo set to %.1f BPM", quarterBpm)};
+    }
+
+    if (auto problem = unsupportedSource(take); !problem.empty())
+        return fail(Level::kWarning, std::move(problem));
+
+    const bool editsItem = options.action == Action::kStretchMarkers
+        || options.action == Action::kMatchTempo || options.action == Action::kSync;
+    if (editsItem && isLocked(item))
+        return fail(Level::kWarning, "Item is locked - unlock it first");
+
+    Result result;
+    switch (options.action)
+    {
+        case Action::kStretchMarkers:
+        {
+            if (data.beats.empty() || (options.downbeatsOnly && data.downbeats.empty()))
+                return fail(Level::kError, options.downbeatsOnly
+                    ? "No downbeats detected - try 'Every beat' mode"
+                    : "No beats detected - run detection first");
+
+            ReaperActions::StretchParams params;
+            params.quantize = options.quantize;
+            params.stretchFlag = options.stretchFlag;
+            params.bpm = bpm;
+            params.strength = options.strength;
+            params.downbeatsOnly = options.downbeatsOnly;
+            result.count = ReaperActions::insertStretchMarkers(take, item, data, params);
+            if (result.count <= 0)
+                return fail(Level::kError, "Failed to insert stretch markers - check item state");
+
+            static const char* modeNames[] = {"", "", " (straight)", " (bars)", " (project grid)"};
+            const int q = options.quantize;
+            result.level = Level::kSuccess;
+            result.message = format("Inserted %d stretch markers%s", result.count,
+                                    q >= 1 && q <= 4 ? modeNames[q] : "");
+            if (q == ReaperActions::kProjectGrid)
+            {
+                int num = 4, denom = 4;
+                double gridBpm = 0;
+                TimeMap_GetTimeSigAtTime(nullptr, GetMediaItemInfo_Value(item, "D_POSITION"),
+                                         &num, &denom, &gridBpm);
+                const double played = quarterBpm * GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
+                if (std::abs(gridBpm - played) / played > 0.10)
+                {
+                    result.level = Level::kWarning;
+                    result.message = format(
+                        "%d markers, but the session tempo (%.0f) is not the item's (%.0f) - insert a tempo map first",
+                        result.count, gridBpm, played);
+                }
+            }
+            break;
+        }
+
+        case Action::kTempoMap:
+            result.count = ReaperActions::insertTempoMap(take, item, data, options.tempoMode, bpm);
+            if (result.count <= 0)
+                return fail(Level::kError, "No tempo markers inserted - no beats inside the item");
+            result.level = Level::kSuccess;
+            result.message = format("Inserted %d tempo marker(s)", result.count);
+            break;
+
+        case Action::kMatchTempo:
+        {
+            const double target = options.targetBpm > 0 ? options.targetBpm
+                                                        : ReaperActions::getProjectBpm();
+            const double ratio = target / quarterBpm;
+            if (extremeRatio(ratio))
+                return fail(Level::kWarning, format(
+                    "Tempo ratio too extreme: %.1f -> %.1f BPM (%.1fx) - try /2 or x2",
+                    quarterBpm, target, ratio));
+            if (!ReaperActions::matchTempo(take, item, data, bpm, target, options.alignDownbeat))
+                return fail(Level::kError, "Match tempo failed - check item selection");
+            result.count = 1;
+            result.level = Level::kSuccess;
+            result.message = format("Matched %.1f -> %.1f BPM (%.2fx)", quarterBpm, target, ratio);
+            break;
+        }
+
+        case Action::kSync:
+        {
+            if (!reference || reference->data.beats.empty() || data.beats.empty())
+                return fail(Level::kWarning, "Sync failed: detect both tracks first");
+            if (!ReaperActions::isValid(reference->item, reference->take) || reference->item == item)
+                return fail(Level::kWarning,
+                    "Sync failed: reference item not found (deleted, or another take is active)");
+            if (auto problem = unsupportedSource(reference->take); !problem.empty())
+                return fail(Level::kWarning, "Reference: " + problem);
+            if (isLocked(reference->item))
+                return fail(Level::kWarning, "Reference item is locked - unlock it first");
+
+            const double effective = reference->data.tempo
+                * GetMediaItemTakeInfo_Value(reference->take, "D_PLAYRATE");
+            if (extremeRatio(effective / bpm))
+                return fail(Level::kWarning, format(
+                    "Tempo ratio too extreme: %.1f -> %.1f BPM (%.1fx)", bpm, effective, effective / bpm));
+
+            result.count = ReaperActions::syncToReference(reference->take, reference->item,
+                                                          reference->data, take, item, data, bpm);
+            if (result.count <= 0)
+                return fail(Level::kWarning, "Sync failed: no beats inside one of the items");
+            result.level = Level::kSuccess;
+            result.message = format("Synced: tempo map + %.1f BPM + %d markers",
+                Meter::toQuarterBpm(effective, reference->data.timeSigDenom), result.count);
+            break;
+        }
+
+        case Action::kClickTrack:
+            result.count = ReaperActions::insertClickTrack(take, item, data);
+            if (result.count <= 0)
+                return fail(Level::kError, "No click track created - no beats inside the item");
+            result.level = Level::kSuccess;
+            result.message = format("MIDI click track: %d notes - add an instrument to hear it",
+                                    result.count);
+            break;
+
+        case Action::kSetSession:
+            break;  // handled above
+    }
+
+    if (result.level == Level::kSuccess && playsPastSourceEnd(item, take))
+    {
+        result.level = Level::kWarning;
+        result.message += " - looped item: first pass only";
+    }
+    return result;
+}
