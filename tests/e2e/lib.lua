@@ -6,6 +6,7 @@ local T = { passed = 0, failed = 0 }
 local dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])")
 local work = (os.getenv("REABEAT_E2E_WORK") or (dir .. "work")) .. "/"
 local log
+local wav_serial = 0
 
 function T.log(line)
   log = log or assert(io.open(work .. "results.txt", "w"))
@@ -47,6 +48,9 @@ function T.wav(name, times, dur)
   end
   out[#out + 1] = string.rep("\0\0", math.max(0, math.floor(dur * sr) - pos))
   local data = table.concat(out)
+  -- own file per call: Windows cannot overwrite a file that the open project still uses
+  wav_serial = wav_serial + 1
+  name = string.format("%s_%d", name, wav_serial)
   local f = assert(io.open(work .. name .. ".wav", "wb"))
   f:write("RIFF", string.pack("<I4", 36 + #data), "WAVEfmt ", string.pack("<I4I2I2I4I4I2I2", 16, 1, 1, sr, sr * 2, 2, 16),
     "data", string.pack("<I4", #data), data)
