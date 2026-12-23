@@ -1,9 +1,7 @@
 #pragma once
 #include <vector>
-#include <cmath>
 
-// Phase-aware BPM estimation with octave correction.
-// Port of detector.py _compute_tempo() + _octave_correct()
+// BPM estimation from beat positions with octave correction.
 
 class TempoEstimator
 {
@@ -19,9 +17,15 @@ private:
     static constexpr float kMinBpm = 78.0f;
     static constexpr float kMaxBpm = 185.0f;
     static constexpr float kFallbackBpm = 120.0f;
-    static constexpr float kEdgeTrimFraction = 0.15f;
-    static constexpr float kIntervalMinSec = 0.2f;
-    static constexpr float kIntervalMaxSec = 2.0f;
-    static constexpr float kMedianFilterTolerance = 0.15f;
-    static constexpr float kRSquaredThreshold = 0.99f;
+    static constexpr double kEdgeTrimFraction = 0.15;
+    static constexpr double kIntervalMinSec = 0.2;
+    static constexpr double kIntervalMaxSec = 2.0;
+    static constexpr double kMedianFilterTolerance = 0.15;
+
+    // A fitted beat interval further than this from the typical one means
+    // the piece has no single tempo; the typical interval is reported then.
+    static constexpr double kMaxFitDeviation = 0.02;
+
+    // Least-squares beat interval, or 0 when it cannot be fitted.
+    static double fitInterval(const std::vector<double>& beats, double interval);
 };
