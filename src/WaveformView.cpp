@@ -61,8 +61,9 @@ WaveformView::WaveformView()
 void WaveformView::setData(const std::vector<float>& peaks,
                             const std::vector<float>& beats,
                             const std::vector<float>& downbeats,
-                            float duration)
+                            float duration, int meterId)
 {
+    meterId_ = meterId;
     peaks_ = peaks;
     beats_ = beats;
     downbeats_ = downbeats;
@@ -87,6 +88,14 @@ void WaveformView::setData(const std::vector<float>& peaks,
     dragStretchPairIdx_ = -1;
     undoStack_.clear();
     redoStack_.clear();
+    repaint();
+}
+
+void WaveformView::setMeter(const std::vector<float>& downbeats, int meterId)
+{
+    pushUndoState();
+    downbeats_ = downbeats;
+    meterId_ = meterId;
     repaint();
 }
 
@@ -451,10 +460,28 @@ double WaveformView::timelineToSrcTime(double timeline) const
 
 void WaveformView::pushUndoState()
 {
-    undoStack_.push_back({beats_, downbeats_});
+    undoStack_.push_back({beats_, downbeats_, meterId_});
     if (static_cast<int>(undoStack_.size()) > kMaxUndo)
         undoStack_.erase(undoStack_.begin());
     redoStack_.clear();
+}
+
+void WaveformView::restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to)
+{
+    if (from.empty()) return;
+    to.push_back({beats_, downbeats_, meterId_});
+    auto snap = std::move(from.back());
+    from.pop_back();
+    beats_ = std::move(snap.beats);
+    downbeats_ = std::move(snap.downbeats);
+    hoveredBeatIdx_ = -1;
+    if (meterId_ != snap.meterId)
+    {
+        meterId_ = snap.meterId;
+        if (onMeterRestored) onMeterRestored(meterId_);
+    }
+    notifyBeatsEdited();
+    repaint();
 }
 
 bool WaveformView::keyPressed(const juce::KeyPress& key)
@@ -498,35 +525,13 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
 
     // Cmd+Z = undo, Cmd+Shift+Z = redo
     bool cmd = key.getModifiers().isCommandDown();
-    bool shift = key.getModifiers().isShiftDown();
-
-    if (cmd && key.getKeyCode() == 'Z' && !shift)
+    const bool redo = key.getModifiers().isShiftDown();
+    if (cmd && key.getKeyCode() == 'Z')
     {
-        if (!undoStack_.empty())
-        {
-            redoStack_.push_back({beats_, downbeats_});
-            auto snap = std::move(undoStack_.back());
-            undoStack_.pop_back();
-            beats_ = std::move(snap.beats);
-            downbeats_ = std::move(snap.downbeats);
-            notifyBeatsEdited();
-            repaint();
-        }
-        return true;
-    }
-
-    if (cmd && key.getKeyCode() == 'Z' && shift)
-    {
-        if (!redoStack_.empty())
-        {
-            undoStack_.push_back({beats_, downbeats_});
-            auto snap = std::move(redoStack_.back());
-            redoStack_.pop_back();
-            beats_ = std::move(snap.beats);
-            downbeats_ = std::move(snap.downbeats);
-            notifyBeatsEdited();
-            repaint();
-        }
+        // Not in the middle of a drag: its beat index would go stale
+        if (isMouseGestureActive() || (onUndoRequested && onUndoRequested(redo))) return true;
+        if (redo) restoreFrom(redoStack_, undoStack_);
+        else      restoreFrom(undoStack_, redoStack_);
         return true;
     }
 

@@ -28,7 +28,12 @@ public:
     void setData(const std::vector<float>& peaks,  // RMS envelope (100/sec, 0-1)
                  const std::vector<float>& beats,
                  const std::vector<float>& downbeats,
-                 float duration);
+                 float duration,
+                 int meterId = 1);
+    // New bars for the same beats (time signature changed). Keeps zoom, mode
+    // and undo history; the change itself can be undone. meterId is the
+    // owner's name for the meter and comes back through onMeterRestored.
+    void setMeter(const std::vector<float>& downbeats, int meterId);
 
     void setItemInfo(double itemPos, double takeOffset, double playrate);
     // Set REAPER stretch markers for display + seek correction.
@@ -45,6 +50,12 @@ public:
 
     // Callback: user edited beats - receives updated beats and downbeats (beat mode)
     std::function<void(const std::vector<float>&, const std::vector<float>&)> onBeatsEdited;
+
+    // Undo/redo brought back beats of another meter; onBeatsEdited follows
+    std::function<void(int)> onMeterRestored;
+    // Cmd+Z / Cmd+Shift+Z in beat mode, asked before the edit history. True =
+    // the owner undid (redid) something newer than the beat edits.
+    std::function<bool(bool redo)> onUndoRequested;
 
     // Callbacks: direct REAPER stretch marker editing (marker mode)
     std::function<void(float srcTime)> onMarkerAdd;
@@ -157,7 +168,9 @@ private:
     double navStartViewStart_ = 0;
 
     // Undo/redo for beat edits
-    struct BeatSnapshot { std::vector<float> beats, downbeats; };
+    struct BeatSnapshot { std::vector<float> beats, downbeats; int meterId; };
+    int meterId_ = 1;
+    void restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to);
     std::vector<BeatSnapshot> undoStack_;
     std::vector<BeatSnapshot> redoStack_;
     static constexpr int kMaxUndo = 50;

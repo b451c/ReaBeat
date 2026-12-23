@@ -74,6 +74,8 @@
 #define REAPERAPI_WANT_TimeMap_GetTimeSigAtTime
 #define REAPERAPI_WANT_TrackList_AdjustWindows
 #define REAPERAPI_WANT_Undo_BeginBlock2
+#define REAPERAPI_WANT_Undo_CanRedo2
+#define REAPERAPI_WANT_Undo_CanUndo2
 #define REAPERAPI_WANT_Undo_EndBlock2
 #define REAPERAPI_WANT_UpdateItemInProject
 #define REAPERAPI_WANT_UpdateTimeline

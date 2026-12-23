@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "ReaperActions.h"
 #include "ActionRunner.h"
+#include "MeterOverride.h"
 #include "ModelManager.h"
 #include "FilenameParser.h"
 #include "BinaryData.h"
@@ -111,6 +112,14 @@ static bool isUsableBpmText(const juce::String& text)
 }
 
 static juce::String bpmText(double bpm) { return juce::String(bpm, 1); }
+
+// Manual time signatures; timeSigCombo id = index + 2 (1 = Auto)
+static constexpr TimeSignature kMeters[] = {{2, 4}, {3, 4}, {4, 4}, {6, 8}, {9, 8}, {12, 8}};
+
+static juce::String meterText(TimeSignature m)
+{
+    return juce::String(m.num) + "/" + juce::String(m.denom);
+}
 
 // --- Background detection thread ---
 
@@ -340,6 +349,10 @@ MainComponent::MainComponent()
     {
         detection_.beats = beats;
         detection_.downbeats = downbeats;
+        if (meterId_ == 1) autoDownbeats_ = downbeats;
+        applyUndoPoint_.clear();  // the edit is newer than the last Apply
+        applyRedoPoint_.clear();
+        updateGrid();
 
         // Update beat/bar counts
         int bars = downbeats.empty() ? 0 : static_cast<int>(downbeats.size());
@@ -351,6 +364,13 @@ MainComponent::MainComponent()
         snprintf(msg, sizeof(msg), "%zu beats (edited)", beats.size());
         setStatus(msg, Colors::warning);
     };
+
+    waveformView.onMeterRestored = [this](int id)
+    {
+        setMeterFields(id);
+        updateUI();
+    };
+    waveformView.onUndoRequested = [this](bool redo) { return undoLastApply(redo); };
 
     waveformView.onApplyRequested = [this]() { requestApply(); };
 
@@ -455,12 +475,8 @@ MainComponent::MainComponent()
     // Compound meters (6/8, 9/8, 12/8) are commonly detected as 4/4 - the
     // override recomputes downbeats from the chosen meter.
     timeSigCombo.addItem("Auto", 1);
-    timeSigCombo.addItem("2/4", 2);
-    timeSigCombo.addItem("3/4", 3);
-    timeSigCombo.addItem("4/4", 4);
-    timeSigCombo.addItem("6/8", 5);
-    timeSigCombo.addItem("9/8", 6);
-    timeSigCombo.addItem("12/8", 7);
+    for (int id = 2; id < 2 + static_cast<int>(std::size(kMeters)); ++id)
+        timeSigCombo.addItem(meterText(kMeters[id - 2]), id);
     timeSigCombo.setSelectedId(1, juce::dontSendNotification);
     timeSigCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
     timeSigCombo.setColour(juce::ComboBox::textColourId, Colors::text);
@@ -1165,41 +1181,7 @@ void MainComponent::updateSelectedItem()
             detectButton.setTooltip("Run neural beat detection on the selected audio item");
     }
 
-    auto it = cache_.find(guid);
-    if (it != cache_.end())
-    {
-        detection_ = it->second;
-        detected_ = true;
-        const auto infoIt = cacheInfo_.find(guid);
-
-        // The cached downbeats already reflect any meter override, so they
-        // double as the Auto snapshot after a restore (the pre-override
-        // neural downbeats are not persisted per item)
-        autoDownbeats_ = detection_.downbeats;
-        autoTimeSigNum_ = detection_.timeSigNum;
-        autoTimeSigDenom_ = detection_.timeSigDenom;
-        timeSigCombo.setSelectedId(
-            infoIt != cacheInfo_.end() ? infoIt->second.timeSigComboId : 1,
-            juce::dontSendNotification);
-        // Restore the user's corrected BPM if one was saved
-        setBpm(infoIt != cacheInfo_.end() && infoIt->second.tempo > 0 ? infoIt->second.tempo
-                                                                      : detection_.tempo);
-
-        waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats, detection_.duration);
-        updateGrid();
-        {
-            auto* mi = static_cast<MediaItem*>(currentItem_.item);
-            auto* mt = static_cast<MediaItem_Take*>(currentItem_.take);
-            waveformView.setItemInfo(
-                GetMediaItemInfo_Value(mi, "D_POSITION"),
-                GetMediaItemTakeInfo_Value(mt, "D_STARTOFFS"),
-                GetMediaItemTakeInfo_Value(mt, "D_PLAYRATE"));
-        }
-        waveformView.setVisible(true);
-        updateUI();
-        setStatus("(cached)", Colors::textDim);
-    }
-    else
+    if (!showCachedResult())
     {
         detected_ = false;
         waveformView.clear();
@@ -1211,6 +1193,37 @@ void MainComponent::updateSelectedItem()
     rebuildMatchRefCombo();
     resized();
     repaint();
+}
+
+bool MainComponent::showCachedResult()
+{
+    const auto it = cache_.find(currentItem_.guid);
+    if (it == cache_.end()) return false;
+
+    detection_ = it->second;
+    detected_ = true;
+
+    auto& info = cacheInfo_[currentItem_.guid];
+    autoDownbeats_ = info.autoDownbeats;
+    autoTimeSigNum_ = info.autoTimeSigNum;
+    autoTimeSigDenom_ = info.autoTimeSigDenom;
+    setMeterFields(info.meterId);
+    setBpm(info.tempo > 0 ? info.tempo : detection_.tempo);
+
+    auto* item = static_cast<MediaItem*>(currentItem_.item);
+    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+    waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats,
+                         detection_.duration, meterId_);
+    waveformView.setItemInfo(GetMediaItemInfo_Value(item, "D_POSITION"),
+                             GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+                             GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
+    lastStretchMarkerCount_ = -1;
+    if (info.markerMode && GetTakeNumStretchMarkers(take) > 0)
+        waveformView.setMarkerEditMode(true);
+    waveformView.setVisible(true);
+    updateUI();
+    setStatus("(cached)", Colors::textDim);
+    return true;
 }
 
 bool MainComponent::currentItemValid() const
@@ -1298,8 +1311,9 @@ void MainComponent::saveCurrentItemState()
     cache_[currentItem_.guid] = detection_;
     // Preserve the user's BPM correction (/2, x2, typed) - restoring the raw
     // detection_.tempo would silently revert it on every click away and back
-    cacheInfo_[currentItem_.guid] = {currentItem_.name, bpm_,
-                                     detection_.confidence, timeSigCombo.getSelectedId()};
+    cacheInfo_[currentItem_.guid] = {currentItem_.name, bpm_, detection_.confidence, meterId_,
+                                     autoDownbeats_, autoTimeSigNum_, autoTimeSigDenom_,
+                                     waveformView.isMarkerEditMode()};
 }
 
 // --- Detection ---
@@ -1316,6 +1330,7 @@ void MainComponent::startDetection()
         return;
     }
 
+    saveCurrentItemState();  // comes back if the detection is cancelled or fails
     detecting_ = true;
     detected_ = false;
     progressValue = 0.0;
@@ -1350,6 +1365,13 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     progressLabel.setVisible(false);
     refreshDetectButton();
 
+    // No new result: the item keeps the one it had, with all manual edits
+    if (!result.error.empty() && forGuid == currentItem_.guid && !detected_ && currentItemValid())
+    {
+        showCachedResult();
+        refreshTarget();
+    }
+
     if (result.error == BeatDetector::kCancelledError)
     {
         setStatus("Detection cancelled", Colors::textDim);
@@ -1370,7 +1392,8 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
         if (!forGuid.empty())
         {
             cache_[forGuid] = result;
-            cacheInfo_[forGuid] = {forName, result.tempo, result.confidence};
+            cacheInfo_[forGuid] = {forName, result.tempo, result.confidence, 1,
+                                   result.downbeats, result.timeSigNum, result.timeSigDenom};
             rebuildMatchRefCombo();
         }
         setStatus("Detection of '" + shortened(fromUtf8(forName), 40)
@@ -1387,7 +1410,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     autoDownbeats_ = result.downbeats;
     autoTimeSigNum_ = result.timeSigNum;
     autoTimeSigDenom_ = result.timeSigDenom;
-    timeSigCombo.setSelectedId(1, juce::dontSendNotification);
+    setMeterFields(1);
 
     setBpm(result.tempo);
 
@@ -1415,8 +1438,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     }
 
     // Save to cache info for "Match to:" dropdown
-    if (!currentItem_.guid.empty())
-        cacheInfo_[currentItem_.guid] = {currentItem_.name, result.tempo, result.confidence};
+    saveCurrentItemState();
     rebuildMatchRefCombo();
 
     updateUI();
@@ -1424,12 +1446,13 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     char status[128];
     snprintf(status, sizeof(status), "%zu beats, %.1f BPM (beat-this, %.1fs)",
              result.beats.size(), result.tempo, result.detectionTime);
-    setStatus(status, Colors::success);
+    if (result.warning.empty())
+        setStatus(status, Colors::success);
+    else
+        setStatus(juce::String(status) + " - " + fromUtf8(result.warning), Colors::warning);
 
     if (!currentItem_.guid.empty())
     {
-        cache_[currentItem_.guid] = result;
-
         // Evict oldest entries if cache exceeds limit (prevent unbounded memory growth)
         constexpr size_t kMaxCacheEntries = 50;
         if (cache_.size() > kMaxCacheEntries)
@@ -1569,7 +1592,27 @@ bool MainComponent::runAction(const ActionRunner::Options& options,
     setStatus(result.message, result.level == ActionRunner::Level::kSuccess ? Colors::success
                             : result.level == ActionRunner::Level::kWarning ? Colors::warning
                                                                             : Colors::error);
+    if (result.count > 0)
+    {
+        const char* point = Undo_CanUndo2(nullptr);
+        applyUndoPoint_ = point ? point : "";
+        applyRedoPoint_.clear();
+    }
     return result.count > 0;
+}
+
+bool MainComponent::undoLastApply(bool redo)
+{
+    auto& from = redo ? applyRedoPoint_ : applyUndoPoint_;
+    auto& to   = redo ? applyUndoPoint_ : applyRedoPoint_;
+    const char* point = redo ? Undo_CanRedo2(nullptr) : Undo_CanUndo2(nullptr);
+    if (from.empty() || !point || from != point) return false;
+
+    Main_OnCommand(redo ? 40030 : 40029, 0);
+    to = from;
+    from.clear();
+    setStatus(redo ? "Redone: " + fromUtf8(to) : "Undone: " + fromUtf8(to), Colors::textDim);
+    return true;
 }
 
 bool MainComponent::keyPressed(const juce::KeyPress& key)
@@ -1806,13 +1849,14 @@ void MainComponent::updateUI()
 {
     if (!detected_) return;
 
-    // With Auto selected, show the detected meter as the combo's text
-    if (timeSigCombo.getSelectedId() <= 1)
-    {
-        char ts[16];
-        snprintf(ts, sizeof(ts), "%d/%d", detection_.timeSigNum, detection_.timeSigDenom);
-        timeSigCombo.setText(juce::String(ts), juce::dontSendNotification);
-    }
+    const TimeSignature autoMeter{autoTimeSigNum_, autoTimeSigDenom_};
+    timeSigCombo.changeItemText(1, "Auto (" + meterText(autoMeter) + ")");
+    // In Auto show just the meter. The trailing space keeps the combo from
+    // selecting the manual entry of the same name.
+    if (meterId_ == 1)
+        timeSigCombo.setText(meterText(autoMeter) + " ", juce::dontSendNotification);
+    else
+        timeSigCombo.setSelectedId(meterId_, juce::dontSendNotification);
 
     int bars = detection_.downbeats.empty() ? 0 : static_cast<int>(detection_.downbeats.size());
     char bc[64];
@@ -1841,68 +1885,37 @@ void MainComponent::setStatus(const juce::String& msg, juce::Colour colour)
     statusLabel.setColour(juce::Label::textColourId, colour);
 }
 
-void MainComponent::applyTimeSigSelection(int comboId)
+void MainComponent::setMeterFields(int meterId)
 {
-    if (!detected_)
-        return;
+    const bool manual = meterId >= 2 && meterId < 2 + static_cast<int>(std::size(kMeters));
+    meterId_ = manual ? meterId : 1;
+    const auto m = manual ? kMeters[meterId - 2] : TimeSignature{autoTimeSigNum_, autoTimeSigDenom_};
+    detection_.timeSigNum = m.num;
+    detection_.timeSigDenom = m.denom;
+}
 
-    struct MeterChoice { int num, den, beatsPerBar; };
-    // beatsPerBar counts DETECTED beats per bar: the model taps dotted
-    // quarters in compound meters, so 6/8 = 2 main beats, 9/8 = 3, 12/8 = 4
-    static const MeterChoice meters[] = {
-        {0, 0, 0},                        // index 0 unused (id 1 = Auto)
-        {2, 4, 2}, {3, 4, 3}, {4, 4, 4},  // ids 2-4
-        {6, 8, 2}, {9, 8, 3}, {12, 8, 4}, // ids 5-7
-    };
-
-    if (comboId <= 1)
+void MainComponent::applyTimeSigSelection(int meterId)
+{
+    if (!detected_ || meterId < 1) return;
+    if (meterId != meterId_)
     {
-        // Auto: restore the neural downbeats + detected meter
-        detection_.downbeats = autoDownbeats_;
-        detection_.timeSigNum = autoTimeSigNum_;
-        detection_.timeSigDenom = autoTimeSigDenom_;
-    }
-    else if (comboId - 1 < static_cast<int>(std::size(meters)))
-    {
-        const auto& m = meters[comboId - 1];
-        detection_.timeSigNum = m.num;
-        detection_.timeSigDenom = m.den;
+        const TimeSignature autoMeter{autoTimeSigNum_, autoTimeSigDenom_};
+        setMeterFields(meterId);
 
-        // Recompute downbeats as every Nth beat, anchored at the beat
-        // nearest the current first downbeat (respects manual edits)
-        std::vector<float> newDb;
-        if (!detection_.beats.empty())
-        {
-            size_t anchor = 0;
-            if (!detection_.downbeats.empty())
-            {
-                float target = detection_.downbeats[0];
-                float bestD = 1e9f;
-                for (size_t i = 0; i < detection_.beats.size(); ++i)
-                {
-                    float d = std::abs(detection_.beats[i] - target);
-                    if (d < bestD) { bestD = d; anchor = i; }
-                }
-            }
-            for (size_t i = anchor; i < detection_.beats.size();
-                 i += static_cast<size_t>(m.beatsPerBar))
-                newDb.push_back(detection_.beats[i]);
-        }
-        detection_.downbeats = std::move(newDb);
-    }
-    else
-        return;
+        // Beats may have been moved or deleted since the bars were noted
+        std::vector<float> bars;
+        for (float d : autoDownbeats_)
+            for (auto it = std::lower_bound(detection_.beats.begin(), detection_.beats.end(), d - 0.025f);
+                 it != detection_.beats.end() && *it <= d + 0.025f; ++it)
+                if (bars.empty() || *it > bars.back()) { bars.push_back(*it); break; }
 
-    if (!currentItem_.guid.empty())
-    {
-        auto it = cacheInfo_.find(currentItem_.guid);
-        if (it != cacheInfo_.end())
-            it->second.timeSigComboId = comboId;
-        cache_[currentItem_.guid] = detection_;
+        detection_.downbeats = MeterOverride::downbeats(detection_.beats, bars, autoMeter,
+            {detection_.timeSigNum, detection_.timeSigDenom});
+        applyUndoPoint_.clear();
+        applyRedoPoint_.clear();
+        waveformView.setMeter(detection_.downbeats, meterId_);
+        saveCurrentItemState();
     }
-
-    waveformView.setData(detection_.peaks, detection_.beats,
-                         detection_.downbeats, detection_.duration);
     updateUI();
 }
 

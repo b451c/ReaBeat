@@ -151,8 +151,11 @@ private:
 
     float uiScale_ = 1.0f;
 
-    // Auto-detected meter snapshot so "Auto" in the time-sig dropdown can
-    // restore the neural downbeats after a manual override
+    // Time signature choice: 1 = Auto, else a timeSigCombo item. Kept here
+    // because the combo has no selected item while it shows the detected meter.
+    int meterId_ = 1;
+    // Bars of the detected meter, incl. manual edits made in Auto - "Auto"
+    // brings them back after another meter was chosen
     std::vector<float> autoDownbeats_;
     int autoTimeSigNum_ = 4;
     int autoTimeSigDenom_ = 4;
@@ -171,9 +174,12 @@ private:
     // Reference item info for "Match to:" dropdown
     struct CachedItemInfo {
         std::string name;
-        double tempo;                  // incl. the user's correction
-        float confidence;
-        int timeSigComboId = 1;        // 1 = Auto, else manual override
+        double tempo = 0;              // incl. the user's correction
+        float confidence = 0;
+        int meterId = 1;
+        std::vector<float> autoDownbeats;
+        int autoTimeSigNum = 4, autoTimeSigDenom = 4;
+        bool markerMode = false;       // stretch markers were being edited
     };
     std::unordered_map<std::string, CachedItemInfo> cacheInfo_;
     std::vector<std::string> matchRefGuids_;
@@ -193,6 +199,10 @@ private:
     ModelState modelState_ = kModelLoading;
     juce::String modelError_;
     bool modelLoaded_ = false;      // same as modelState_ == kModelReady
+    // Undo point of the last Apply as REAPER names it. Cmd+Z in beat mode
+    // undoes the Apply only while it still is REAPER's newest undo point.
+    std::string applyUndoPoint_, applyRedoPoint_;
+
     bool cancelRequested_ = false;  // Cancel clicked, detection still winding down
 
     // --- Methods ---
@@ -225,7 +235,11 @@ private:
     void updateUI();
     // Apply a time-sig dropdown selection: override meter + recompute
     // downbeats (or restore neural ones for Auto)
-    void applyTimeSigSelection(int comboId);
+    void applyTimeSigSelection(int meterId);
+    void setMeterFields(int meterId);  // meterId_ and the meter of detection_
+    // Show cache_[current item] as it was left (BPM, meter, marker mode)
+    bool showCachedResult();
+    bool undoLastApply(bool redo);
     void showResults(bool show);
     void setActionMode(ActionMode mode);
     void setStatus(const juce::String& msg, juce::Colour colour);
