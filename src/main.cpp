@@ -8,6 +8,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DockableWindow.h"
 #include "ReaperOptional.h"
+#include "TestApi.h"
 
 #include <memory>
 
@@ -208,6 +209,7 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     rec->Register("hookcommand", (void*)onAction);
     rec->Register("toggleaction", (void*)toggleActionState);
     rec->Register("atexit", (void*)onExit);
+    registerTestApi(rec);  // no-op unless REABEAT_TEST_API=1
 
     return 1;
 }
