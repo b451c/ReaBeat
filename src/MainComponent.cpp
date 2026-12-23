@@ -158,43 +158,98 @@ private:
     BeatDetector& detector_;
 };
 
-class MainComponent::ModelDownloadThread : public juce::Thread
+class MainComponent::ModelThread : public juce::Thread
 {
 public:
-    ModelDownloadThread(MainComponent& owner)
-        : juce::Thread("ReaBeat Model Download"),
-          safeOwner_(&owner) {}
+    explicit ModelThread(MainComponent& owner)
+        : juce::Thread("ReaBeat Model"), safeOwner_(&owner), detector_(owner.beatDetector_) {}
+
+    ~ModelThread() override { stop(); }
+
+    // Also interrupts a hanging connection; stopThread() alone would time out
+    // and kill the thread in the middle of a network call
+    void stop()
+    {
+        signalThreadShouldExit();
+        download_.cancel();
+        stopThread(20000);
+    }
 
     void run() override
     {
-        bool ok = ModelManager::downloadModel([this](float progress)
-        {
-            auto safe = safeOwner_;
-            juce::MessageManager::callAsync([safe, progress]()
-            {
-                if (auto* owner = safe.getComponent())
-                {
-                    char msg[64];
-                    snprintf(msg, sizeof(msg), "Downloading model: %d%%",
-                             static_cast<int>(progress * 100));
-                    owner->progressValue = progress;
-                    owner->progressLabel.setText(msg, juce::dontSendNotification);
-                    owner->setStatus(msg, Colors::warning);
-                }
-            });
-        },
-        [this]() { return threadShouldExit(); });
+        juce::String error;
+        bool downloaded = false;
+        const bool ok = loadExisting(error) || (!threadShouldExit() && canDownload_ && fetch(error, downloaded));
 
-        auto safe = safeOwner_;
-        juce::MessageManager::callAsync([safe, ok]()
+        juce::MessageManager::callAsync([safe = safeOwner_, ok, downloaded, error]()
         {
             if (auto* owner = safe.getComponent())
-                owner->onModelDownloadComplete(ok);
+                owner->onModelThreadDone(ok, downloaded, error);
         });
     }
 
 private:
+    bool loadExisting(juce::String& error)
+    {
+        for (auto& path : ModelManager::findModels())
+        {
+            if (threadShouldExit()) return false;
+            if (detector_.loadModel(path)) return true;
+
+            // A good file that does not load is not a file problem, and
+            // downloading it again would not help
+            if (ModelManager::isIntact(path))
+            {
+                error = "The model file is fine but ONNX Runtime could not load it";
+                canDownload_ = false;
+                return false;
+            }
+            // Damaged. Our own copy is replaced by a fresh download; a
+            // portable copy belongs to the user and stays as it is.
+            if (ModelManager::isManagedCopy(path))
+                juce::File(fromUtf8(path)).deleteFile();
+        }
+        return false;
+    }
+
+    bool fetch(juce::String& error, bool& downloaded)
+    {
+        reportProgress(0.0f);
+        const auto result = download_.run([this](float p) { reportProgress(p); });
+        switch (result)
+        {
+            case ModelDownload::Result::ok: break;
+            case ModelDownload::Result::cancelled: return false;
+            case ModelDownload::Result::networkError:
+                error = "Model download failed - check the internet connection";
+                return false;
+            case ModelDownload::Result::diskError:
+                error = "Model download failed - cannot write to " + fromUtf8(ModelManager::getModelDir());
+                return false;
+            case ModelDownload::Result::corrupt:
+                error = "Model download failed - the received file is damaged";
+                return false;
+        }
+        downloaded = true;
+        for (auto& path : ModelManager::findModels())
+            if (!threadShouldExit() && detector_.loadModel(path)) return true;
+        error = "The model was downloaded but ONNX Runtime could not load it";
+        return false;
+    }
+
+    void reportProgress(float progress)
+    {
+        juce::MessageManager::callAsync([safe = safeOwner_, progress]()
+        {
+            if (auto* owner = safe.getComponent())
+                owner->onModelDownloading(progress);
+        });
+    }
+
     juce::Component::SafePointer<MainComponent> safeOwner_;
+    BeatDetector& detector_;
+    ModelDownload download_;
+    bool canDownload_ = true;
 };
 
 // --- Constructor ---
@@ -607,7 +662,7 @@ MainComponent::MainComponent()
         }
     }
 
-    loadOrDownloadModel();
+    startModelThread();
     startTimer(200);
 }
 
@@ -623,8 +678,7 @@ MainComponent::~MainComponent()
     stopTimer();
     if (detectionThread_)
         detectionThread_->stopThread(5000);
-    if (modelDownloadThread_)
-        modelDownloadThread_->stopThread(10000);
+    modelThread_.reset();
 }
 
 // --- Paint ---
@@ -878,6 +932,7 @@ void MainComponent::resized()
 void MainComponent::timerCallback()
 {
     updateSelectedItem();
+    refreshDetectButton();
 
     // Keep waveform item position in sync (user may move item on timeline)
     if (detected_ && currentItem_.item && currentItem_.take)
@@ -1200,17 +1255,14 @@ void MainComponent::updateSelectedItem()
 
 void MainComponent::startDetection()
 {
-    if (currentItem_.audioPath.empty() || detecting_)
+    if (!modelLoaded_ || currentItem_.audioPath.empty() || detecting_)
         return;
 
     detecting_ = true;
     detected_ = false;
     progressValue = 0.0;
-    // The button doubles as Cancel while detection runs - the whole
-    // pipeline polls shouldCancel, so this is a clean cooperative stop
-    detectButton.setButtonText("Cancel");
-    detectButton.setTooltip("Cancel the running detection");
-    detectButton.setEnabled(true);
+    cancelRequested_ = false;
+    refreshDetectButton();
     waveformView.setVisible(false);
     showResults(false);
 
@@ -1238,9 +1290,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     progressBar->setVisible(false);
     progressLabel.setVisible(false);
-    detectButton.setButtonText("Detect Beats");
-    detectButton.setTooltip("Run neural beat detection on the selected audio item");
-    detectButton.setEnabled(modelLoaded_ && !currentItem_.audioPath.empty());
+    refreshDetectButton();
 
     if (result.error == BeatDetector::kCancelledError)
     {
@@ -1725,11 +1775,15 @@ void MainComponent::buttonClicked(juce::Button* button)
             // pipeline's shouldCancel polling wind it down cooperatively
             if (detectionThread_)
                 detectionThread_->signalThreadShouldExit();
-            detectButton.setEnabled(false);  // re-enabled on completion
+            cancelRequested_ = true;  // disabled until completion
+            refreshDetectButton();
             setStatus("Cancelling...", Colors::warning);
             return;
         }
-        startDetection();
+        if (modelState_ == kModelFailed)
+            startModelThread();
+        else
+            startDetection();
     }
     else if (button == &applyButton)
         requestApply();
@@ -2086,73 +2140,89 @@ void MainComponent::rebuildMatchRefCombo()
     matchRefCombo.setSelectedId(1, juce::dontSendNotification);
 }
 
-void MainComponent::loadOrDownloadModel()
+// --- Model ---
+
+void MainComponent::startModelThread()
 {
-    auto modelPath = ModelManager::getModelPath();
-
-    if (!modelPath.empty())
-    {
-        if (beatDetector_.loadModel(modelPath))
-        {
-            modelLoaded_ = true;
-            setStatus("Ready", Colors::textDim);
-        }
-        else
-        {
-            setStatus("Failed to load model", Colors::error);
-        }
-        return;
-    }
-
-    // Download asynchronously so UI stays responsive
-    setStatus("Downloading model (79 MB)...", Colors::warning);
-    detectButton.setEnabled(false);
-    detectButton.setButtonText("Downloading model...");
-    detectButton.setTooltip("First-run download of the 79 MB neural network model");
-
-    progressValue = 0.0;
-    progressBar->setVisible(true);
-    progressLabel.setText("Downloading model: 0%", juce::dontSendNotification);
-    progressLabel.setVisible(true);
-    resized();
-
-    modelDownloadThread_ = std::make_unique<ModelDownloadThread>(*this);
-    modelDownloadThread_->startThread();
+    if (modelThread_) return;
+    modelState_ = kModelLoading;
+    modelError_.clear();
+    setStatus("Loading model...", Colors::textDim);
+    refreshDetectButton();
+    modelThread_ = std::make_unique<ModelThread>(*this);
+    modelThread_->startThread();
 }
 
-void MainComponent::onModelDownloadComplete(bool ok)
+void MainComponent::onModelDownloading(float progress)
 {
-    if (modelDownloadThread_)
-    {
-        // The thread posted this callback as its final statement; wait for
-        // run() to actually return before destroying the object
-        modelDownloadThread_->stopThread(2000);
-        modelDownloadThread_.reset();
-    }
+    if (modelState_ != kModelLoading && modelState_ != kModelDownloading) return;
+    modelState_ = kModelDownloading;
+    progressValue = progress;
+    const auto msg = "Downloading model (79 MB): " + juce::String(static_cast<int>(progress * 100)) + "%";
+    progressBar->setVisible(true);
+    progressLabel.setVisible(true);
+    progressLabel.setText(msg, juce::dontSendNotification);
+    setStatus(msg, Colors::warning);
+    refreshDetectButton();
+}
 
-    // Always restore button label and hide progress UI after download attempt.
-    detectButton.setButtonText("Detect Beats");
+void MainComponent::onModelThreadDone(bool ok, bool downloaded, const juce::String& error)
+{
+    modelThread_.reset();  // it posted this as its final statement
     progressBar->setVisible(false);
     progressLabel.setVisible(false);
 
+    modelLoaded_ = ok;
+    modelState_ = ok ? kModelReady : kModelFailed;
+    modelError_ = error;
     if (ok)
+        setStatus(downloaded ? "Model downloaded - Ready" : "Ready",
+                  downloaded ? Colors::success : Colors::textDim);
+    else
+        setStatus(error, Colors::error);
+    refreshDetectButton();
+}
+
+void MainComponent::refreshDetectButton()
+{
+    const bool hasAudio = !currentItem_.audioPath.empty();
+    juce::String text = "Detect Beats", tip;
+    bool enabled = false;
+
+    if (detecting_)
     {
-        auto modelPath = ModelManager::getModelPath();
-        if (!modelPath.empty() && beatDetector_.loadModel(modelPath))
-        {
-            modelLoaded_ = true;
-            setStatus("Model downloaded - Ready", Colors::success);
-            bool hasAudio = !currentItem_.audioPath.empty();
-            detectButton.setEnabled(!detecting_ && hasAudio);
-        }
-        else
-        {
-            setStatus("Model download OK but failed to load", Colors::error);
-        }
+        // The button doubles as Cancel: the pipeline polls for it, so this is
+        // a clean cooperative stop
+        text = "Cancel";
+        tip = "Cancel the running detection";
+        enabled = !cancelRequested_;
+    }
+    else if (modelState_ == kModelLoading)
+    {
+        text = "Loading model...";
+        tip = "Loading the neural network";
+    }
+    else if (modelState_ == kModelDownloading)
+    {
+        text = "Downloading...";
+        tip = "First-run download of the 79 MB neural network model";
+    }
+    else if (modelState_ == kModelFailed)
+    {
+        text = "Retry model";
+        tip = modelError_ + ". Click to try again, or place " + ModelManager::kModelFilename
+            + " in " + fromUtf8(ModelManager::getModelDir()) + " or next to the plugin and click.";
+        enabled = true;
     }
     else
     {
-        setStatus("Download failed. Place beat_this_final0.onnx in ~/.reabeat/models/ or next to the plugin",
-                  Colors::error);
+        tip = hasAudio ? "Run neural beat detection on the selected audio item"
+            : currentItem_.item ? "Selected item has no audio source (MIDI or empty)"
+                                : "Select an audio item in REAPER";
+        enabled = hasAudio;
     }
+
+    detectButton.setButtonText(text);
+    detectButton.setEnabled(enabled);
+    if (detectButton.getTooltip() != tip) detectButton.setTooltip(tip);
 }

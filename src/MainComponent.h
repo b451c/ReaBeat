@@ -162,11 +162,17 @@ private:
     class DetectionThread;
     std::unique_ptr<DetectionThread> detectionThread_;
 
-    class ModelDownloadThread;
-    std::unique_ptr<ModelDownloadThread> modelDownloadThread_;
-
     BeatDetector beatDetector_;
-    bool modelLoaded_ = false;
+
+    // The model is loaded (and downloaded when missing) on a worker thread;
+    // beatDetector_ belongs to that thread until modelState_ is kModelReady.
+    class ModelThread;
+    std::unique_ptr<ModelThread> modelThread_;
+    enum ModelState { kModelLoading, kModelDownloading, kModelReady, kModelFailed };
+    ModelState modelState_ = kModelLoading;
+    juce::String modelError_;
+    bool modelLoaded_ = false;      // same as modelState_ == kModelReady
+    bool cancelRequested_ = false;  // Cancel clicked, detection still winding down
 
     // --- Methods ---
 
@@ -189,8 +195,12 @@ private:
     void showResults(bool show);
     void setActionMode(ActionMode mode);
     void setStatus(const juce::String& msg, juce::Colour colour);
-    void loadOrDownloadModel();
-    void onModelDownloadComplete(bool ok);
+    void startModelThread();
+    void onModelDownloading(float progress);
+    void onModelThreadDone(bool ok, bool downloaded, const juce::String& error);
+    // Text, enabled state and tooltip of the Detect / Cancel / Retry button,
+    // derived from the state above - the only place that sets them for good
+    void refreshDetectButton();
 
     // Custom radio button painting
     void paintRadioButton(juce::Graphics& g, juce::ToggleButton& btn);
