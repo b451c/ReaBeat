@@ -36,6 +36,8 @@ public:
     void setReaperMarkers(const std::vector<float>& srcPositions,
                           const std::vector<std::pair<double,double>>& pairs);
     void clear();
+    // The playhead timer runs only while active (window visible) and data is shown
+    void setActive(bool active);
     void zoomToFit();
 
     // Callback: playhead crossed a beat during playback (param: isDownbeat)
@@ -100,6 +102,8 @@ private:
     std::vector<StretchPair> stretchPairs_; // sorted by src
     float duration_ = 0;
     bool hasData_ = false;
+    bool active_ = false;
+    void updateTimer();
 
     // Item timeline (REAPER seek + playhead)
     double itemPos_ = 0;

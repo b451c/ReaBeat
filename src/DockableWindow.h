@@ -51,67 +51,33 @@ public:
 
     void destroy()
     {
-        saveFloatingBounds();
-        if (content_)
-        {
-            content_->removeFromDesktop();
-            content_.reset();
-        }
-#if defined(__linux__) || defined(__FreeBSD__)
-        xbridgeHwnd_ = nullptr;
-#endif
-        if (hwnd_)
-        {
-            if (isDocked_ && DockWindowRemove)
-                DockWindowRemove(hwnd_);
-            DestroyWindow(hwnd_);
-            hwnd_ = nullptr;
-        }
+        destroyWindow();
+        content_.reset();
     }
 
     void toggleVisibility()
     {
         if (!hwnd_)
-        {
             create();
-            return;
-        }
-
-        if (IsWindowVisible(hwnd_))
+        else if (!IsWindowVisible(hwnd_))
         {
-            saveFloatingBounds();
-            ShowWindow(hwnd_, SW_HIDE);
-        }
-        else
-        {
+            // Hidden floating window, or a docker tab in the background
             ShowWindow(hwnd_, SW_SHOW);
-            if (isDocked_ && DockWindowActivate)
+            if (isDocked_)
                 DockWindowActivate(hwnd_);
             resizeJuceToFit();
+            content_->setHostVisible(true);
         }
+        else
+            hide();
     }
 
     void toggleDock()
     {
         if (!hwnd_ || !content_) return;
-
-        // Tear down current window
-        saveFloatingBounds();
-        content_->removeFromDesktop();
-        if (isDocked_ && DockWindowRemove)
-            DockWindowRemove(hwnd_);
-#if defined(__linux__) || defined(__FreeBSD__)
-        xbridgeHwnd_ = nullptr;
-#endif
-        DestroyWindow(hwnd_);
-        hwnd_ = nullptr;
-
-        // Toggle
+        destroyWindow();
         isDocked_ = !isDocked_;
-        if (SetExtState)
-            SetExtState("ReaBeat", "docked", isDocked_ ? "1" : "0", true);
-
-        // Recreate in new mode
+        SetExtState("ReaBeat", "docked", isDocked_ ? "1" : "0", true);
         createWindow();
     }
 
@@ -151,7 +117,7 @@ public:
 
 private:
     HWND hwnd_ = nullptr;
-    std::unique_ptr<MainComponent> content_;
+    std::unique_ptr<MainComponent> content_;  // survives hiding, docking and undocking
     bool isDocked_ = false;
     float appliedScale_ = 1.0f;  // UI scale the window size was made for
 
@@ -162,6 +128,44 @@ private:
 #if defined(__linux__) || defined(__FreeBSD__)
     HWND xbridgeHwnd_ = nullptr;
 #endif
+
+    void hide()
+    {
+        if (isDocked_)
+        {
+            // Hiding only the dialog would leave an empty tab in the docker
+            destroyWindow();
+            return;
+        }
+        saveFloatingBounds();
+        ShowWindow(hwnd_, SW_HIDE);
+        content_->setHostVisible(false);
+    }
+
+    // Removes the native window; the content and its state stay
+    void destroyWindow()
+    {
+        saveFloatingBounds();
+        detachContent();
+        if (!hwnd_) return;
+        if (isDocked_)
+            DockWindowRemove(hwnd_);
+        if (hwnd_)
+            DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+    }
+
+    void detachContent()
+    {
+        if (content_)
+        {
+            content_->setHostVisible(false);
+            content_->removeFromDesktop();
+        }
+#if defined(__linux__) || defined(__FreeBSD__)
+        xbridgeHwnd_ = nullptr;
+#endif
+    }
 
     float contentScale() const
     {
@@ -288,6 +292,7 @@ private:
         }
 
         resizeJuceToFit();
+        content_->setHostVisible(true);
     }
 
     void embedJuceComponent()
@@ -374,15 +379,18 @@ private:
                 return 0;
 
             case WM_CLOSE:
-                ShowWindow(hwnd, SW_HIDE);
+                self->hide();
                 return 0;
 
             case WM_DESTROY:
                 // The docker can destroy the dialog without going through
                 // destroy() - a stale hwnd_ would later be handed to
                 // ShowWindow/DockWindowRemove/DestroyWindow (and the HWND
-                // value can be reused by an unrelated window)
+                // value can be reused by an unrelated window). The JUCE peer
+                // lives inside this window: without detaching it the next
+                // open would find a peer, skip creating one and stay blank.
                 self->hwnd_ = nullptr;
+                self->detachContent();
                 SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
                 return 0;
         }

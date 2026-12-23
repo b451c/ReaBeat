@@ -34,6 +34,9 @@ public:
         return uiScale_ * juce::Desktop::getInstance().getGlobalScaleFactor();
     }
 
+    // Polling and playhead timers run only while the window is on screen
+    void setHostVisible(bool visible);
+
     void paint(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
@@ -124,6 +127,7 @@ private:
     };
     ItemState currentItem_;
 
+    bool hostVisible_ = false;
     bool detecting_ = false;
     bool detected_ = false;
     DetectionResult detection_;

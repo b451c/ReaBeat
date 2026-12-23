@@ -66,6 +66,7 @@ void WaveformView::setData(const std::vector<float>& peaks,
     potentialDragIdx_ = -1;
     didDrag_ = false;
     beatsEdited_ = false;
+    updateTimer();
     markerEditMode_ = false;
     hoveredMarkerIdx_ = -1;
     dragMarkerIdx_ = -1;
@@ -80,7 +81,20 @@ void WaveformView::setItemInfo(double itemPos, double takeOffset, double playrat
     itemPos_ = itemPos;
     takeOffset_ = takeOffset;
     playrate_ = (playrate > 0) ? playrate : 1.0;
-    startTimer(50);
+}
+
+void WaveformView::setActive(bool active)
+{
+    active_ = active;
+    updateTimer();
+}
+
+void WaveformView::updateTimer()
+{
+    if (!active_ || !hasData_)
+        stopTimer();
+    else if (!isTimerRunning())
+        startTimer(50);
 }
 
 void WaveformView::setReaperMarkers(const std::vector<float>& srcPositions,

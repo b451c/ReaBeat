@@ -663,7 +663,6 @@ MainComponent::MainComponent()
     }
 
     startModelThread();
-    startTimer(200);
 }
 
 MainComponent::~MainComponent()
@@ -928,6 +927,20 @@ void MainComponent::resized()
 }
 
 // --- Timer: poll selected item ---
+
+void MainComponent::setHostVisible(bool visible)
+{
+    if (visible == hostVisible_) return;
+    hostVisible_ = visible;
+    waveformView.setActive(visible);
+    if (visible)
+    {
+        startTimer(200);
+        timerCallback();  // show the current selection at once
+    }
+    else
+        stopTimer();
+}
 
 void MainComponent::timerCallback()
 {
