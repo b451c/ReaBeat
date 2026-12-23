@@ -31,12 +31,23 @@ return function(T)
     worst = math.max(worst, math.abs(best)); sum = sum + best
   end
   T.near("k a beat at every click", worst, 0, 0.012)
+  local step = 60 / bpm
+  T.near("k no beat off the click grid", T.max_dev(beats, function(b)
+    local x = (b - clicks[1]) / step
+    return (x - math.floor(x + 0.5)) * step end), 0, 0.03)
   T.log(string.format("      mean offset %+.1f ms, largest %.1f ms", sum / #clicks * 1000, worst * 1000))
   T.near("k every downbeat is a beat", T.max_dev(downbeats, function(d)
     local best = math.huge
     for _, b in ipairs(beats) do best = math.min(best, math.abs(b - d)) end
     return best end), 0, 1e-6)
 
+  for _, mode in ipairs({ "constant", "beats" }) do
+    T.check("k tempo map (" .. mode .. ") from the detected beats", T.apply(item, "action=tempomap;tempomode=" .. mode) > 0)
+    T.near("k clicks on the project's beats (" .. mode .. ")", T.max_dev(clicks, function(c)
+      if c < offs + 1 or c > offs + 49 then return 0 end  -- outside the trimmed item
+      local q = T.qn(1 + c - offs)
+      return (q - math.floor(q + 0.5)) * step end), 0, 0.015)
+  end
   T.check("k stretch markers from the detected beats", T.apply(item, "action=stretch;quantize=off") > 90)
   T.near("k markers sit on detected beats", T.max_dev(T.stretch(item), function(m)
     local best = math.abs(m.src - offs)  -- a marker at the item start is allowed
