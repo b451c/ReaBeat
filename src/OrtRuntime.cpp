@@ -2,93 +2,158 @@
 
 #if REABEAT_HAS_ONNX
 #include <onnxruntime_cxx_api.h>
-#endif
+#include <string>
 
 #ifdef _WIN32
 #include <windows.h>
-#include <delayimp.h>
-#include <shlwapi.h>
+#else
+#include <cstdio>
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
-static HMODULE g_ortModule = nullptr;
-static DWORD g_ortLoadError = 0;
+#ifndef ORT_API_MANUAL_INIT
+#error "Build with ORT_API_MANUAL_INIT: the ORT headers would otherwise call the library during static initialisation"
+#endif
 
-void OrtRuntime::preload()
+// Accepted file names; the first one present is used.
+//  1. The installed name (ReaPack, REAPER package, local build). Unique, so that
+//     neither a package manager nor the system loader takes another extension's
+//     copy for ours. The same name is in CMakeLists.txt, build.yml and index.xml.
+//  2. The name on the release page, for people who copy the files by hand.
+//  3. The name ReaBeat 2.0.3 and older used.
+static const char* const kNames[] = {
+#if defined(_WIN32)
+    "reabeat_onnxruntime-x64.dll", "onnxruntime.dll",
+#elif defined(__APPLE__) && defined(__aarch64__)
+    "libreabeat_onnxruntime-arm64.dylib", "libonnxruntime-macOS-arm64.dylib", "libonnxruntime.1.24.4.dylib",
+#elif defined(__APPLE__)
+    "libreabeat_onnxruntime-x86_64.dylib", "libonnxruntime-macOS-x86_64.dylib", "libonnxruntime.1.16.3.dylib",
+#elif defined(__aarch64__)
+    "libreabeat_onnxruntime-aarch64.so", "libonnxruntime.so.1-Linux-aarch64", "libonnxruntime.so.1",
+#else
+    "libreabeat_onnxruntime-x86_64.so", "libonnxruntime.so.1-Linux-x86_64", "libonnxruntime.so.1",
+#endif
+};
+
+using GetApiBaseFn = const OrtApiBase* (ORT_API_CALL*)();
+
+enum class Open { ok, missing, damaged, noVcRuntime };
+
+#ifdef _WIN32
+
+static std::wstring ownDirectory()
 {
-    HMODULE hSelf = nullptr;
-    GetModuleHandleExW(
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        (LPCWSTR)&g_ortModule, &hSelf);
-    // Without a valid module handle GetModuleFileNameW would return
-    // REAPER.exe's path and we'd silently preload from the wrong directory
-    // (reintroducing the System32 DLL problem)
-    if (!hSelf)
-        return;
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&ownDirectory), &self))
+        return {};  // never fall back to REAPER's own directory
+    std::wstring path(32768, L'\0');
+    path.resize(GetModuleFileNameW(self, &path[0], static_cast<DWORD>(path.size())));
+    return path.substr(0, path.find_last_of(L"\\/") + 1);
+}
 
-    wchar_t dllDir[MAX_PATH] = {};
-    if (GetModuleFileNameW(hSelf, dllDir, MAX_PATH) == 0)
-        return;
-    PathRemoveFileSpecW(dllDir);
+static Open openFile(const std::wstring& dir, const char* name, GetApiBaseFn& getApiBase)
+{
+    const std::wstring path = dir + std::wstring(name, name + strlen(name));
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return Open::missing;
 
-    wchar_t ortPath[MAX_PATH] = {};
-    PathCombineW(ortPath, dllDir, L"onnxruntime.dll");
-
-    if (!PathFileExistsW(ortPath))
-    {
-        g_ortLoadError = ERROR_FILE_NOT_FOUND;
-        return;
-    }
-
-    // Dependencies (the Visual C++ runtime) are looked up next to the DLL and
-    // in the standard system directories
-    // Windows would otherwise show a modal error box during REAPER's startup
-    // for a damaged file; the ReaBeat window reports it instead
+    // Windows would otherwise show a modal error box for a damaged file; the
+    // status bar reports it instead
     DWORD oldMode = 0;
     SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &oldMode);
-    g_ortModule = LoadLibraryExW(ortPath, nullptr,
+    // Dependencies (the Visual C++ runtime) are looked up next to the DLL and
+    // in the standard system directories
+    const HMODULE lib = LoadLibraryExW(path.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (!g_ortModule)
-        g_ortLoadError = GetLastError();
+    const DWORD code = GetLastError();
     SetThreadErrorMode(oldMode, nullptr);
-}
 
-// Delay-load resolves by bare name, so it could pick another onnxruntime.dll
-// already loaded into REAPER by some other plugin. Hand it our module instead.
-static FARPROC WINAPI ortDelayLoadHook(unsigned notify, PDelayLoadInfo info)
-{
-    if (notify == dliNotePreLoadLibrary && g_ortModule
-        && lstrcmpiA(info->szDll, "onnxruntime.dll") == 0)
-        return reinterpret_cast<FARPROC>(g_ortModule);
-    return nullptr;
+    if (!lib)
+        return code == ERROR_BAD_EXE_FORMAT ? Open::damaged : Open::noVcRuntime;
+    getApiBase = reinterpret_cast<GetApiBaseFn>(GetProcAddress(lib, "OrtGetApiBase"));
+    return getApiBase ? Open::ok : Open::damaged;
 }
-
-extern "C" const PfnDliHook __pfnDliNotifyHook2 = ortDelayLoadHook;
 
 #else
-void OrtRuntime::preload() {}
+
+static std::string ownDirectory()
+{
+    Dl_info self{};
+    if (!dladdr(reinterpret_cast<void*>(&ownDirectory), &self) || !self.dli_fname)
+        return {};
+    const std::string path = self.dli_fname;
+    return path.substr(0, path.find_last_of('/') + 1);
+}
+
+static Open openFile(const std::string& dir, const char* name, GetApiBaseFn& getApiBase)
+{
+    const std::string path = dir + name;
+    if (access(path.c_str(), F_OK) != 0)
+        return Open::missing;
+
+    // RTLD_LOCAL: our copy's symbols stay invisible to other libraries
+    if (void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL))
+        getApiBase = reinterpret_cast<GetApiBaseFn>(dlsym(lib, "OrtGetApiBase"));
+    if (getApiBase)
+        return Open::ok;
+    const char* detail = dlerror();
+    fprintf(stderr, "ReaBeat: %s\n", detail ? detail : path.c_str());
+    return Open::damaged;
+}
+
 #endif
+
+// Returns the message for error(), empty on success. The library is never
+// unloaded: ORT keeps global state and threads.
+static std::string load()
+{
+    const auto dir = ownDirectory();
+    if (dir.empty())
+        return "Cannot find the ReaBeat plugin folder - reinstall ReaBeat";
+
+    for (const char* name : kNames)
+    {
+        GetApiBaseFn getApiBase = nullptr;
+        switch (openFile(dir, name, getApiBase))
+        {
+        case Open::missing:
+            continue;
+        case Open::damaged:
+#ifdef __APPLE__
+            return std::string(name) + " is damaged or blocked by macOS - see Manual install in the README";
+#else
+            return std::string(name) + " is damaged or not made for this system - reinstall ReaBeat";
+#endif
+        case Open::noVcRuntime:
+            return std::string(name) + " did not load - install the Visual C++ 2015-2022 x64 runtime";
+        case Open::ok:
+            break;
+        }
+        // Null when the library is older than the headers; the C++ API would
+        // dereference it
+        const OrtApi* api = getApiBase()->GetApi(ORT_API_VERSION);
+        if (!api)
+            return std::string(name) + " is too old - reinstall ReaBeat (both files)";
+        Ort::InitApi(api);
+        return {};
+    }
+    return std::string(kNames[0]) + " is missing from UserPlugins - reinstall ReaBeat (both files)";
+}
 
 const char* OrtRuntime::error()
 {
-#if REABEAT_HAS_ONNX
-#ifdef _WIN32
-    if (!g_ortModule)
-    {
-        if (g_ortLoadError == ERROR_FILE_NOT_FOUND)
-            return "onnxruntime.dll is missing - copy it next to the ReaBeat DLL in UserPlugins";
-        if (g_ortLoadError == ERROR_BAD_EXE_FORMAT)
-            return "onnxruntime.dll is damaged or not 64-bit - reinstall ReaBeat";
-        return "onnxruntime.dll did not load - install the Visual C++ 2015-2022 x64 runtime";
-    }
-#endif
-    // A runtime older than the headers returns null here, and the C++ API
-    // would dereference it
-    static const bool versionOk = OrtGetApiBase()->GetApi(ORT_API_VERSION) != nullptr;
-    return versionOk ? "" : "The ONNX Runtime next to the plugin is too old - reinstall ReaBeat (both files)";
-#else
-    return "This build of ReaBeat has no ONNX Runtime";
-#endif
+    static const std::string message = load();
+    return message.c_str();
 }
+
+#else
+
+const char* OrtRuntime::error() { return "This build of ReaBeat has no ONNX Runtime"; }
+
+#endif
 
 bool OrtRuntime::isUsable()
 {

@@ -84,24 +84,6 @@ if(NOT EXISTS "${ORT_DIR}/include/onnxruntime_cxx_api.h")
   set(ORT_FOUND FALSE)
 else()
   set(ORT_FOUND TRUE)
-  add_library(onnxruntime SHARED IMPORTED)
-  if(APPLE)
-    set_target_properties(onnxruntime PROPERTIES
-      IMPORTED_LOCATION "${ORT_DIR}/lib/libonnxruntime.dylib"
-    )
-  elseif(WIN32)
-    set_target_properties(onnxruntime PROPERTIES
-      IMPORTED_LOCATION "${ORT_DIR}/lib/onnxruntime.dll"
-      IMPORTED_IMPLIB "${ORT_DIR}/lib/onnxruntime.lib"
-    )
-  else()
-    set_target_properties(onnxruntime PROPERTIES
-      IMPORTED_LOCATION "${ORT_DIR}/lib/libonnxruntime.so"
-    )
-  endif()
-  set_target_properties(onnxruntime PROPERTIES
-    INTERFACE_INCLUDE_DIRECTORIES "${ORT_DIR}/include"
-  )
 endif()
 
 # PocketFFT (header-only)
@@ -127,8 +109,11 @@ target_link_libraries(reaper_reabeat PRIVATE
 )
 
 if(ORT_FOUND)
-  target_link_libraries(reaper_reabeat PRIVATE onnxruntime)
-  target_compile_definitions(reaper_reabeat PRIVATE REABEAT_HAS_ONNX=1)
+  # Headers only. The plugin loads its own copy of the library by full path at
+  # run time (src/OrtRuntime.cpp); linking would let the system loader pick a
+  # copy that another extension brought into REAPER.
+  target_include_directories(reaper_reabeat SYSTEM PRIVATE "${ORT_DIR}/include")
+  target_compile_definitions(reaper_reabeat PRIVATE REABEAT_HAS_ONNX=1 ORT_API_MANUAL_INIT)
 endif()
 
 target_include_directories(reaper_reabeat PRIVATE
@@ -200,10 +185,10 @@ if(APPLE)
     PREFIX ""
     OUTPUT_NAME "reaper_reabeat-${ARCH_NAME}"
   )
+  set(ORT_LIBRARY "libonnxruntime.dylib")
+  set(ORT_INSTALLED_NAME "libreabeat_onnxruntime-${ARCH_NAME}.dylib")
 
-  # Set rpath to look for dylibs next to the plugin binary
-  # SKIP_BUILD_RPATH=OFF + BUILD_RPATH_USE_ORIGIN=OFF + explicit BUILD_RPATH
-  # prevents CMake from adding the ORT vendor path as an extra RPATH entry
+  # Only the plugin's own directory in the rpath, never a path of this machine
   set_target_properties(reaper_reabeat PROPERTIES
     BUILD_RPATH "@loader_path"
     INSTALL_RPATH "@loader_path"
@@ -232,12 +217,8 @@ elseif(WIN32)
     PREFIX ""
     OUTPUT_NAME "reaper_reabeat-x64"
   )
-  # Delay-load onnxruntime.dll so we can pre-load it from UserPlugins
-  # before Windows resolves it from System32 (where v1.17 may exist)
-  if(ORT_FOUND)
-    target_link_options(reaper_reabeat PRIVATE /DELAYLOAD:onnxruntime.dll)
-    target_link_libraries(reaper_reabeat PRIVATE delayimp shlwapi)
-  endif()
+  set(ORT_LIBRARY "onnxruntime.dll")
+  set(ORT_INSTALLED_NAME "reabeat_onnxruntime-x64.dll")
 
 elseif(UNIX)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -249,11 +230,12 @@ elseif(UNIX)
     SUFFIX ".so"
     PREFIX ""
     OUTPUT_NAME "reaper_reabeat-${LINUX_ARCH}"
-    # Look for libonnxruntime.so.1 next to the plugin, and nowhere else: the
-    # default build RPATH would add this machine's vendor directory
+    # Only the plugin's own directory, never a path of this machine
     INSTALL_RPATH "$ORIGIN"
     BUILD_WITH_INSTALL_RPATH ON
   )
+  set(ORT_LIBRARY "libonnxruntime.so")
+  set(ORT_INSTALLED_NAME "libreabeat_onnxruntime-${LINUX_ARCH}.so")
   # Defense in depth for the visibility settings above:
   #  - the version script makes every symbol local except the entry points,
   #    whatever flags a (static) dependency was compiled with;
@@ -274,6 +256,16 @@ elseif(UNIX)
   )
 endif()
 
+# The ONNX Runtime library goes next to the plugin under the name
+# src/OrtRuntime.cpp looks for first.
+if(ORT_FOUND)
+  add_custom_command(TARGET reaper_reabeat POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${ORT_DIR}/lib/${ORT_LIBRARY}"
+      "$<TARGET_FILE_DIR:reaper_reabeat>/${ORT_INSTALLED_NAME}"
+    VERBATIM)
+endif()
+
 # --- Install ---
 
 if(APPLE)
@@ -285,3 +277,7 @@ else()
 endif()
 
 install(TARGETS reaper_reabeat DESTINATION "${REAPER_PLUGINS_DIR}")
+if(ORT_FOUND)
+  install(FILES "$<TARGET_FILE_DIR:reaper_reabeat>/${ORT_INSTALLED_NAME}"
+    DESTINATION "${REAPER_PLUGINS_DIR}")
+endif()

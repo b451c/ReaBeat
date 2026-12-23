@@ -9,7 +9,6 @@
 #include "ReaperOptional.h"
 #include "TestApi.h"
 
-#include "OrtRuntime.h"
 
 #include <cstring>
 #include <memory>
@@ -174,10 +173,6 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     if (REAPERAPI_LoadAPI(rec->GetFunc) != 0)
         return registerUnsupportedStub(rec);
     loadReaperOptionalApi(rec->GetFunc);
-
-    // Windows: load the onnxruntime.dll that sits next to the plugin. Must
-    // happen before any code path that touches ORT.
-    OrtRuntime::preload();
 
     // Register toggle action FIRST - bailing out after a timer registration
     // would leave REAPER calling into a DLL that reported failed load
