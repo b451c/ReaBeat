@@ -213,6 +213,7 @@ local function layout()
         U.checkNoOverlap(tag, s)
       end
       U.snapshot("layout-" .. pct .. "-" .. m[1])
+      if pct == 100 then U.snapshot("zoom2-" .. m[1], 2) end  -- as for a Retina screen
     end
   end
 end

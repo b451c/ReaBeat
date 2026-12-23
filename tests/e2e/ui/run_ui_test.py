@@ -40,6 +40,11 @@ def snapshot_checks(out):
         with open(os.path.join(out, name), encoding="utf-8") as f:
             state = dict(p.split("=", 1) for p in f.read().split(";") if "=" in p)
         img = Image.open(png).convert("RGB")
+        zoom = int(float(state.get("zoom", 1)))
+        size = tuple(int(v) * zoom for v in state["client"].split(","))
+        if img.size != size:
+            ok = False
+            lines.append("FAIL  %s: image %s, window %s" % (name[:-10], img.size, size))
 
         def gold(x, y):
             if not (0 <= x < img.width and 0 <= y < img.height):
@@ -51,7 +56,7 @@ def snapshot_checks(out):
             rect = state.get(control, "-")
             if rect == "-" or (control == "detect" and state.get("detectEnabled") == "0"):  # disabled = gray
                 continue
-            x, y, w, h = map(float, rect.split(","))
+            x, y, w, h = (float(v) * zoom for v in rect.split(","))
             inner = [(x + w * f, y + 4) for f in (0.1, 0.5, 0.9)] + [(x + w * f, y + h - 4) for f in (0.1, 0.5, 0.9)]
             outer = [(x + w * 0.5, y - 5), (x + w * 0.5, y + h + 5)]
             good = all(gold(*p) for p in inner) and not any(gold(*p) for p in outer)

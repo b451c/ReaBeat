@@ -121,10 +121,10 @@ local function setMode(control, mode)
   return state().mode == mode
 end
 
-local function snapshot(name)
+local function snapshot(name, zoom)
   local f = io.open(OUT .. SEP .. name .. ".state.txt", "w")
-  f:write(state().raw); f:close()
-  check(name .. " snapshot written", reaper.ReaBeat_Test_UiSnapshot(OUT .. SEP .. name .. ".png") == 1)
+  f:write(state().raw .. ";zoom=" .. (zoom or 1)); f:close()
+  check(name .. " snapshot written", reaper.ReaBeat_Test_UiSnapshot(OUT .. SEP .. name .. ".png", zoom or 1) == 1)
 end
 
 -- The controls that belong to each action, and those that are always there
