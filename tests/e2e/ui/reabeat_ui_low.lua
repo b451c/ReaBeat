@@ -36,6 +36,11 @@ local function everything(tag, take)
       -- As left by the click on the action: its first option is in view
       local first = U.OPTIONS[m[1]][1] or "hint"
       check(name .. ": first option in view after the click", wholeInView(s, first), tostring(s[first]) .. " view " .. s.viewport)
+      local last = U.OPTIONS[m[1]][#U.OPTIONS[m[1]]] or "hint"
+      local span = rect(s[last]).y + rect(s[last]).h - rect(s[m[1]]).y
+      if span <= rect(s.viewport).h then
+        check(name .. ": all options in view after the click", wholeInView(s, last), tostring(s[last]) .. " view " .. s.viewport)
+      end
       U.checkNoOverlap(name, s)
       U.snapshot(tag:gsub("%W+", "-") .. "-" .. m[1])
 

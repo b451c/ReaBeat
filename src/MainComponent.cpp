@@ -529,15 +529,13 @@ MainComponent::MainComponent()
             else if (tempoMapRadio.getToggleState()) setActionMode(kTempoMap);
             else if (stretchRadio.getToggleState()) setActionMode(kStretchMarkers);
             else if (clickTrackRadio.getToggleState()) setActionMode(kClickTrack);
-            // The options appear below the button that was clicked
-            int bottom = 0;
-            for (auto* child : actionsPanel_.getChildren())
-                if (child->isVisible() && dynamic_cast<juce::ToggleButton*>(child) == nullptr)
-                    bottom = std::max(bottom, child->getBottom());
-            for (auto* radio : {&matchTempoRadio, &tempoMapRadio, &stretchRadio, &clickTrackRadio})
-                if (radio->getToggleState())
-                    reveal(actionsPanel_.getY() + radio->getY(),
-                           actionsPanel_.getY() + std::max(radio->getBottom(), bottom));
+            // Show the action with its options: down to the next action
+            const juce::ToggleButton* const radios[] = {&matchTempoRadio, &tempoMapRadio, &stretchRadio, &clickTrackRadio};
+            const int top = radios[actionMode_]->getY();
+            int bottom = actionsPanel_.getHeight();
+            for (auto* radio : radios)
+                if (radio->getY() > top) bottom = std::min(bottom, radio->getY());
+            reveal(actionsPanel_.getY() + top, actionsPanel_.getY() + bottom);
         };
         actionsPanel_.addChildComponent(btn);
     };
