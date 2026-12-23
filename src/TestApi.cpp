@@ -1,6 +1,10 @@
 #include "TestApi.h"
 #include "ActionRunner.h"
+#include "BeatDetector.h"
+#include "ModelManager.h"
+#include "OrtRuntime.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -9,8 +13,9 @@
 #include <string>
 #include <unordered_map>
 
-// Test hook: lets a ReaScript drive ActionRunner in a real REAPER with the
-// ReaBeat window closed. No JUCE here on purpose.
+// Test hook: lets a ReaScript drive the detection and ActionRunner in a real
+// REAPER with the ReaBeat window closed. No JUCE initialisation is needed: the
+// model lookup uses juce::File and juce::String only.
 
 namespace
 {
@@ -203,10 +208,134 @@ void* getStatusVararg(void** a, int n)
 const char kGetStatusDef[] =
     "void\0char*,int\0bufOut,bufOut_sz\0ReaBeat test hook: last status or error text.\0";
 
-// --- Synchronous detection ---
-// PLACE FOR ReaBeat_Test_Detect(MediaItem* item): run BeatDetector on the item,
-// store the result in g_results under ReaperActions::itemKey(item, take), set
-// g_status, and register it below like the others.
+// --- ReaBeat_Test_Detect ---
+
+enum DetectError
+{
+    kNoAudioItem = -1,      // invalid item, no active take, no audio file
+    kModelMissing = -2,
+    kModelLoadFailed = -3,
+    kDetectionFailed = -4,
+    kBufferTooSmall = -5,   // the result is stored, but the strings are cut
+    kRuntimeUnusable = -6,  // ONNX Runtime missing or too old
+};
+
+bool (*g_reallocBuffer)(char** ptr, int* size, int newSize) = nullptr;
+
+bool writeString(const std::string& text, char* buffer, int size)
+{
+    const int needed = static_cast<int>(text.size()) + 1;
+    if (buffer && needed > size && g_reallocBuffer)
+        g_reallocBuffer(&buffer, &size, needed);
+    if (!buffer || size < 1)
+        return false;
+    snprintf(buffer, static_cast<size_t>(size), "%s", text.c_str());
+    return needed <= size;
+}
+
+// Comma-separated seconds with six decimals. Integer formatting: a system
+// locale with a decimal comma must not leak into the list.
+std::string toCsv(const std::vector<float>& times)
+{
+    std::string out;
+    char text[32];
+    for (float t : times)
+    {
+        const auto micros = static_cast<long long>(static_cast<double>(t) * 1e6 + 0.5);
+        snprintf(text, sizeof(text), "%s%lld.%06lld", out.empty() ? "" : ",",
+                 micros / 1000000, micros % 1000000);
+        out += text;
+    }
+    return out;
+}
+
+int detect(MediaItem* item, char* beatsOut, int beatsSize, char* downbeatsOut, int downbeatsSize,
+           double* bpmOut, int* timeSigNumOut, int* timeSigDenomOut, double* confidenceOut)
+{
+    if (bpmOut) *bpmOut = 0.0;
+    if (timeSigNumOut) *timeSigNumOut = 0;
+    if (timeSigDenomOut) *timeSigDenomOut = 0;
+    if (confidenceOut) *confidenceOut = 0.0;
+    writeString({}, downbeatsOut, downbeatsSize);
+
+    auto fail = [&](DetectError code, const std::string& reason)
+    {
+        error("Detect: " + reason);
+        writeString(reason, beatsOut, beatsSize);
+        return static_cast<int>(code);
+    };
+
+    auto* take = item && ValidatePtr2(nullptr, item, "MediaItem*") ? GetActiveTake(item) : nullptr;
+    auto* source = take ? GetMediaItemTake_Source(take) : nullptr;
+    char path[4096] = {};
+    if (source)
+        GetMediaSourceFileName(source, path, sizeof(path));
+    if (!path[0])
+        return fail(kNoAudioItem, "item has no audio file");
+
+    // An old result must not survive a failed detection
+    const auto key = ReaperActions::itemKey(item, take);
+    g_results.erase(key);
+
+    if (!OrtRuntime::isUsable())
+        return fail(kRuntimeUnusable, OrtRuntime::error());
+    const auto modelPath = ModelManager::getModelPath();
+    if (modelPath.empty())
+        return fail(kModelMissing, "model file not found");
+
+    BeatDetector detector;
+    if (!detector.loadModel(modelPath))
+        return fail(kModelLoadFailed, "model failed to load: " + modelPath);
+    const auto result = detector.detectFile(path);
+    if (!result.error.empty())
+        return fail(kDetectionFailed, result.error);
+
+    BeatData data;
+    data.beats = result.beats;
+    data.downbeats = result.downbeats;
+    data.tempo = result.tempo;
+    data.timeSigNum = result.timeSigNum;
+    data.timeSigDenom = result.timeSigDenom;
+    g_results[key] = std::move(data);
+
+    if (bpmOut) *bpmOut = result.tempo;
+    if (timeSigNumOut) *timeSigNumOut = result.timeSigNum;
+    if (timeSigDenomOut) *timeSigDenomOut = result.timeSigDenom;
+    if (confidenceOut) *confidenceOut = result.confidence;
+
+    const bool beatsFit = writeString(toCsv(result.beats), beatsOut, beatsSize);
+    const bool downbeatsFit = writeString(toCsv(result.downbeats), downbeatsOut, downbeatsSize);
+    if (!beatsFit || !downbeatsFit)
+    {
+        error("Detect: output buffer too small");
+        return kBufferTooSmall;
+    }
+    g_status = "Detect: " + std::to_string(result.beats.size()) + " beats"
+             + (result.warning.empty() ? "" : " - " + result.warning);
+    return static_cast<int>(result.beats.size());
+}
+
+void* detectVararg(void** a, int n)
+{
+    if (n < 9)
+        return reinterpret_cast<void*>(static_cast<intptr_t>(error("Detect: bad arguments")));
+    return reinterpret_cast<void*>(static_cast<intptr_t>(detect(
+        static_cast<MediaItem*>(a[0]),
+        static_cast<char*>(a[1]), static_cast<int>(reinterpret_cast<intptr_t>(a[2])),
+        static_cast<char*>(a[3]), static_cast<int>(reinterpret_cast<intptr_t>(a[4])),
+        static_cast<double*>(a[5]), static_cast<int*>(a[6]), static_cast<int*>(a[7]),
+        static_cast<double*>(a[8]))));
+}
+
+// "NeedBig" in the names makes REAPER pass a growable buffer; a plain
+// "...Out" string is cut at 1024 characters.
+const char kDetectDef[] =
+    "int\0MediaItem*,char*,int,char*,int,double*,int*,int*,double*\0"
+    "item,beatsOutNeedBig,beatsOutNeedBig_sz,downbeatsOutNeedBig,downbeatsOutNeedBig_sz,"
+    "bpmOut,timeSigNumOut,timeSigDenomOut,confidenceOut\0"
+    "ReaBeat test hook: detect beats of the item's active take, wait for the result and store it for "
+    "ReaBeat_Test_Apply. Returns the number of beats, or a negative error code with the reason in beatsOut. "
+    "Times are comma-separated source-absolute seconds.\0";
 
 } // namespace
 
@@ -219,6 +348,11 @@ void registerTestApi(reaper_plugin_info_t* rec)
     rec->Register("API_ReaBeat_Test_SetBeats", reinterpret_cast<void*>(setBeats));
     rec->Register("APIdef_ReaBeat_Test_SetBeats", const_cast<char*>(kSetBeatsDef));
     rec->Register("APIvararg_ReaBeat_Test_SetBeats", reinterpret_cast<void*>(setBeatsVararg));
+
+    g_reallocBuffer = reinterpret_cast<decltype(g_reallocBuffer)>(rec->GetFunc("realloc_cmd_ptr"));
+    rec->Register("API_ReaBeat_Test_Detect", reinterpret_cast<void*>(detect));
+    rec->Register("APIdef_ReaBeat_Test_Detect", const_cast<char*>(kDetectDef));
+    rec->Register("APIvararg_ReaBeat_Test_Detect", reinterpret_cast<void*>(detectVararg));
 
     rec->Register("API_ReaBeat_Test_Apply", reinterpret_cast<void*>(apply));
     rec->Register("APIdef_ReaBeat_Test_Apply", const_cast<char*>(kApplyDef));
