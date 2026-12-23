@@ -13,6 +13,7 @@
 #pragma once
 
 #define REAPERAPI_MINIMAL
+#define REAPERAPI_WANT_AddExtensionsMainMenu
 #define REAPERAPI_WANT_CountMediaItems
 #define REAPERAPI_WANT_CountSelectedMediaItems
 #define REAPERAPI_WANT_CountTempoTimeSigMarkers
