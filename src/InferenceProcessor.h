@@ -7,10 +7,7 @@
 #include <functional>
 #include <onnxruntime_cxx_api.h>
 
-// ONNX model inference with chunking for beat detection.
-// Same chunk layout as upstream beat_this split_piece / aggregate_prediction:
-// 1500-frame chunks, 6 border frames discarded per side, the last chunk moved
-// left to end with the piece, overlaps resolved as overlap_mode="keep_first".
+// ONNX model inference with chunking for beat detection (see ChunkLayout.h).
 
 class InferenceProcessor
 {
@@ -24,14 +21,8 @@ public:
     process(const MelFrames& spectrogram,
             const std::function<void(float)>& progressCb = nullptr);
 
-    // Chunk start positions (may be negative: zero padding before the piece)
-    static std::vector<int> chunkStarts(int numFrames);
-
 private:
     Ort::Session& session_;
-
-    static constexpr int kChunkSize = 1500;   // 30 seconds at 50fps
-    static constexpr int kBorderSize = 6;     // 120ms discarded per side
 
     std::pair<std::vector<float>, std::vector<float>>
     runInference(std::vector<float>& chunk, int numFrames);
