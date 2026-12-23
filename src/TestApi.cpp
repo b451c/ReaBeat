@@ -279,9 +279,10 @@ int detect(MediaItem* item, char* beatsOut, int beatsSize, char* downbeatsOut, i
 
     if (!OrtRuntime::isUsable())
         return fail(kRuntimeUnusable, OrtRuntime::error());
-    const auto modelPath = ModelManager::getModelPath();
-    if (modelPath.empty())
+    const auto models = ModelManager::findModels();
+    if (models.empty())
         return fail(kModelMissing, "model file not found");
+    const auto& modelPath = models.front();
 
     BeatDetector detector;
     if (!detector.loadModel(modelPath))
