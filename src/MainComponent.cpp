@@ -536,11 +536,8 @@ MainComponent::MainComponent()
         if (s && s[0])
         {
             float f = static_cast<float>(atof(s));
-            if (f >= 1.0f && f <= 2.0f && f != 1.0f)
-            {
+            if (f >= 1.0f && f <= 2.0f)
                 uiScale_ = f;
-                setTransform(juce::AffineTransform::scale(uiScale_));
-            }
         }
     }
 
@@ -1692,7 +1689,8 @@ void MainComponent::buttonClicked(juce::Button* button)
         // Async: a synchronous modal loop would leave `this` dangling if
         // the window is destroyed while the menu is open (and the item
         // polling timer keeps mutating state under the modal loop)
-        menu.showMenuAsync(juce::PopupMenu::Options(), [](int choice)
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&supportButton),
+                           [](int choice)
         {
             juce::URL url;
             switch (choice)
@@ -1726,7 +1724,7 @@ void MainComponent::mouseDown(const juce::MouseEvent& e)
         scaleMenu.addItem(13, "200%", true, uiScale_ >= 1.75f);
         menu.addSubMenu("UI scale", scaleMenu);
 
-        menu.showMenuAsync(juce::PopupMenu::Options(),
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&titleLabel),
             [safe = juce::Component::SafePointer<MainComponent>(this)](int choice)
         {
             auto* self = safe.getComponent();
@@ -1744,8 +1742,6 @@ void MainComponent::mouseDown(const juce::MouseEvent& e)
 void MainComponent::setUiScale(float scale)
 {
     uiScale_ = juce::jlimit(1.0f, 2.0f, scale);
-    setTransform(uiScale_ == 1.0f ? juce::AffineTransform()
-                                  : juce::AffineTransform::scale(uiScale_));
     if (SetExtState)
     {
         char buf[16];

@@ -21,10 +21,18 @@ public:
     // Callback: UI scale changed - host window must re-fit the component
     std::function<void()> onUiScaleChanged;
 
-    // UI scale (1.0-2.0): rendered via setTransform, so all fonts, layout
-    // and mouse coordinates scale together. Persisted in REAPER ExtState.
+    // UI scale (1.0-2.0), persisted in REAPER ExtState. It is reported to JUCE
+    // as this window's desktop scale factor: painting, repaint regions, mouse
+    // positions, screen coordinates and popup menus then all use it. Do NOT
+    // use setTransform() for this - JUCE ignores a transform on the top-level
+    // component when it maps the mouse, so controls are painted in one place
+    // and clickable in another (GitHub issue #3).
     float getUiScale() const { return uiScale_; }
     void setUiScale(float scale);
+    float getDesktopScaleFactor() const override
+    {
+        return uiScale_ * juce::Desktop::getInstance().getGlobalScaleFactor();
+    }
 
     void paint(juce::Graphics& g) override;
     void resized() override;

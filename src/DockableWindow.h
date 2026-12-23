@@ -7,7 +7,9 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "MainComponent.h"
-#include <cmath>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
@@ -49,6 +51,7 @@ public:
 
     void destroy()
     {
+        saveFloatingBounds();
         if (content_)
         {
             content_->removeFromDesktop();
@@ -76,6 +79,7 @@ public:
 
         if (IsWindowVisible(hwnd_))
         {
+            saveFloatingBounds();
             ShowWindow(hwnd_, SW_HIDE);
         }
         else
@@ -92,6 +96,7 @@ public:
         if (!hwnd_ || !content_) return;
 
         // Tear down current window
+        saveFloatingBounds();
         content_->removeFromDesktop();
         if (isDocked_ && DockWindowRemove)
             DockWindowRemove(hwnd_);
@@ -115,17 +120,107 @@ public:
     MainComponent* getContent() const { return content_.get(); }
     HWND getHwnd() const { return hwnd_; }
 
-    // Re-fit the JUCE component after a UI scale change
-    void relayoutContent() { resizeJuceToFit(); }
+    // After a UI scale change: a floating window grows or shrinks with the
+    // content (otherwise the Apply button ends up below the window edge), a
+    // docked one keeps the size the docker gives it.
+    void relayoutContent()
+    {
+        const float scale = contentScale();
+        if (hwnd_ && !isDocked_ && scale != appliedScale_)
+        {
+            RECT client{}, outer{};
+            GetClientRect(hwnd_, &client);
+            GetWindowRect(hwnd_, &outer);
+            const float k = scale / appliedScale_ - 1.0f;
+            const int dw = juce::roundToInt(static_cast<float>(client.right - client.left) * k);
+            const int dh = juce::roundToInt(static_cast<float>(client.bottom - client.top) * k);
+            outer.right += dw;
+#ifdef __APPLE__
+            outer.top -= dh;     // y points up: keep the title bar in place
+#else
+            outer.bottom += dh;
+#endif
+            fitToWorkArea(outer);
+            SetWindowPos(hwnd_, nullptr, outer.left, outer.top,
+                         outer.right - outer.left, outer.bottom - outer.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        appliedScale_ = scale;
+        resizeJuceToFit();
+    }
 
 private:
     HWND hwnd_ = nullptr;
     std::unique_ptr<MainComponent> content_;
     bool isDocked_ = false;
+    float appliedScale_ = 1.0f;  // UI scale the window size was made for
+
+    // Designed client size at 100%
+    static constexpr int kBaseW = 500;
+    static constexpr int kBaseH = 660;
 
 #if defined(__linux__) || defined(__FreeBSD__)
     HWND xbridgeHwnd_ = nullptr;
 #endif
+
+    float contentScale() const
+    {
+        const float s = content_ ? content_->getUiScale() : 1.0f;
+        return s > 0 ? s : 1.0f;
+    }
+
+    // Shrinks and moves an outer window rect so that it lies inside the work
+    // area of the monitor it is (mostly) on
+    static void fitToWorkArea(RECT& r)
+    {
+        RECT wa{};
+        my_getViewport(&wa, &r, true);
+        // SWELL on macOS may return top > bottom; only the span matters here
+        const int waTop = std::min(wa.top, wa.bottom), waBottom = std::max(wa.top, wa.bottom);
+        const int waW = wa.right - wa.left, waH = waBottom - waTop;
+        if (waW <= 0 || waH <= 0) return;
+
+        const int w = std::min<int>(r.right - r.left, waW);
+        const int h = std::min<int>(r.bottom - r.top, waH);
+        r.left = std::clamp<int>(r.left, wa.left, wa.right - w);
+        r.top = std::clamp<int>(r.top, waTop, waBottom - h);
+        r.right = r.left + w;
+        r.bottom = r.top + h;
+    }
+
+    // Floating window size and position, kept across sessions as
+    // "left top width height scale" (outer rect; the scale it was sized for)
+    void saveFloatingBounds()
+    {
+        if (!hwnd_ || isDocked_ || !IsWindowVisible(hwnd_)) return;
+#ifdef _WIN32
+        if (IsIconic(hwnd_)) return;
+#endif
+        RECT r{};
+        GetWindowRect(hwnd_, &r);
+        if (r.right - r.left < 50 || r.bottom - r.top < 50) return;
+        char buf[96];
+        snprintf(buf, sizeof(buf), "%d %d %d %d %.2f", (int)r.left, (int)r.top,
+                 (int)(r.right - r.left), (int)(r.bottom - r.top), appliedScale_);
+        SetExtState("ReaBeat", "floatpos", buf, true);
+    }
+
+    static bool loadFloatingBounds(RECT& r, float scale)
+    {
+        const char* s = GetExtState("ReaBeat", "floatpos");
+        int x = 0, y = 0, w = 0, h = 0;
+        float savedScale = 0;
+        if (!s || sscanf(s, "%d %d %d %d %f", &x, &y, &w, &h, &savedScale) != 5) return false;
+        if (w < 100 || h < 100 || w > 20000 || h > 20000) return false;
+        // The scale may have been changed while the window was docked
+        if (savedScale >= 1.0f && savedScale <= 2.0f)
+        {
+            w = juce::roundToInt(static_cast<float>(w) * scale / savedScale);
+            h = juce::roundToInt(static_cast<float>(h) * scale / savedScale);
+        }
+        r.left = x; r.top = y; r.right = x + w; r.bottom = y + h;
+        return true;
+    }
 
     void createWindow()
     {
@@ -134,26 +229,45 @@ private:
             content_ = std::make_unique<MainComponent>();
             content_->setOpaque(true);
         }
-        content_->setSize(500, 660);
+        content_->setSize(kBaseW, kBaseH);
 
         hwnd_ = createNativeDialog(GetMainHwnd(), dlgProc, (LPARAM)this, isDocked_);
         if (!hwnd_) return;
 
-        // Set pixel size before embedding. On Windows SetWindowPos sets the
-        // OUTER rect, so for the framed floating window grow it until the
-        // CLIENT area matches the designed 500x660.
-        int winW = 500, winH = 660;
-#ifdef _WIN32
-        if (!isDocked_)
+        const float scale = contentScale();
+        appliedScale_ = scale;
+
+        if (isDocked_)
         {
-            RECT wr = {0, 0, 500, 660};
-            AdjustWindowRect(&wr, static_cast<DWORD>(GetWindowLongPtr(hwnd_, GWL_STYLE)), FALSE);
-            winW = wr.right - wr.left;
-            winH = wr.bottom - wr.top;
+            SetWindowPos(hwnd_, nullptr, 0, 0, kBaseW, kBaseH,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        else
+        {
+            RECT r{};
+            int flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            if (!loadFloatingBounds(r, scale))
+            {
+                // Designed client size times the UI scale. SetWindowPos sets the
+                // OUTER rect, so on Windows grow it by the window frame first.
+                RECT size = {0, 0, juce::roundToInt(kBaseW * scale), juce::roundToInt(kBaseH * scale)};
+#ifdef _WIN32
+                AdjustWindowRect(&size, static_cast<DWORD>(GetWindowLongPtr(hwnd_, GWL_STYLE)), FALSE);
 #endif
-        SetWindowPos(hwnd_, nullptr, 0, 0, winW, winH,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                GetWindowRect(hwnd_, &r);
+#ifdef __APPLE__
+                r.top = r.bottom - (size.bottom - size.top);
+#else
+                r.bottom = r.top + (size.bottom - size.top);
+#endif
+                r.right = r.left + (size.right - size.left);
+#if defined(__linux__) || defined(__FreeBSD__)
+                flags |= SWP_NOMOVE;  // first time: let the window manager place it
+#endif
+            }
+            fitToWorkArea(r);
+            SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        }
 
         // Embed JUCE as child
         embedJuceComponent();
@@ -213,12 +327,10 @@ private:
         int h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0) return;
 
-        // setBounds takes LOGICAL coordinates - with a UI-scale transform
-        // active, logical size = physical client size / scale
-        float scale = content_->getUiScale();
-        if (scale <= 0) scale = 1.0f;
-        int lw = static_cast<int>(std::round(w / scale));
-        int lh = static_cast<int>(std::round(h / scale));
+        // The component works in logical units: physical client size / scale
+        const float scale = contentScale();
+        const int lw = juce::roundToInt(static_cast<float>(w) / scale);
+        const int lh = juce::roundToInt(static_cast<float>(h) / scale);
 
 #if defined(__linux__) || defined(__FreeBSD__)
         if (xbridgeHwnd_)
@@ -235,6 +347,10 @@ private:
         content_->setSize(lw, lh);
 #else
         content_->setBounds(0, 0, lw, lh);
+        // When window and scale change together the logical size stays the same
+        // and setBounds() does nothing, so tell the native view explicitly
+        if (auto* peer = content_->getPeer())
+            peer->updateBounds();
 #endif
     }
 

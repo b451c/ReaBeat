@@ -41,6 +41,7 @@
 #define REAPERAPI_WANT_GetToggleCommandState
 #define REAPERAPI_WANT_Main_OnCommand
 #define REAPERAPI_WANT_MB
+#define REAPERAPI_WANT_my_getViewport
 #define REAPERAPI_WANT_PCM_Source_CreateFromFile
 #define REAPERAPI_WANT_PreventUIRefresh
 #define REAPERAPI_WANT_SetCurrentBPM
