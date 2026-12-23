@@ -5,6 +5,7 @@
 #include "ModelManager.h"
 #include "FilenameParser.h"
 #include "BinaryData.h"
+#include "OrtRuntime.h"
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
@@ -1784,7 +1785,7 @@ void MainComponent::loadOrDownloadModel()
         }
         else
         {
-            setStatus("Failed to load model", Colors::error);
+            setStatus(OrtRuntime::isUsable() ? "Failed to load model" : OrtRuntime::error(), Colors::error);
         }
         return;
     }
@@ -1832,7 +1833,7 @@ void MainComponent::onModelDownloadComplete(bool ok)
         }
         else
         {
-            setStatus("Model download OK but failed to load", Colors::error);
+            setStatus(OrtRuntime::isUsable() ? "Model download OK but failed to load" : OrtRuntime::error(), Colors::error);
         }
     }
     else
