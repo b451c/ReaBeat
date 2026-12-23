@@ -3,8 +3,6 @@
 #include <numeric>
 #include <cmath>
 
-static constexpr float kPi = 3.14159265358979323846f;
-
 float TempoEstimator::octaveCorrect(float bpm)
 {
     // Non-finite input would loop forever (inf/2 == inf) or pass NaN
@@ -21,121 +19,107 @@ float TempoEstimator::octaveCorrect(float bpm)
     return bpm;
 }
 
+double TempoEstimator::fitInterval(const std::vector<double>& beats, double interval)
+{
+    // Split the beats into runs that stay on one steady grid and fit ONE beat
+    // interval to all of them, each run with its own phase. Counting beats
+    // locally tolerates tempo drift; a breakdown that comes back off the old
+    // grid starts a new run instead of bending the slope of the whole piece.
+    constexpr double kOffGrid = 0.15;
+
+    double sxy = 0.0, sxx = 0.0;
+    std::vector<double> x, y;
+
+    auto closeRun = [&]()
+    {
+        // Centred sums: raw ones lose the digits that matter on long files
+        const double n = static_cast<double>(x.size());
+        const double meanX = std::accumulate(x.begin(), x.end(), 0.0) / n;
+        const double meanY = std::accumulate(y.begin(), y.end(), 0.0) / n;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            sxy += (x[i] - meanX) * (y[i] - meanY);
+            sxx += (x[i] - meanX) * (x[i] - meanX);
+        }
+    };
+
+    x.push_back(0.0);
+    y.push_back(beats.front());
+    size_t skipped = 0;  // index of a beat left out as a possible false positive
+
+    for (size_t i = 1; i < beats.size(); ++i)
+    {
+        const double steps = (beats[i] - y.back()) / interval;
+        const double whole = std::round(steps);
+
+        if (whole >= 1.0 && std::abs(steps - whole) <= kOffGrid)
+        {
+            x.push_back(x.back() + whole);
+            y.push_back(beats[i]);
+            skipped = 0;
+        }
+        else if (skipped == 0)
+        {
+            skipped = i;
+        }
+        else
+        {
+            // Two beats in a row off the grid: the grid itself moved
+            closeRun();
+            x.assign(1, 0.0);
+            y.assign(1, beats[skipped]);
+            i = skipped;
+            skipped = 0;
+        }
+    }
+    closeRun();
+
+    return sxx > 0.0 ? sxy / sxx : 0.0;
+}
+
 float TempoEstimator::compute(const std::vector<float>& beats)
 {
     if (beats.size() < 2)
         return kFallbackBpm;
 
-    // Trim 15% from edges (avoid intro/outro drift)
-    auto n = beats.size();
-    auto trim = static_cast<size_t>(n * kEdgeTrimFraction);
-    size_t start = trim;
-    size_t end = n - trim;
+    // Trim 15% from edges (avoid intro/outro drift), unless that leaves
+    // too little to work with
+    const size_t n = beats.size();
+    const auto trim = static_cast<size_t>(static_cast<double>(n) * kEdgeTrimFraction);
+    std::vector<double> subset(beats.begin(), beats.end());
+    if (n - 2 * trim >= 4)
+        subset.assign(beats.begin() + static_cast<std::ptrdiff_t>(trim),
+                      beats.end() - static_cast<std::ptrdiff_t>(trim));
 
-    // If trimmed range too small, use all beats
-    if (end - start < 4)
+    std::vector<double> intervals;
+    intervals.reserve(subset.size());
+    for (size_t i = 1; i < subset.size(); ++i)
     {
-        start = 0;
-        end = n;
-    }
-
-    // Compute intervals
-    std::vector<float> intervals;
-    intervals.reserve(end - start);
-    for (size_t i = start; i < end - 1; ++i)
-    {
-        float dt = beats[i + 1] - beats[i];
+        const double dt = subset[i] - subset[i - 1];
         if (dt > kIntervalMinSec && dt < kIntervalMaxSec)
             intervals.push_back(dt);
     }
-
     if (intervals.empty())
         return kFallbackBpm;
 
-    // Median interval
     auto sorted = intervals;
     std::sort(sorted.begin(), sorted.end());
-    float median = sorted[sorted.size() / 2];
+    const double median = sorted[sorted.size() / 2];
 
-    // Filter to +/-15% of median
-    std::vector<float> valid;
-    valid.reserve(intervals.size());
-    for (float dt : intervals)
-    {
+    // Typical interval: mean of everything within +/-15% of the median
+    double sum = 0.0;
+    int count = 0;
+    for (double dt : intervals)
         if (std::abs(dt - median) < median * kMedianFilterTolerance)
-            valid.push_back(dt);
-    }
+        {
+            sum += dt;
+            ++count;
+        }
+    const double typical = count > 0 ? sum / count : median;
 
-    float avgInterval = valid.empty() ? median
-        : std::accumulate(valid.begin(), valid.end(), 0.0f) / static_cast<float>(valid.size());
+    const double fitted = fitInterval(subset, typical);
+    const bool singleTempo = fitted > 0.0
+        && std::abs(fitted - typical) <= kMaxFitDeviation * typical;
 
-    if (avgInterval <= 0.0f)
-        return kFallbackBpm;
-
-    // Phase optimization via circular mean
-    // Map each beat to a phase angle within the beat grid
-    std::vector<float> subset(beats.begin() + static_cast<long>(start),
-                              beats.begin() + static_cast<long>(end));
-
-    float sumSin = 0.0f, sumCos = 0.0f;
-    for (float t : subset)
-    {
-        float phase = std::fmod(t, avgInterval);
-        float theta = (phase / avgInterval) * 2.0f * kPi;
-        sumSin += std::sin(theta);
-        sumCos += std::cos(theta);
-    }
-
-    float meanTheta = std::atan2(sumSin, sumCos);
-    if (meanTheta < 0.0f)
-        meanTheta += 2.0f * kPi;
-
-    float optimalPhase = (meanTheta / (2.0f * kPi)) * avgInterval;
-
-    // Linear regression: beat_indices vs beat_times
-    // Map beats to grid indices
-    auto subsetN = static_cast<float>(subset.size());
-    std::vector<float> indices(subset.size());
-    for (size_t i = 0; i < subset.size(); ++i)
-        indices[i] = std::round((subset[i] - optimalPhase) / avgInterval);
-
-    // Regression: y = slope * x + intercept
-    // slope = (n*sum(xy) - sum(x)*sum(y)) / (n*sum(xx) - sum(x)^2)
-    float sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
-    for (size_t i = 0; i < subset.size(); ++i)
-    {
-        float x = indices[i];
-        float y = subset[i];
-        sumX += x;
-        sumY += y;
-        sumXY += x * y;
-        sumXX += x * x;
-    }
-
-    float denom = subsetN * sumXX - sumX * sumX;
-    if (std::abs(denom) < 1e-10f)
-        return octaveCorrect(60.0f / avgInterval);
-
-    float slope = (subsetN * sumXY - sumX * sumY) / denom;
-
-    // Compute r-squared
-    float meanY = sumY / subsetN;
-    float ssTot = 0, ssRes = 0;
-    float intercept = (sumY - slope * sumX) / subsetN;
-    for (size_t i = 0; i < subset.size(); ++i)
-    {
-        float predicted = slope * indices[i] + intercept;
-        float residual = subset[i] - predicted;
-        ssRes += residual * residual;
-        float diff = subset[i] - meanY;
-        ssTot += diff * diff;
-    }
-
-    float rSquared = (ssTot > 0) ? (1.0f - ssRes / ssTot) : 0.0f;
-
-    if (slope > 0.0f && rSquared > kRSquaredThreshold)
-        return octaveCorrect(60.0f / slope);
-
-    // Fallback: mean-based BPM
-    return octaveCorrect(60.0f / avgInterval);
+    return octaveCorrect(static_cast<float>(60.0 / (singleTempo ? fitted : typical)));
 }

@@ -368,7 +368,8 @@ double WaveformView::srcTimeToTimeline(double srcTime) const
             if (minSpacing < 999) snapDist = minSpacing * 0.5;
         }
         double bestDist = snapDist;
-        double bestDst = -1;
+        double bestDst = 0;
+        bool found = false;  // not a dst sentinel: dst may be negative
         for (auto& sp : stretchPairs_)
         {
             double d = std::abs(sp.src - s);
@@ -376,23 +377,26 @@ double WaveformView::srcTimeToTimeline(double srcTime) const
             {
                 bestDist = d;
                 bestDst = sp.dst;
+                found = true;
             }
             if (sp.src > s + snapDist) break; // sorted, no need to check further
         }
 
-        if (bestDst >= 0)
+        if (found)
             return itemPos_ + (bestDst - takeOffset_) / playrate_;
 
         // Interpolate between markers for positions not near any marker
+        // Outside the markers the audio runs unstretched: extrapolate 1:1,
+        // the exact inverse of timelineToSrcTime
         if (s <= stretchPairs_.front().src)
         {
-            double dst = stretchPairs_.front().dst;
+            double dst = stretchPairs_.front().dst - (stretchPairs_.front().src - s);
             return itemPos_ + (dst - takeOffset_) / playrate_;
         }
 
         if (s >= stretchPairs_.back().src)
         {
-            double dst = stretchPairs_.back().dst;
+            double dst = stretchPairs_.back().dst + (s - stretchPairs_.back().src);
             return itemPos_ + (dst - takeOffset_) / playrate_;
         }
 

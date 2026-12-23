@@ -1,8 +1,11 @@
 #include "MainComponent.h"
 #include "ReaperActions.h"
+#include "ActionRunner.h"
+#include "Meter.h"
 #include "ModelManager.h"
 #include "FilenameParser.h"
 #include "BinaryData.h"
+#include "OrtRuntime.h"
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
@@ -191,6 +194,14 @@ public:
 private:
     bool loadExisting(juce::String& error)
     {
+        // Nothing can load without the runtime, so do not download a model either
+        if (!OrtRuntime::isUsable())
+        {
+            error = OrtRuntime::error();
+            canDownload_ = false;
+            return false;
+        }
+
         for (auto& path : ModelManager::findModels())
         {
             if (threadShouldExit()) return false;
@@ -347,36 +358,39 @@ MainComponent::MainComponent()
     // file from 0), so srcTime maps to REAPER srcpos with no takeOffset term.
     waveformView.onMarkerAdd = [this](float srcTime)
     {
-        if (!currentItem_.take || !currentItem_.item) return;
+        if (!currentItemValid()) return;
         auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
         auto* item = static_cast<MediaItem*>(currentItem_.item);
         double src = static_cast<double>(srcTime);
         double dst = ReaperActions::interpolateDst(take, src);
-        ReaperActions::addOneStretchMarker(take, item, src, dst);
+        const bool ok = ReaperActions::addOneStretchMarker(take, item, src, dst) >= 0;
         lastStretchMarkerCount_ = -1;
-        setStatus("Stretch marker added", Colors::success);
+        setStatus(ok ? "Stretch marker added" : "Could not add a stretch marker here",
+                  ok ? Colors::success : Colors::warning);
     };
 
     waveformView.onMarkerMove = [this](float oldSrc, float newSrc)
     {
-        if (!currentItem_.take || !currentItem_.item) return;
+        if (!currentItemValid()) return;
         auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
         auto* item = static_cast<MediaItem*>(currentItem_.item);
-        ReaperActions::moveOneStretchMarker(take, item,
+        const bool ok = ReaperActions::moveOneStretchMarker(take, item,
             static_cast<double>(oldSrc), static_cast<double>(newSrc));
         lastStretchMarkerCount_ = -1;
-        setStatus("Stretch marker moved", Colors::success);
+        setStatus(ok ? "Stretch marker moved" : "Could not move the stretch marker",
+                  ok ? Colors::success : Colors::warning);
     };
 
     waveformView.onMarkerDelete = [this](float srcTime)
     {
-        if (!currentItem_.take || !currentItem_.item) return;
+        if (!currentItemValid()) return;
         auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
         auto* item = static_cast<MediaItem*>(currentItem_.item);
-        ReaperActions::deleteOneStretchMarker(take, item,
+        const bool ok = ReaperActions::deleteOneStretchMarker(take, item,
             static_cast<double>(srcTime));
         lastStretchMarkerCount_ = -1;
-        setStatus("Stretch marker deleted", Colors::success);
+        setStatus(ok ? "Stretch marker deleted" : "Could not delete the stretch marker",
+                  ok ? Colors::success : Colors::warning);
     };
 
     // Progress
@@ -473,6 +487,7 @@ MainComponent::MainComponent()
     matchTempoRadio.setRadioGroupId(1);
     tempoMapRadio.setRadioGroupId(1);
     stretchRadio.setRadioGroupId(1);
+    clickTrackRadio.setRadioGroupId(1);
     matchTempoRadio.setToggleState(true, juce::dontSendNotification);
 
     auto setupRadio = [this](juce::ToggleButton& btn, const juce::String& tooltip) {
@@ -484,12 +499,20 @@ MainComponent::MainComponent()
             if (matchTempoRadio.getToggleState()) setActionMode(kMatchTempo);
             else if (tempoMapRadio.getToggleState()) setActionMode(kTempoMap);
             else if (stretchRadio.getToggleState()) setActionMode(kStretchMarkers);
+            else if (clickTrackRadio.getToggleState()) setActionMode(kClickTrack);
         };
         addChildComponent(btn);
     };
     setupRadio(matchTempoRadio, "Adjust playrate to target BPM (pitch preserved via elastique)");
     setupRadio(tempoMapRadio, "Sync REAPER's grid to audio without modifying the item");
     setupRadio(stretchRadio, "Place stretch markers at detected beat positions");
+    setupRadio(clickTrackRadio, "New track with one MIDI note per beat (downbeats: other note, louder)");
+
+    clickTrackHint.setText("Creates a new track below - add an instrument to hear it",
+                           juce::dontSendNotification);
+    clickTrackHint.setFont(juce::FontOptions(11.0f));
+    clickTrackHint.setColour(juce::Label::textColourId, Colors::textDim);
+    addChildComponent(clickTrackHint);
 
     // Match Tempo options
     matchRefLabel.setText("Match to:", juce::dontSendNotification);
@@ -689,6 +712,7 @@ MainComponent::~MainComponent()
     matchTempoRadio.setLookAndFeel(nullptr);
     tempoMapRadio.setLookAndFeel(nullptr);
     stretchRadio.setLookAndFeel(nullptr);
+    clickTrackRadio.setLookAndFeel(nullptr);
     alignCheckbox.setLookAndFeel(nullptr);
     tooltipCheckbox.setLookAndFeel(nullptr);
     tooltipWindow_.reset();
@@ -847,7 +871,7 @@ void MainComponent::resized()
     int controlsH = 6    // gap after waveform
                    + 32   // BPM row
                    + 26   // Action label
-                   + 84   // 3 radio buttons (28 * 3)
+                   + 112  // 4 radio buttons (28 * 4)
                    + 90   // worst-case options (stretch: 30+30+30)
                    + 16   // gap before Apply
                    + 30   // Apply button
@@ -930,6 +954,15 @@ void MainComponent::resized()
         }
         stretchQualityCombo.setBounds(area.getX() + 24, y, 160, 22);
         y += 30;
+    }
+
+    clickTrackRadio.setBounds(area.getX(), y, 250, 22);
+    y += 28;
+
+    if (actionMode_ == kClickTrack)
+    {
+        clickTrackHint.setBounds(area.getX() + 24, y, w - 24, 18);
+        y += 24;
     }
 
     // Apply (with breathing room above)
@@ -1023,7 +1056,9 @@ void MainComponent::timerCallback()
                 float beatTime = static_cast<float>(srcpos);
                 if (beatTime >= 0 && beatTime <= detection_.duration)
                     srcPositions.push_back(beatTime);
-                pairs.push_back({srcpos, pos});
+                // pos counts from the item start - shift it into the same
+                // source-absolute space the waveform view works in
+                pairs.push_back({srcpos, pos + takeOffset});
             }
             std::sort(srcPositions.begin(), srcPositions.end());
             waveformView.setReaperMarkers(srcPositions, pairs);
@@ -1061,119 +1096,44 @@ void MainComponent::updateSelectedItem()
     if (!CountSelectedMediaItems || !GetSelectedMediaItem)
         return;
 
-    if (currentItem_.item && ValidatePtr2)
+    // Nothing selected, an empty item, or the analysed item/take was deleted:
+    // keep the edits in the cache and reset the UI
+    auto clearCurrentItem = [this]()
     {
-        if (!ValidatePtr2(nullptr, currentItem_.item, "MediaItem*"))
-        {
-            // Item was deleted in REAPER - keep any manual beat edits in
-            // the cache (the same file may be re-inserted later) and reset
-            // the UI fully so a dead item name doesn't linger
-            if (detected_ && !currentItem_.guid.empty())
-                cache_[currentItem_.guid] = detection_;
-            currentItem_ = {};
-            detected_ = false;
-            sourceLabel.setText("Select an audio item in REAPER", juce::dontSendNotification);
-            // While detecting, the button is the Cancel button - keep it alive
-            detectButton.setEnabled(detecting_);
-            waveformView.clear();
-            waveformView.setVisible(false);
-            showResults(false);
-            repaint();
-        }
-        else if (currentItem_.take
-                 && !ValidatePtr2(nullptr, currentItem_.take, "MediaItem_Take*"))
-        {
-            // Active take deleted/changed while the item stayed selected -
-            // refresh instead of dereferencing the dead pointer every tick
-            currentItem_.take = GetActiveTake(static_cast<MediaItem*>(currentItem_.item));
-            lastStretchMarkerCount_ = -1;
-        }
-    }
+        if (currentItem_.item == nullptr)
+            return;
+        saveCurrentItemState();
+        currentItem_ = {};
+        detected_ = false;
+        sourceLabel.setText("Select an audio item in REAPER", juce::dontSendNotification);
+        // While detecting, the button is the Cancel button - keep it alive
+        detectButton.setEnabled(detecting_);
+        waveformView.clear();
+        waveformView.setVisible(false);
+        showResults(false);
+        repaint();
+    };
 
-    int count = CountSelectedMediaItems(nullptr);
-    if (count <= 0)
+    if (currentItem_.item && !currentItemValid())
+        clearCurrentItem();
+
+    auto* item = CountSelectedMediaItems(nullptr) > 0 ? GetSelectedMediaItem(nullptr, 0) : nullptr;
+    auto* take = item ? GetActiveTake(item) : nullptr;
+    if (!take)
     {
-        if (currentItem_.item != nullptr)
-        {
-            // Deselecting must not lose manual beat edits - the item-switch
-            // path below saves them, so save here too
-            if (detected_ && !currentItem_.guid.empty())
-                cache_[currentItem_.guid] = detection_;
-            currentItem_ = {};
-            detected_ = false;
-            sourceLabel.setText("Select an audio item in REAPER", juce::dontSendNotification);
-            // While detecting, the button is the Cancel button - keep it alive
-            detectButton.setEnabled(detecting_);
-            waveformView.clear();
-            waveformView.setVisible(false);
-            showResults(false);
-            repaint();
-        }
+        clearCurrentItem();
         return;
     }
 
-    auto* item = GetSelectedMediaItem(nullptr, 0);
-    auto* take = GetActiveTake(item);
-    if (!take) return;
-
-    // Compare pointer first (fast), then GUID for cache key
-    if (item == currentItem_.item)
-    {
-        // Same item selected - still refresh the take pointer, the user
-        // may have switched or deleted the active take ("T" in REAPER)
-        if (take != currentItem_.take)
-        {
-            currentItem_.take = take;
-            lastStretchMarkerCount_ = -1;
-        }
+    // Another take of the same item is different audio, so switching takes
+    // ("T" in REAPER) counts as switching items
+    if (item == currentItem_.item && take == currentItem_.take)
         return;
-    }
 
-    char guidBuf[64] = {};
-    if (GetSetMediaItemInfo_String)
-        GetSetMediaItemInfo_String(item, "GUID", guidBuf, false);
-    std::string guid(guidBuf);
+    const std::string guid = ReaperActions::itemKey(item, take);
+    saveCurrentItemState();
 
-    // Save current state before switching
-    if (!currentItem_.guid.empty())
-    {
-        // Save match reference selection for this item
-        int refId = matchRefCombo.getSelectedId();
-        if (refId >= 2)
-        {
-            int idx = refId - 2;
-            if (idx >= 0 && idx < static_cast<int>(matchRefGuids_.size()))
-                matchRefSelection_[currentItem_.guid] = matchRefGuids_[idx];
-        }
-        else
-            matchRefSelection_[currentItem_.guid] = "";  // project
-
-        if (detected_)
-        {
-            cache_[currentItem_.guid] = detection_;
-
-            // Preserve the user's BPM correction (/2, x2, typed) across
-            // item switches - restoring raw detection_.tempo would silently
-            // revert it every time they click away and back
-            float savedBpm = bpmEditor.getText().getFloatValue();
-            if (savedBpm <= 0) savedBpm = detection_.tempo;
-
-            double firstDbTL = 0;
-            if (!detection_.downbeats.empty() && currentItem_.item && currentItem_.take)
-            {
-                auto* mi = static_cast<MediaItem*>(currentItem_.item);
-                auto* mt = static_cast<MediaItem_Take*>(currentItem_.take);
-                double iPos = GetMediaItemInfo_Value(mi, "D_POSITION");
-                double tOff = GetMediaItemTakeInfo_Value(mt, "D_STARTOFFS");
-                double pRate = GetMediaItemTakeInfo_Value(mt, "D_PLAYRATE");
-                firstDbTL = iPos + (detection_.downbeats[0] - tOff) / (pRate > 0 ? pRate : 1.0);
-            }
-            cacheInfo_[currentItem_.guid] = {currentItem_.name, savedBpm,
-                                             detection_.confidence, firstDbTL,
-                                             timeSigCombo.getSelectedId()};
-        }
-    }
-
+    currentItem_ = {};
     currentItem_.item = item;
     currentItem_.take = take;
     currentItem_.guid = guid;
@@ -1280,12 +1240,54 @@ void MainComponent::updateSelectedItem()
     repaint();
 }
 
+bool MainComponent::currentItemValid() const
+{
+    return ReaperActions::isValid(static_cast<MediaItem*>(currentItem_.item),
+                                  static_cast<MediaItem_Take*>(currentItem_.take));
+}
+
+double MainComponent::displayedBpm() const
+{
+    // The field shows one decimal. While it still shows the detected tempo, use
+    // the exact value - 0.05 BPM of rounding drifts by 0.1 s in 5 minutes.
+    const double shown = bpmEditor.getText().getDoubleValue();
+    if (shown <= 0 || std::abs(shown - detection_.tempo) < 0.051)
+        return detection_.tempo;
+    return shown;
+}
+
+void MainComponent::saveCurrentItemState()
+{
+    if (currentItem_.guid.empty())
+        return;
+
+    // Match reference selection for this item ("" = project)
+    const int refIdx = matchRefCombo.getSelectedId() - 2;
+    matchRefSelection_[currentItem_.guid] =
+        (refIdx >= 0 && refIdx < static_cast<int>(matchRefGuids_.size())) ? matchRefGuids_[refIdx] : "";
+
+    if (!detected_)
+        return;
+    cache_[currentItem_.guid] = detection_;
+    // Preserve the user's BPM correction (/2, x2, typed) - restoring the raw
+    // detection_.tempo would silently revert it on every click away and back
+    cacheInfo_[currentItem_.guid] = {currentItem_.name, static_cast<float>(displayedBpm()),
+                                     detection_.confidence, timeSigCombo.getSelectedId()};
+}
+
 // --- Detection ---
 
 void MainComponent::startDetection()
 {
-    if (!modelLoaded_ || currentItem_.audioPath.empty() || detecting_)
+    if (!modelLoaded_ || currentItem_.audioPath.empty() || detecting_ || !currentItemValid())
         return;
+
+    if (auto problem = ActionRunner::unsupportedSource(static_cast<MediaItem_Take*>(currentItem_.take));
+        !problem.empty())
+    {
+        setStatus(problem, Colors::warning);
+        return;
+    }
 
     detecting_ = true;
     detected_ = false;
@@ -1341,7 +1343,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
         if (!forGuid.empty())
         {
             cache_[forGuid] = result;
-            cacheInfo_[forGuid] = {forName, result.tempo, result.confidence, 0.0};
+            cacheInfo_[forGuid] = {forName, result.tempo, result.confidence};
             rebuildMatchRefCombo();
         }
         setStatus("Detection of '" + shortened(fromUtf8(forName), 40)
@@ -1392,19 +1394,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     // Save to cache info for "Match to:" dropdown
     if (!currentItem_.guid.empty())
-    {
-        double firstDbTL = 0;
-        if (!result.downbeats.empty() && currentItem_.item && currentItem_.take)
-        {
-            auto* mi = static_cast<MediaItem*>(currentItem_.item);
-            auto* mt = static_cast<MediaItem_Take*>(currentItem_.take);
-            double iPos = GetMediaItemInfo_Value(mi, "D_POSITION");
-            double tOff = GetMediaItemTakeInfo_Value(mt, "D_STARTOFFS");
-            double pRate = GetMediaItemTakeInfo_Value(mt, "D_PLAYRATE");
-            firstDbTL = iPos + (result.downbeats[0] - tOff) / (pRate > 0 ? pRate : 1.0);
-        }
-        cacheInfo_[currentItem_.guid] = {currentItem_.name, result.tempo, result.confidence, firstDbTL};
-    }
+        cacheInfo_[currentItem_.guid] = {currentItem_.name, result.tempo, result.confidence};
     rebuildMatchRefCombo();
 
     updateUI();
@@ -1470,312 +1460,96 @@ void MainComponent::requestApply()
     applyAction();
 }
 
+static BeatData toBeatData(const DetectionResult& d, float tempo)
+{
+    return {d.beats, d.downbeats, tempo, d.timeSigNum, d.timeSigDenom};
+}
+
 void MainComponent::applyAction()
 {
-    if (!detected_ || !currentItem_.take || !currentItem_.item)
+    if (!detected_)
         return;
 
-    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
-    auto* item = static_cast<MediaItem*>(currentItem_.item);
-
-    float userBpm = bpmEditor.getText().getFloatValue();
-    if (userBpm <= 0) userBpm = detection_.tempo;
+    ActionRunner::Options options;
+    options.userBpm = displayedBpm();
+    ActionRunner::Reference reference;
+    const ActionRunner::Reference* referencePtr = nullptr;
 
     switch (actionMode_)
     {
         case kMatchTempo:
         {
-            float target = targetBpmEditor.getText().getFloatValue();
-            if (target <= 0) target = ReaperActions::getProjectBpm();
-
-            int refId = matchRefCombo.getSelectedId();
-
-            if (refId >= 2)
+            const int refIdx = matchRefCombo.getSelectedId() - 2;
+            if (refIdx < 0)
             {
-                // --- MULTI-TRACK SYNC PIPELINE ---
-                // All steps in one undo block (nested blocks from insertStretchMarkers merge).
-                int refIdx = refId - 2;
-                std::string refGuid = (refIdx >= 0 && refIdx < static_cast<int>(matchRefGuids_.size()))
-                    ? matchRefGuids_[refIdx] : "";
-
-                if (refGuid.empty() || !cache_.count(refGuid) || detection_.downbeats.empty())
-                {
-                    setStatus("Sync failed: detect both tracks first", Colors::warning);
-                    break;
-                }
-
-                // Find reference item by GUID BEFORE opening the undo block -
-                // a failed lookup must not leave an empty undo point behind
-                MediaItem* refItem = nullptr;
-                MediaItem_Take* refTake = nullptr;
-                int itemCount = CountMediaItems(nullptr);
-                for (int i = 0; i < itemCount; ++i)
-                {
-                    auto* cand = GetMediaItem(nullptr, i);
-                    if (!cand) continue;
-                    char buf[64] = {};
-                    GetSetMediaItemInfo_String(cand, "GUID", buf, false);
-                    if (std::string(buf) != refGuid) continue;
-                    refItem = cand;
-                    refTake = GetActiveTake(cand);
-                    break;
-                }
-                if (!refItem || !refTake)
-                {
-                    setStatus("Sync failed: reference item not found in project", Colors::warning);
-                    break;
-                }
-
-                auto& refDet = cache_[refGuid];
-
-                double refPos = GetMediaItemInfo_Value(refItem, "D_POSITION");
-                double refOff = GetMediaItemTakeInfo_Value(refTake, "D_STARTOFFS");
-                double refRate = GetMediaItemTakeInfo_Value(refTake, "D_PLAYRATE");
-                if (refRate <= 0) refRate = 1.0;
-
-                double refDbTL = refPos;
-                if (!refDet.downbeats.empty())
-                    refDbTL = refPos + (refDet.downbeats[0] - refOff) / refRate;
-
-                // The grid gets the reference's EFFECTIVE tempo (detected
-                // tempo scaled by its playrate) - the slave playrate must
-                // target the same value or grid and audio disagree by
-                // exactly refRate and per-beat stretching has to compensate
-                double effectiveBpm = static_cast<double>(refDet.tempo) * refRate;
-                double rate = effectiveBpm / userBpm;
-                if (rate < 0.25 || rate > 4.0)
-                {
-                    char warn[128];
-                    snprintf(warn, sizeof(warn),
-                        "Tempo ratio too extreme: %.1f -> %.1f BPM (%.1fx)",
-                        userBpm, effectiveBpm, rate);
-                    setStatus(warn, Colors::warning);
-                    break;
-                }
-
-                if (waveformView.isMarkerEditMode())
-                    waveformView.setMarkerEditMode(false);
-
-                Undo_BeginBlock2(nullptr);
-                PreventUIRefresh(1);
-
-                // Step 1: Set REAPER grid = reference tempo
-                int ex = CountTempoTimeSigMarkers(nullptr);
-                for (int j = ex - 1; j >= 0; --j)
-                    DeleteTempoTimeSigMarker(nullptr, j);
-                SetTempoTimeSigMarker(nullptr, -1, refDbTL, -1, -1,
-                    effectiveBpm, refDet.timeSigNum, refDet.timeSigDenom, false);
-                UpdateTimeline();
-
-                // Step 2: Stretch markers on REFERENCE (regularize to grid)
-                ReaperActions::insertStretchMarkers(
-                    refTake, refItem, refDet.beats,
-                    4/*project grid*/, 1/*balanced*/,
-                    refDet.tempo, refDet.downbeats, refDet.timeSigNum);
-
-                // Step 3: Set slave playrate (pitch preserved) — no separate
-                // matchTempo call, everything in one undo block
-                double oldRate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
-                double oldLen = GetMediaItemInfo_Value(item, "D_LENGTH");
-                SetMediaItemTakeInfo_Value(take, "D_PLAYRATE", rate);
-                SetMediaItemTakeInfo_Value(take, "B_PPITCH", 1.0);
-
-                // Keep the item covering the SAME source content - deriving
-                // length from the full source would extend a trimmed item,
-                // revealing trimmed-away audio
-                if (oldRate > 0)
-                    SetMediaItemInfo_Value(item, "D_LENGTH", oldLen * oldRate / rate);
-
-                // Step 4: Align slave's first downbeat to reference's
-                double slavePos = GetMediaItemInfo_Value(item, "D_POSITION");
-                double slaveOff = GetMediaItemTakeInfo_Value(take, "D_STARTOFFS");
-                double slaveDbTL = slavePos + (detection_.downbeats[0] - slaveOff) / rate;
-                double shift = refDbTL - slaveDbTL;
-                SetMediaItemInfo_Value(item, "D_POSITION", slavePos + shift);
-                UpdateItemInProject(item);
-
-                // Step 5: Stretch markers on SLAVE (project grid)
-                int cnt = ReaperActions::insertStretchMarkers(
-                    take, item, detection_.beats,
-                    4/*project grid*/, 1/*balanced*/,
-                    userBpm, detection_.downbeats, detection_.timeSigNum);
-
-                PreventUIRefresh(-1);
-
-                char undoLabel[64];
-                snprintf(undoLabel, sizeof(undoLabel),
-                    "ReaBeat: Sync to reference (%.1f BPM)", effectiveBpm);
-                Undo_EndBlock2(nullptr, undoLabel, -1);
-
-                if (cnt > 0)
-                {
-                    char msg[128];
-                    snprintf(msg, sizeof(msg),
-                        "Synced: tempo map + %.1f BPM + %d markers",
-                        effectiveBpm, cnt);
-                    setStatus(msg, Colors::success);
-                    lastStretchMarkerCount_ = -1;
-                    waveformView.setMarkerEditMode(true);
-                }
-                else
-                {
-                    setStatus("Synced, but no stretch markers inserted - check detection",
-                              Colors::warning);
-                }
+                options.action = ActionRunner::Action::kMatchTempo;
+                options.alignDownbeat = alignCheckbox.getToggleState();
+                // Same rounding issue as in displayedBpm(): 0 = exact project tempo
+                const double target = targetBpmEditor.getText().getDoubleValue();
+                if (std::abs(target - ReaperActions::getProjectBpm()) >= 0.051)
+                    options.targetBpm = target;
+                break;
             }
-            else
+            options.action = ActionRunner::Action::kSync;
+            const std::string refKey = refIdx < static_cast<int>(matchRefGuids_.size())
+                ? matchRefGuids_[refIdx] : "";
+            const auto cached = cache_.find(refKey);
+            if (cached != cache_.end())
             {
-                // --- SIMPLE MATCH TO PROJECT ---
-                // Pre-check the ratio here: matchTempo rejects extremes
-                // without a dialog (blocking dialogs hide behind the
-                // always-on-top window), so the feedback happens here
-                double r = static_cast<double>(target) / userBpm;
-                if (r < 0.25 || r > 4.0)
-                {
-                    char warn[128];
-                    snprintf(warn, sizeof(warn),
-                        "Tempo ratio too extreme: %.1f -> %.1f BPM (%.1fx) - try /2 or x2",
-                        userBpm, target, r);
-                    setStatus(warn, Colors::warning);
-                    break;
-                }
-
-                float firstDb = (alignCheckbox.getToggleState() && !detection_.downbeats.empty())
-                    ? detection_.downbeats[0] : -1.0f;
-
-                bool ok = ReaperActions::matchTempo(take, item, userBpm, target, firstDb);
-                if (ok)
-                {
-                    char msg[128];
-                    snprintf(msg, sizeof(msg),
-                        "Matched %.1f -> %.1f BPM (%.2fx)",
-                        userBpm, target, target / userBpm);
-                    setStatus(msg, Colors::success);
-                }
-                else
-                {
-                    setStatus("Match tempo failed - check item selection", Colors::error);
-                }
+                // The BPM shown in the list, incl. the user's correction
+                const auto info = cacheInfo_.find(refKey);
+                reference.data = toBeatData(cached->second,
+                    info != cacheInfo_.end() && info->second.tempo > 0 ? info->second.tempo
+                                                                       : cached->second.tempo);
+                ActionRunner::findByKey(refKey, reference.item, reference.take);
+                referencePtr = &reference;
             }
             break;
         }
 
         case kTempoMap:
-        {
-            // REAPER tempo markers are quarter-note BPM. In /8 compound
-            // meters the model taps dotted quarters, so the detected BPM
-            // scales by 1.5 and marker spacing is expressed in quarters
-            // (6/8 bar = 3 quarters, 9/8 = 4.5, 12/8 = 6).
-            double quartersPerBeat = (detection_.timeSigDenom == 8) ? 1.5 : 1.0;
-            double quartersPerBar = detection_.timeSigNum * 4.0
-                                  / std::max(1, detection_.timeSigDenom);
-            float mapBpm = static_cast<float>(userBpm * quartersPerBeat);
-
-            int modeId = tempoMapModeCombo.getSelectedId();
-            std::string mode = "constant";
-            std::vector<float> beatList;
-            double quartersPerMarker = quartersPerBar;
-
-            if (modeId == 1)
-            {
-                mode = "constant";
-                beatList = detection_.downbeats.empty() ? detection_.beats : detection_.downbeats;
-            }
-            else if (modeId == 2)
-            {
-                mode = "variable_bars";
-                if (detection_.downbeats.empty())
-                {
-                    // Falling back to raw beats means ONE beat per marker -
-                    // keeping bar spacing would compute localBpm a bar's
-                    // worth too high and the 25% tempo filter would then
-                    // reject every marker
-                    beatList = detection_.beats;
-                    quartersPerMarker = quartersPerBeat;
-                }
-                else
-                    beatList = detection_.downbeats;
-            }
-            else
-            {
-                mode = "variable_beats";
-                beatList = detection_.beats;
-                quartersPerMarker = quartersPerBeat;
-            }
-
-            int cnt = ReaperActions::insertTempoMap(take, item, mapBpm, beatList,
-                quartersPerMarker, detection_.timeSigNum, detection_.timeSigDenom, mode);
-            if (cnt > 0)
-            {
-                char msg[64];
-                snprintf(msg, sizeof(msg), "Inserted %d tempo marker(s)", cnt);
-                setStatus(msg, Colors::success);
-            }
-            else
-            {
-                setStatus("No tempo markers inserted - check detection results", Colors::error);
-            }
+            options.action = ActionRunner::Action::kTempoMap;
+            options.tempoMode = static_cast<ReaperActions::TempoMapMode>(tempoMapModeCombo.getSelectedId());
             break;
-        }
 
         case kStretchMarkers:
         {
-            // Exit marker mode before re-applying (Apply replaces ALL markers)
-            if (waveformView.isMarkerEditMode())
-                waveformView.setMarkerEditMode(false);
-
-            bool downbeatsOnly = markerModeCombo.getSelectedId() == 2;
-            auto& beatList = downbeatsOnly ? detection_.downbeats : detection_.beats;
-            int quantizeMode = quantizeCombo.getSelectedId();
-            // 1 = off, 2 = straight, 3 = bars, 4 = project grid
-
-            // Warn if project grid selected but project tempo doesn't match
-            if (quantizeMode == 4)
-            {
-                float projBpm = ReaperActions::getProjectBpm();
-                float ratio = std::abs(projBpm - userBpm) / userBpm;
-                if (ratio > 0.10f)
-                {
-                    char warn[128];
-                    snprintf(warn, sizeof(warn),
-                        "Session tempo (%.0f) differs from detected (%.0f) - insert tempo map first",
-                        projBpm, userBpm);
-                    setStatus(warn, Colors::warning);
-                }
-            }
-
-            int stretchFlags[] = {1, 4, 2};
-            int flag = stretchFlags[stretchQualityCombo.getSelectedId() - 1];
-
-            float strength = static_cast<float>(strengthSlider.getValue() / 100.0);
-            int cnt = ReaperActions::insertStretchMarkers(take, item, beatList,
-                quantizeMode, flag, userBpm,
-                detection_.downbeats, detection_.timeSigNum, strength);
-            if (cnt > 0)
-            {
-                static const char* modeNames[] = {"", " (straight)", " (bars)", " (project grid)"};
-                char msg[64];
-                snprintf(msg, sizeof(msg), "Inserted %d stretch markers%s",
-                         cnt, (quantizeMode >= 1 && quantizeMode <= 4) ? modeNames[quantizeMode - 1] : "");
-                setStatus(msg, Colors::success);
-                lastStretchMarkerCount_ = -1; // force re-read
-                waveformView.setMarkerEditMode(true);
-            }
-            else if (beatList.empty())
-            {
-                setStatus(downbeatsOnly
-                    ? "No downbeats detected - try 'Every beat' mode"
-                    : "No beats detected - run detection first",
-                    Colors::error);
-            }
-            else
-            {
-                setStatus("Failed to insert stretch markers - check item state",
-                          Colors::error);
-            }
+            options.action = ActionRunner::Action::kStretchMarkers;
+            options.downbeatsOnly = markerModeCombo.getSelectedId() == 2;
+            options.quantize = quantizeCombo.getSelectedId();
+            options.strength = strengthSlider.getValue() / 100.0;
+            const int stretchFlags[] = {1, 4, 2};
+            options.stretchFlag = stretchFlags[stretchQualityCombo.getSelectedId() - 1];
             break;
         }
+
+        case kClickTrack:
+            options.action = ActionRunner::Action::kClickTrack;
+            break;
     }
+
+    const auto result = runAction(options, referencePtr);
+
+    // Apply replaced ALL stretch markers: re-enter marker mode with the new ones
+    if (result && (options.action == ActionRunner::Action::kStretchMarkers
+                   || options.action == ActionRunner::Action::kSync))
+    {
+        waveformView.setMarkerEditMode(false);
+        lastStretchMarkerCount_ = -1; // force re-read
+        waveformView.setMarkerEditMode(true);
+    }
+}
+
+bool MainComponent::runAction(const ActionRunner::Options& options,
+                              const ActionRunner::Reference* reference)
+{
+    const auto result = ActionRunner::run(static_cast<MediaItem*>(currentItem_.item),
+                                          static_cast<MediaItem_Take*>(currentItem_.take),
+                                          toBeatData(detection_, detection_.tempo), options, reference);
+    setStatus(result.message, result.level == ActionRunner::Level::kSuccess ? Colors::success
+                            : result.level == ActionRunner::Level::kWarning ? Colors::warning
+                                                                            : Colors::error);
+    return result.count > 0;
 }
 
 bool MainComponent::keyPressed(const juce::KeyPress& key)
@@ -1836,17 +1610,15 @@ void MainComponent::buttonClicked(juce::Button* button)
     else if (button == &setSessionTempoBtn)
     {
         if (!checkBpmField(bpmEditor)) return;
-        float bpm = bpmEditor.getText().getFloatValue();
-        if (bpm <= 0) bpm = detection_.tempo;
-
-        ReaperActions::setProjectBpm(bpm);
-
-        targetBpmEditor.setText(juce::String(bpm, 1), false);
-        rebuildMatchRefCombo();
-
-        char msg[64];
-        snprintf(msg, sizeof(msg), "Session tempo set to %.1f BPM", bpm);
-        setStatus(msg, Colors::success);
+        ActionRunner::Options options;
+        options.action = ActionRunner::Action::kSetSession;
+        options.userBpm = displayedBpm();
+        if (runAction(options))
+        {
+            targetBpmEditor.setText(juce::String(
+                Meter::toQuarterBpm(options.userBpm, detection_.timeSigDenom), 1), false);
+            rebuildMatchRefCombo();
+        }
     }
     else if (button == &metronomeBtn)
     {
@@ -1948,6 +1720,7 @@ void MainComponent::setActionMode(ActionMode mode)
     strengthLabel.setVisible(false);
     strengthSlider.setVisible(false);
     stretchQualityCombo.setVisible(false);
+    clickTrackHint.setVisible(false);
 
     switch (mode)
     {
@@ -1972,6 +1745,9 @@ void MainComponent::setActionMode(ActionMode mode)
             stretchQualityCombo.setVisible(true);
             break;
         }
+        case kClickTrack:
+            clickTrackHint.setVisible(true);
+            break;
     }
 
     resized();
@@ -1992,6 +1768,7 @@ void MainComponent::showResults(bool show)
     matchTempoRadio.setVisible(show);
     tempoMapRadio.setVisible(show);
     stretchRadio.setVisible(show);
+    clickTrackRadio.setVisible(show);
     applyButton.setVisible(show);
 
     if (!show)
@@ -2009,6 +1786,7 @@ void MainComponent::showResults(bool show)
         strengthLabel.setVisible(false);
         strengthSlider.setVisible(false);
         stretchQualityCombo.setVisible(false);
+        clickTrackHint.setVisible(false);
     }
     else
     {
@@ -2060,10 +1838,10 @@ void MainComponent::applyTimeSigSelection(int comboId)
     if (!detected_)
         return;
 
-    struct Meter { int num, den, beatsPerBar; };
+    struct MeterChoice { int num, den, beatsPerBar; };
     // beatsPerBar counts DETECTED beats per bar: the model taps dotted
     // quarters in compound meters, so 6/8 = 2 main beats, 9/8 = 3, 12/8 = 4
-    static const Meter meters[] = {
+    static const MeterChoice meters[] = {
         {0, 0, 0},                        // index 0 unused (id 1 = Auto)
         {2, 4, 2}, {3, 4, 3}, {4, 4, 4},  // ids 2-4
         {6, 8, 2}, {9, 8, 3}, {12, 8, 4}, // ids 5-7

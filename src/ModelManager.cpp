@@ -105,8 +105,30 @@ void ModelDownload::cancel()
         stream_->cancel();
 }
 
+// Linux: JUCE loads libcurl on first use (JUCE_LOAD_CURL_SYMBOLS_LAZILY) and
+// calls through a null pointer when there is none, which would crash REAPER.
+// Same library names as juce_Network_curl.cpp.
+static bool isNetworkAvailable()
+{
+#if JUCE_LINUX || JUCE_BSD
+    for (auto* name : { "libcurl.so", "libcurl.so.4", "libcurl.so.3",
+                        "libcurl-gnutls.so.4", "libcurl-gnutls.so.3" })
+    {
+        juce::DynamicLibrary lib;
+        if (lib.open(name))
+            return lib.getFunction("curl_multi_init") != nullptr;
+    }
+    return false;
+#else
+    return true;
+#endif
+}
+
 ModelDownload::Result ModelDownload::run(const std::function<void(float)>& onProgress)
 {
+    if (!isNetworkAvailable())
+        return Result::networkError;
+
     const auto destFile = managedModelFile();
     const auto dir = destFile.getParentDirectory();
     if (!dir.isDirectory() && dir.createDirectory().failed())

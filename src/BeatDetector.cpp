@@ -5,18 +5,23 @@
 #include "DownbeatCleaner.h"
 #include "TimeSigDetector.h"
 #include "BeatInterpolator.h"
-#include "OnsetRefinement.h"
+#include "BeatConsistency.h"
+#include "IntervalStats.h"
+#include "Resampler.h"
 
 #if REABEAT_HAS_ONNX
 #include "InferenceProcessor.h"
+#include "OrtRuntime.h"
+#include "InferenceThreads.h"
 #endif
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
-#include <juce_audio_basics/juce_audio_basics.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <numeric>
+#include <cstdint>
+#include <stdexcept>
 
 BeatDetector::BeatDetector() = default;
 BeatDetector::~BeatDetector() = default;
@@ -24,13 +29,26 @@ BeatDetector::~BeatDetector() = default;
 bool BeatDetector::loadModel(const std::string& modelPath)
 {
 #if REABEAT_HAS_ONNX
+    // Without a usable runtime the first ORT call would take REAPER down
+    // (Windows: delay-load failure is a structured exception, not a C++ one)
+    if (!OrtRuntime::isUsable())
+    {
+        modelLoaded_ = false;
+        return false;
+    }
+
     try
     {
         env_ = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "ReaBeat");
 
         Ort::SessionOptions opts;
-        opts.SetIntraOpNumThreads(4);
+        opts.SetIntraOpNumThreads(inferenceThreadCount());
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        // The arena keeps its ~1.4 GB of working buffers allocated for as long
+        // as the session lives, i.e. until REAPER quits. Without it they are
+        // freed after every chunk (what the system allocator then caches is
+        // the system's to reclaim).
+        opts.DisableCpuMemArena();
 
 #ifdef _WIN32
         // ONNX Runtime on Windows requires wide string path.
@@ -74,432 +92,374 @@ bool BeatDetector::isReady() const
     return modelLoaded_;
 }
 
-std::vector<float> BeatDetector::resampleTo22050(const std::vector<float>& audio, int srcRate)
+namespace
 {
-    if (srcRate == 22050)
-        return audio;
+    // Internal control flow; every one of these ends up in
+    // DetectionResult::error, none leaves this file.
+    struct DetectionCancelled {};
+    struct DetectionError : std::runtime_error { using std::runtime_error::runtime_error; };
 
-    double ratio = 22050.0 / srcRate;
-    auto outSize = static_cast<size_t>(std::ceil(audio.size() * ratio));
-    std::vector<float> output(outSize);
+    // Runs a detection body and turns anything it throws into an error
+    // result. The body runs on a background thread inside REAPER, where an
+    // escaped exception would terminate the host.
+    template <typename Body>
+    DetectionResult guarded(Body&& body)
+    {
+        std::string error;
+        try
+        {
+            return body();
+        }
+        catch (const DetectionCancelled&)
+        {
+            error = BeatDetector::kCancelledError;
+        }
+        catch (const DetectionError& e)
+        {
+            error = e.what();
+        }
+        catch (const std::bad_alloc&)
+        {
+            error = "Out of memory. The item may be too long for available RAM - try splitting it.";
+        }
+        catch (const std::exception& e)
+        {
+            error = std::string("Detection failed: ") + e.what();
+        }
+        catch (...)
+        {
+            error = "Detection failed: unknown error";
+        }
 
-    // JUCE LagrangeInterpolator for high-quality resampling
-    juce::LagrangeInterpolator interpolator;
-    interpolator.reset();
-
-    int numUsed = 0;
-    interpolator.process(1.0 / ratio, audio.data(), output.data(),
-                         static_cast<int>(outSize), static_cast<int>(audio.size()),
-                         numUsed);
-
-    return output;
+        DetectionResult result;
+        result.error = std::move(error);
+        return result;
+    }
 }
 
-float BeatDetector::computeConfidence(const std::vector<float>& beats)
+void BeatDetector::Callbacks::throwIfCancelled() const
 {
-    if (beats.size() < 4)
+    if (shouldCancel && shouldCancel())
+        throw DetectionCancelled{};
+}
+
+// --- Audio intake: level, waveform peaks, 22050 Hz signal ---
+
+class BeatDetector::AudioIntake
+{
+public:
+    AudioIntake(int sampleRate, size_t expectedSamples)
+        : sampleRate_(sampleRate),
+          peakHop_(std::max(1, sampleRate / kPeaksPerSec)),
+          resampler_(sampleRate)
+    {
+        audio22k_.reserve(resampler_.outputLength(expectedSamples) + 1);
+        peaks_.reserve(expectedSamples / static_cast<size_t>(peakHop_) + 1);
+    }
+
+    // Takes a block of mono samples; cleans non-finite values in place
+    // (one NaN would otherwise wipe out a whole 30 s inference chunk).
+    void push(float* samples, size_t count, const Callbacks& callbacks)
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            float& s = samples[i];
+            if (!std::isfinite(s))
+                s = 0.0f;
+
+            const float square = s * s;
+            sumSquares_ += square;
+            peakSum_ += square;
+            if (++peakFill_ == peakHop_)
+            {
+                peaks_.push_back(std::sqrt(peakSum_ / static_cast<float>(peakHop_)));
+                peakSum_ = 0.0f;
+                peakFill_ = 0;
+            }
+        }
+        count_ += count;
+
+        constexpr size_t kSlice = 1 << 20;  // cancellation granularity
+        for (size_t done = 0; done < count; done += kSlice)
+        {
+            callbacks.throwIfCancelled();
+            resampler_.push(samples + done, std::min(kSlice, count - done), audio22k_);
+        }
+    }
+
+    double seconds() const { return static_cast<double>(count_) / sampleRate_; }
+    double rms() const { return count_ > 0 ? std::sqrt(sumSquares_ / static_cast<double>(count_)) : 0.0; }
+
+    // Waveform peaks normalised by their 98th percentile
+    std::vector<float> takePeaks()
+    {
+        if (!peaks_.empty())
+        {
+            auto sorted = peaks_;
+            const auto p98 = sorted.begin()
+                + static_cast<std::ptrdiff_t>(static_cast<double>(sorted.size()) * 0.98);
+            std::nth_element(sorted.begin(), p98, sorted.end());
+            if (*p98 > 0.0f)
+                for (auto& p : peaks_)
+                    p = std::min(1.0f, p / *p98);
+        }
+        return std::move(peaks_);
+    }
+
+    std::vector<float> takeAudio22k()
+    {
+        resampler_.finish(audio22k_);
+        return std::move(audio22k_);
+    }
+
+private:
+    static constexpr int kPeaksPerSec = 100;
+
+    int sampleRate_;
+    int peakHop_;
+    Resampler resampler_;
+    std::vector<float> audio22k_;
+    std::vector<float> peaks_;
+    double sumSquares_ = 0.0;
+    float peakSum_ = 0.0f;
+    int peakFill_ = 0;
+    size_t count_ = 0;
+};
+
+// --- After inference: logits -> beats, downbeats, tempo, meter ---
+
+float BeatDetector::computeConfidence(const std::vector<float>& neuralBeats, size_t finalCount)
+{
+    if (neuralBeats.size() < 4 || finalCount == 0)
         return 0.5f;
 
-    // Measure interval consistency against the median inter-beat interval,
-    // NOT against 60/tempo: the reported tempo is octave-corrected into
-    // 78-185 BPM, so for e.g. a steady 70 BPM track it is 140 and every
-    // interval would "deviate" 100%, reporting 0% for a perfect detection.
-    std::vector<float> intervals;
-    intervals.reserve(beats.size() - 1);
-    for (size_t i = 1; i < beats.size(); ++i)
-        intervals.push_back(beats[i] - beats[i - 1]);
-
-    auto sorted = intervals;
-    std::sort(sorted.begin(), sorted.end());
-    float medianIbi = sorted[sorted.size() / 2];
-    if (medianIbi <= 0.0f)
-        return 0.0f;
-
-    int consistent = 0;
-    for (float ibi : intervals)
+    // Interval consistency against the LOCAL median inter-beat interval, NOT
+    // against 60/tempo: the reported tempo is octave-corrected into 78-185
+    // BPM, so a steady 70 BPM track would score 0%. Local, so that a piece
+    // with several (steady) tempi is not mistaken for a bad detection.
+    const auto intervals = intervalsOf(neuralBeats);
+    size_t regular = 0;
+    for (size_t i = 0; i < intervals.size(); ++i)
     {
-        float deviation = std::abs(ibi - medianIbi) / medianIbi;
-        if (deviation < 0.10f)
-            ++consistent;
+        const float expected = localMedian(intervals, i);
+        if (expected > 0.0f && std::abs(intervals[i] - expected) < 0.10f * expected)
+            ++regular;
     }
 
-    return std::min(1.0f, static_cast<float>(consistent) / static_cast<float>(intervals.size()));
+    const float consistency = static_cast<float>(regular) / static_cast<float>(intervals.size());
+    const float detectedShare = std::min(1.0f, static_cast<float>(neuralBeats.size())
+                                             / static_cast<float>(finalCount));
+    return consistency * detectedShare;
 }
 
-
-DetectionResult BeatDetector::detect(const std::vector<float>& audioMono,
-                                      int sampleRate,
-                                      std::function<void(const std::string&, float)> progressCb,
-                                      std::function<bool()> shouldCancel)
+void BeatDetector::analyseLogits(std::vector<float> beatLogits,
+                                 const std::vector<float>& downbeatLogits,
+                                 DetectionResult& result)
 {
-    DetectionResult result;
-    auto t0 = std::chrono::steady_clock::now();
+    constexpr float kFps = 50.0f;
 
-    auto cancelled = [&]() { return shouldCancel && shouldCancel(); };
+    const auto isFinite = [](float v) { return std::isfinite(v); };
+    if (!std::all_of(beatLogits.begin(), beatLogits.end(), isFinite)
+        || !std::all_of(downbeatLogits.begin(), downbeatLogits.end(), isFinite))
+        throw DetectionError("Neural network output contains NaN/Inf values");
 
-    if (!modelLoaded_)
-    {
-        result.error = "Model not loaded";
-        return result;
-    }
+    const auto neural = Postprocessor(kFps).process(std::move(beatLogits), downbeatLogits);
+    if (neural.beatTimes.size() < 2)
+        throw DetectionError("Not enough beats detected");
 
-    if (progressCb) progressCb("Preparing audio...", 0.0f);
+    // Fill gaps in quiet sections, then drop isolated false positives
+    result.beats = BeatConsistency::removeOutliers(
+        BeatInterpolator::interpolate(neural.beatTimes, neural.beatLogits, kFps));
 
-    // Validate audio
-    result.duration = static_cast<float>(audioMono.size()) / sampleRate;
-    if (result.duration < 2.0f)
-    {
-        result.error = "Audio too short (minimum 2 seconds)";
-        return result;
-    }
-
-    // Check silence
-    double rmsTotal = 0;
-    for (float s : audioMono) rmsTotal += s * s;
-    rmsTotal = std::sqrt(rmsTotal / audioMono.size());
-    if (rmsTotal < 0.001)
-    {
-        result.error = "Audio is silent";
-        return result;
-    }
-
-    // Compute waveform peaks (100 values/sec for UI display)
-    {
-        int peaksPerSec = 100;
-        int hop = std::max(1, sampleRate / peaksPerSec);
-        int nFrames = static_cast<int>(audioMono.size()) / hop;
-        result.peaks.resize(nFrames);
-
-        for (int i = 0; i < nFrames; ++i)
-        {
-            float sum = 0;
-            int base = i * hop;
-            for (int j = 0; j < hop && base + j < static_cast<int>(audioMono.size()); ++j)
-            {
-                float s = audioMono[base + j];
-                sum += s * s;
-            }
-            result.peaks[i] = std::sqrt(sum / hop);
-        }
-
-        // Normalize by 98th percentile
-        if (!result.peaks.empty())
-        {
-            auto sorted = result.peaks;
-            std::sort(sorted.begin(), sorted.end());
-            float p98 = sorted[static_cast<size_t>(sorted.size() * 0.98)];
-            if (p98 > 0)
-                for (auto& p : result.peaks)
-                    p = std::min(1.0f, p / p98);
-        }
-    }
-
-    if (cancelled())
-    {
-        result.error = kCancelledError;
-        return result;
-    }
-
-    // Resample + mel spectrogram allocate hundreds of MB for very long
-    // files (90 min: ~476 MB resample output while the mono buffer is
-    // still alive, ~140 MB+ mel). An uncaught bad_alloc here would escape
-    // to the juce::Thread and std::terminate the whole REAPER process.
-    std::vector<float> audio22k;
-    std::vector<std::vector<float>> spectrogram;
-    try
-    {
-        audio22k = resampleTo22050(audioMono, sampleRate);
-
-        if (progressCb) progressCb("Computing spectrogram...", 0.1f);
-
-        if (cancelled())
-        {
-            result.error = kCancelledError;
-            return result;
-        }
-
-        MelSpectrogram mel;
-        spectrogram = mel.compute(audio22k);
-    }
-    catch (const std::bad_alloc&)
-    {
-        result.error = "Out of memory preparing audio. The item may be too long for available RAM - try splitting it.";
-        return result;
-    }
-    if (spectrogram.empty())
-    {
-        result.error = "Failed to compute spectrogram";
-        return result;
-    }
-    // Sanity check: detect NaN/Inf in spectrogram (corrupted audio or FFT bug)
-    if (!spectrogram.empty() && !spectrogram[0].empty())
-    {
-        float v = spectrogram[0][0];
-        if (std::isnan(v) || std::isinf(v))
-        {
-            result.error = "Spectrogram contains NaN/Inf values";
-            return result;
-        }
-    }
-
-#if REABEAT_HAS_ONNX
-    if (progressCb) progressCb("Running neural network...", 0.2f);
-
-    // ONNX inference
-    struct DetectionCancelled {};
-    InferenceProcessor inference(*session_);
-    try {
-    auto [beatLogits, downbeatLogits] = inference.process(spectrogram,
-        [&](float frac) {
-            // Thrown between chunks (not inside Ort::Run), caught below -
-            // gives per-chunk cancellation granularity (~30 s of audio).
-            if (cancelled())
-                throw DetectionCancelled{};
-            if (progressCb)
-                progressCb("Running neural network...", 0.2f + frac * 0.5f);
-        });
-    // Sanity check: detect NaN/Inf in inference output
-    if (!beatLogits.empty() && (std::isnan(beatLogits[0]) || std::isinf(beatLogits[0])))
-    {
-        result.error = "Neural network output contains NaN/Inf values";
-        return result;
-    }
-
-    if (progressCb) progressCb("Postprocessing...", 0.75f);
-
-    // Postprocess: peak detection
-    Postprocessor postproc(50.0f);
-    auto ppResult = postproc.process(beatLogits, downbeatLogits);
-
-    if (ppResult.beatTimes.size() < 2)
-    {
-        result.error = "Not enough beats detected";
-        return result;
-    }
-
-    // Beat interpolation (fill gaps in quiet sections - squibs' 0.51x fix)
-    auto interpolatedBeats = BeatInterpolator::interpolate(
-        ppResult.beatTimes, ppResult.beatLogits, 50.0f);
-
-    // Beat consistency pass: remove isolated false-positive beats
-    // where BOTH neighboring intervals deviate > 25% from median.
-    // Validated: +0.5% mean green, +2 tracks >= 95% on 53-track test.
-    if (interpolatedBeats.size() >= 5)
-    {
-        std::vector<float> ivals;
-        ivals.reserve(interpolatedBeats.size() - 1);
-        for (size_t k = 1; k < interpolatedBeats.size(); ++k)
-            ivals.push_back(interpolatedBeats[k] - interpolatedBeats[k - 1]);
-        auto sortedIvals = ivals;
-        std::sort(sortedIvals.begin(), sortedIvals.end());
-        float medianIval = sortedIvals[sortedIvals.size() / 2];
-
-        std::vector<float> consistent;
-        consistent.push_back(interpolatedBeats[0]);
-        for (size_t k = 1; k + 1 < interpolatedBeats.size(); ++k)
-        {
-            float prevGap = interpolatedBeats[k] - interpolatedBeats[k - 1];
-            float nextGap = interpolatedBeats[k + 1] - interpolatedBeats[k];
-            float prevDev = std::abs(prevGap - medianIval) / medianIval;
-            float nextDev = std::abs(nextGap - medianIval) / medianIval;
-            if (prevDev > 0.25f && nextDev > 0.25f)
-                continue;  // isolated false positive - skip
-            consistent.push_back(interpolatedBeats[k]);
-        }
-        consistent.push_back(interpolatedBeats.back());
-        interpolatedBeats = std::move(consistent);
-    }
-
-    // Onset refinement: snap beats/downbeats to nearest audio transient (+/-30ms).
-    // Uses spectral flux STFT with hop=64 samples (~344 fps at 22050 Hz). For very
-    // long audio this builds a frames x 513-bin magnitude matrix that runs to
-    // multiple GB (90 min would need ~3.8 GB just for that matrix and OOMs).
-    // The neural model already gives ~20 ms precision which is fine for most
-    // workflows, so skip refinement past kRefinementMaxSec.
-    constexpr float kRefinementMaxSec = 600.0f;  // 10 min
-    bool refine = (audio22k.size() / 22050.0) <= kRefinementMaxSec;
-
-    if (cancelled())
-    {
-        result.error = kCancelledError;
-        return result;
-    }
-
-    std::vector<float> refinedBeats;
-    std::vector<float> rawDownbeats;
-    if (refine)
-    {
-        if (progressCb) progressCb("Refining to transients...", 0.80f);
-        refinedBeats = OnsetRefinement::refine(audio22k, 22050, interpolatedBeats);
-        rawDownbeats = OnsetRefinement::refine(audio22k, 22050, ppResult.downbeatTimes);
-    }
-    else
-    {
-        if (progressCb) progressCb("Skipping refinement (long audio)...", 0.80f);
-        refinedBeats = interpolatedBeats;
-        rawDownbeats = ppResult.downbeatTimes;
-    }
-
-    result.beats = refinedBeats;
-
-    if (progressCb) progressCb("Computing tempo...", 0.85f);
-
-    // Tempo
     result.tempo = TempoEstimator::compute(result.beats);
 
-    // Time signature and downbeats
-    if (rawDownbeats.size() >= 2)
+    result.timeSigNum = 4;
+    result.timeSigDenom = 4;
+    result.downbeats.clear();
+    if (neural.downbeatTimes.size() >= 2)
     {
-        result.timeSigNum = TimeSigDetector::detect(result.beats, rawDownbeats);
-        result.timeSigDenom = 4;
-        result.downbeats = DownbeatCleaner::clean(rawDownbeats, result.tempo, result.timeSigNum);
+        result.timeSigNum = TimeSigDetector::detect(result.beats, neural.downbeatTimes);
+        result.downbeats = DownbeatCleaner::clean(neural.downbeatTimes, result.beats,
+                                                  result.tempo, result.timeSigNum);
     }
     else
     {
-        result.timeSigNum = 4;
-        result.timeSigDenom = 4;
         // Fallback: every Nth beat
-        for (size_t i = 0; i < result.beats.size(); i += result.timeSigNum)
+        for (size_t i = 0; i < result.beats.size(); i += static_cast<size_t>(result.timeSigNum))
             result.downbeats.push_back(result.beats[i]);
     }
 
-    // Confidence
-    result.confidence = computeConfidence(result.beats);
+    result.confidence = computeConfidence(neural.beatTimes, result.beats.size());
+}
 
-    auto t1 = std::chrono::steady_clock::now();
-    result.detectionTime = std::chrono::duration<float>(t1 - t0).count();
+// --- Detection ---
 
-    if (progressCb) progressCb("Done", 1.0f);
-    } catch (const DetectionCancelled&) {
-        result.error = kCancelledError;
-    } catch (const std::exception& e) {
-        result.error = std::string("Detection failed: ") + e.what();
-    } catch (...) {
-        result.error = "Detection failed: unknown error";
-    }
-#else
-    result.error = "ONNX Runtime not available";
-#endif
+DetectionResult BeatDetector::run(AudioIntake& intake, const Callbacks& callbacks)
+{
+    DetectionResult result;
 
+    result.duration = static_cast<float>(intake.seconds());
+    if (result.duration < 2.0f)
+        throw DetectionError("Audio too short (minimum 2 seconds)");
+    if (intake.rms() < 0.001)
+        throw DetectionError("Audio is silent");
+
+    result.peaks = intake.takePeaks();
+
+    callbacks.report("Computing spectrogram...", 0.1f);
+    MelFrames spectrogram;
+    {
+        const auto audio22k = intake.takeAudio22k();
+        spectrogram = MelSpectrogram().compute(audio22k, callbacks.shouldCancel);
+        callbacks.throwIfCancelled();
+    }  // the 22050 Hz audio is not needed any more: free it before inference
+    if (spectrogram.empty())
+        throw DetectionError("Failed to compute spectrogram");
+
+#if REABEAT_HAS_ONNX
+    callbacks.report("Running neural network...", 0.2f);
+    auto [beatLogits, downbeatLogits] = InferenceProcessor(*session_).process(spectrogram,
+        [&](float fraction)
+        {
+            // Between chunks, never inside Ort::Run: ~30 s of audio granularity
+            callbacks.throwIfCancelled();
+            callbacks.report("Running neural network...", 0.2f + fraction * 0.6f);
+        });
+
+    callbacks.report("Computing tempo...", 0.85f);
+    analyseLogits(std::move(beatLogits), downbeatLogits, result);
     return result;
+#else
+    throw DetectionError("ONNX Runtime not available");
+#endif
+}
+
+DetectionResult BeatDetector::detect(const std::vector<float>& audioMono,
+                                     int sampleRate,
+                                     std::function<void(const std::string&, float)> progressCb,
+                                     std::function<bool()> shouldCancel)
+{
+    const Callbacks callbacks{std::move(progressCb), std::move(shouldCancel)};
+    const auto t0 = std::chrono::steady_clock::now();
+
+    return guarded([&]
+    {
+        if (!modelLoaded_)
+            throw DetectionError("Model not loaded");
+        if (sampleRate < 1)
+            throw DetectionError("Invalid sample rate");
+
+        callbacks.report("Preparing audio...", 0.0f);
+        AudioIntake intake(sampleRate, audioMono.size());
+        std::vector<float> block;
+        constexpr size_t kBlock = 1 << 20;
+        for (size_t done = 0; done < audioMono.size(); done += kBlock)
+        {
+            const auto from = audioMono.begin() + static_cast<std::ptrdiff_t>(done);
+            block.assign(from, from + static_cast<std::ptrdiff_t>(std::min(kBlock, audioMono.size() - done)));
+            intake.push(block.data(), block.size(), callbacks);
+        }
+
+        auto result = run(intake, callbacks);
+        result.detectionTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+        callbacks.report("Done", 1.0f);
+        return result;
+    });
 }
 
 DetectionResult BeatDetector::detectFile(const std::string& filePath,
-                                          std::function<void(const std::string&, float)> progressCb,
-                                          std::function<bool()> shouldCancel)
+                                         std::function<void(const std::string&, float)> progressCb,
+                                         std::function<bool()> shouldCancel)
+{
+    const Callbacks callbacks{std::move(progressCb), std::move(shouldCancel)};
+    const auto t0 = std::chrono::steady_clock::now();
+
+    return guarded([&]
+    {
+        if (!modelLoaded_)
+            throw DetectionError("Model not loaded");
+
+        std::unique_ptr<AudioIntake> intake;
+        std::string warning;
+        readFile(filePath, intake, warning, callbacks);
+
+        auto result = run(*intake, callbacks);
+        result.warning = std::move(warning);
+        result.detectionTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+        callbacks.report("Done", 1.0f);
+        return result;
+    });
+}
+
+void BeatDetector::readFile(const std::string& filePath, std::unique_ptr<AudioIntake>& intake,
+                            std::string& warning, const Callbacks& callbacks)
 {
     // Use REAPER API to read audio — supports ALL formats REAPER can open
     // (mp3, flac, ogg, opus, aac, wav, aiff, wma, etc.)
     if (!PCM_Source_CreateFromFile)
-    {
-        DetectionResult result;
-        result.error = "REAPER API not available";
-        return result;
-    }
+        throw DetectionError("REAPER API not available");
 
-    PCM_source* source = PCM_Source_CreateFromFile(filePath.c_str());
+    const std::unique_ptr<PCM_source> source(PCM_Source_CreateFromFile(filePath.c_str()));
     if (!source)
-    {
-        DetectionResult result;
-        result.error = "Cannot read audio file: " + filePath;
-        return result;
-    }
+        throw DetectionError("Cannot read audio file: " + filePath);
 
-    auto sampleRate = static_cast<int>(source->GetSampleRate());
-    auto numChannels = source->GetNumChannels();
-    auto lengthSec = source->GetLength();
+    const auto sampleRate = static_cast<int>(source->GetSampleRate());
+    const int numChannels = source->GetNumChannels();
     // int64: an int would overflow past ~3.1 h at 192 kHz and report
     // "Invalid audio source" for a perfectly valid file
-    auto numSamples = static_cast<int64_t>(lengthSec * sampleRate);
+    const auto numSamples = static_cast<int64_t>(source->GetLength() * sampleRate);
 
-    if (sampleRate < 1 || numSamples < 1)
+    if (sampleRate < 1 || numChannels < 1 || numSamples < 1)
+        throw DetectionError("Invalid audio source (MIDI or empty)");
+
+    intake = std::make_unique<AudioIntake>(sampleRate, static_cast<size_t>(numSamples));
+
+    // Read, downmix and resample in short blocks. A monolithic GetSamples()
+    // call would need ~7.6 GB for a 90-minute stereo file (ReaSample is
+    // double, per channel); even mono float at the source rate is ~1 GB.
+    constexpr int kBlockSec = 10;
+    const int blockSamples = sampleRate * kBlockSec;
+    std::vector<ReaSample> block(static_cast<size_t>(blockSamples) * static_cast<size_t>(numChannels));
+    std::vector<float> mono(static_cast<size_t>(blockSamples));
+
+    PCM_source_transfer_t transfer = {};
+    transfer.samplerate = sampleRate;
+    transfer.nch = numChannels;
+    transfer.samples = block.data();
+
+    int64_t position = 0;
+    while (position < numSamples)
     {
-        delete source;
-        DetectionResult result;
-        result.error = "Invalid audio source (MIDI or empty)";
-        return result;
-    }
+        callbacks.throwIfCancelled();
 
-    // Read audio in 60-second chunks and downmix to mono inline.
-    // A monolithic GetSamples() call would need ~7.6 GB for a 90-minute
-    // stereo file (ReaSample is double = 8 bytes per sample, per channel)
-    // which OOMs on most systems. Chunked reading keeps peak interleaved
-    // buffer to a fixed ~42 MB regardless of file length.
-    std::vector<float> mono;
-    try
-    {
-        mono.reserve(static_cast<size_t>(numSamples));
+        transfer.time_s = static_cast<double>(position) / sampleRate;
+        transfer.length = static_cast<int>(std::min<int64_t>(blockSamples, numSamples - position));
+        transfer.samples_out = 0;
+        source->GetSamples(&transfer);
 
-        constexpr int kChunkSec = 60;
-        int chunkSamples = sampleRate * kChunkSec;
-        std::vector<ReaSample> chunkBuf(static_cast<size_t>(chunkSamples) * numChannels);
+        const int read = std::min(transfer.samples_out, transfer.length);
+        if (read < 1)
+            break;
 
-        PCM_source_transfer_t transfer = {};
-        transfer.samplerate = sampleRate;
-        transfer.nch = numChannels;
-        transfer.samples = chunkBuf.data();
-
-        int64_t offsetSamples = 0;
-        while (offsetSamples < numSamples)
+        for (int i = 0; i < read; ++i)
         {
-            if (shouldCancel && shouldCancel())
-            {
-                delete source;
-                DetectionResult result;
-                result.error = kCancelledError;
-                return result;
-            }
-
-            int thisChunk = static_cast<int>(
-                std::min<int64_t>(chunkSamples, numSamples - offsetSamples));
-            transfer.time_s = static_cast<double>(offsetSamples) / sampleRate;
-            transfer.length = thisChunk;
-            transfer.samples_out = 0;
-
-            source->GetSamples(&transfer);
-            int read = transfer.samples_out;
-            if (read < 1)
-                break;
-
-            if (numChannels == 1)
-            {
-                for (int i = 0; i < read; ++i)
-                    mono.push_back(static_cast<float>(chunkBuf[i]));
-            }
-            else
-            {
-                for (int i = 0; i < read; ++i)
-                {
-                    double sum = 0;
-                    for (int ch = 0; ch < numChannels; ++ch)
-                        sum += chunkBuf[static_cast<size_t>(i) * numChannels + ch];
-                    mono.push_back(static_cast<float>(sum / numChannels));
-                }
-            }
-
-            offsetSamples += read;
-            if (progressCb && numSamples > 0)
-                progressCb("Reading audio...",
-                           0.05f * static_cast<float>(offsetSamples)
-                                 / static_cast<float>(numSamples));
+            double sum = 0.0;
+            for (int ch = 0; ch < numChannels; ++ch)
+                sum += block[static_cast<size_t>(i) * static_cast<size_t>(numChannels) + static_cast<size_t>(ch)];
+            mono[static_cast<size_t>(i)] = static_cast<float>(sum / numChannels);
         }
-    }
-    catch (const std::bad_alloc&)
-    {
-        delete source;
-        DetectionResult result;
-        result.error = "Out of memory reading audio. The item may be too long for available RAM - try splitting it.";
-        return result;
+        intake->push(mono.data(), static_cast<size_t>(read), callbacks);
+
+        position += read;
+        callbacks.report("Reading audio...",
+                         0.1f * static_cast<float>(position) / static_cast<float>(numSamples));
     }
 
-    delete source;
+    if (position == 0)
+        throw DetectionError("Failed to read audio samples");
 
-    if (mono.empty())
-    {
-        DetectionResult result;
-        result.error = "Failed to read audio samples";
-        return result;
-    }
-
-    return detect(mono, sampleRate, progressCb, shouldCancel);
+    // A decoder that gives up early must not look like a complete analysis
+    if (static_cast<double>(position) < 0.98 * static_cast<double>(numSamples))
+        warning = "Only the first " + std::to_string(position / sampleRate) + " s of "
+                + std::to_string(numSamples / sampleRate) + " s could be read - the file may be damaged";
 }

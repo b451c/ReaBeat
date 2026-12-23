@@ -40,7 +40,12 @@ docs/issue-analysis-*.md
 # NOTE: must be tests/* not tests/ - git cannot re-include below an
 # excluded directory.
 tests/*
+!tests/e2e/
 !tests/reaproof/
 !tests/e2e/
+!tests/unit/
 legacy/v1-lua/tests/
 __pycache__/
+
+# Out-of-tree build directories
+/build-*/

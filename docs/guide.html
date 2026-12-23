@@ -100,7 +100,7 @@ li::marker{color:var(--text-dim)}
 code{font-family:var(--mono);font-size:.84em;background:var(--bg-card);padding:2px 6px;border-radius:3px;color:var(--accent)}
 
 /* Hero section */
-.hero-modes{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:32px 0 48px}
+.hero-modes{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;margin:32px 0 48px}
 .hero-mode{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:20px;text-align:center;transition:border-color .2s,transform .2s}
 .hero-mode:hover{border-color:var(--accent-dim);transform:translateY(-2px)}
 .hero-mode-icon{width:40px;height:40px;margin:0 auto 12px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:1.1rem;font-weight:700}
@@ -180,6 +180,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
     <a href="#match-tempo" class="nav-link">Match Tempo</a>
     <a href="#tempo-map" class="nav-link">Insert Tempo Map</a>
     <a href="#stretch-markers" class="nav-link">Insert Stretch Markers</a>
+    <a href="#click-track" class="nav-link">MIDI Click Track</a>
   </div>
 
   <div class="nav-group">
@@ -200,6 +201,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
     <a href="#shortcuts" class="nav-link">Keyboard Shortcuts</a>
     <a href="#workflows" class="nav-link">Tips &amp; Workflows</a>
     <a href="#troubleshooting" class="nav-link">Troubleshooting</a>
+    <a href="#uninstall" class="nav-link">Uninstall</a>
   </div>
 </nav>
 
@@ -212,9 +214,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <h1>Rea<span>Beat</span> Guide</h1>
 <p class="subtitle">Neural beat detection and tempo mapping for REAPER &mdash; v2.0</p>
 
-<p>ReaBeat is a native C++ extension that brings state-of-the-art neural beat detection directly into REAPER. Select an audio item, click Detect, and ReaBeat identifies every beat and downbeat using the beat-this model (CPJKU, ISMIR 2024). Edit beats visually in an interactive waveform, then apply one of three action modes to match tempo, insert a tempo map, or add stretch markers.</p>
+<p>ReaBeat is a native C++ extension that brings state-of-the-art neural beat detection directly into REAPER. Select an audio item, click Detect, and ReaBeat identifies every beat and downbeat using the beat-this model (CPJKU, ISMIR 2024). Edit beats visually in an interactive waveform, then apply one of four actions: match tempo, insert a tempo map, add stretch markers, or create a MIDI click track.</p>
 
-<p>No Python. No server. No installer. One file in your UserPlugins folder.</p>
+<p>No Python. No server. The plugin and the ONNX Runtime library sit in your UserPlugins folder, the neural network model (79 MB) is downloaded once, and everything runs on your computer.</p>
 
 <div class="hero-modes">
   <div class="hero-mode">
@@ -231,6 +233,11 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
     <div class="hero-mode-icon icon-stretch">&#9646;</div>
     <div class="hero-mode-name">Insert Stretch Markers</div>
     <div class="hero-mode-desc">Place markers at every beat or downbeat. Quantize timing to a regular grid.</div>
+  </div>
+  <div class="hero-mode">
+    <div class="hero-mode-icon icon-tempo">&#9834;</div>
+    <div class="hero-mode-name">MIDI Click Track</div>
+    <div class="hero-mode-desc">A new track with a MIDI note on every beat. Follows the recording, leaves the project tempo alone.</div>
   </div>
 </div>
 
@@ -249,17 +256,18 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li>Right-click &gt; Install, then restart REAPER</li>
 </ol>
 
+<h3>Requirements</h3>
+<ul>
+  <li><strong>REAPER 7.0 or newer.</strong> REAPER 6 loads the extension but is not supported.</li>
+  <li><strong>macOS</strong> 11 or newer on Apple Silicon, 10.15 or newer on Intel</li>
+  <li><strong>Windows</strong> 10 or newer, 64-bit, with the <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ 2015-2022 x64 runtime</a> (most computers already have it)</li>
+  <li><strong>Linux</strong> x86_64 or aarch64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later)</li>
+</ul>
+
 <h3>Manual install</h3>
 <ol>
-  <li>Download the extension file for your platform from <a href="https://github.com/b451c/ReaBeat/releases/latest">GitHub Releases</a>:
-    <ul>
-      <li>macOS (Apple Silicon): <code>reaper_reabeat-arm64.dylib</code></li>
-      <li>macOS (Intel): <code>reaper_reabeat-x86_64.dylib</code></li>
-      <li>Windows: <code>reaper_reabeat-x64.dll</code></li>
-      <li>Linux: <code>reaper_reabeat-x86_64.so</code></li>
-    </ul>
-  </li>
-  <li>Copy to your REAPER UserPlugins folder:
+  <li>Download <strong>both files</strong> for your platform from <a href="https://github.com/b451c/ReaBeat/releases/latest">GitHub Releases</a>.</li>
+  <li>Put them in REAPER's UserPlugins folder under the names in the last column:
     <ul>
       <li>macOS: <code>~/Library/Application Support/REAPER/UserPlugins/</code></li>
       <li>Windows: <code>%APPDATA%\REAPER\UserPlugins\</code></li>
@@ -269,22 +277,43 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li>Restart REAPER</li>
 </ol>
 
-<div class="callout callout-warning">
-<strong>Linux users:</strong> You may need to install graphics drivers and curl if not already present:<br>
-<code>sudo apt install mesa-utils libcurl4</code><br>
-<code>mesa-utils</code> provides the OpenGL context needed for rendering. <code>libcurl4</code> is required for model auto-download. Most desktop Linux distributions have these pre-installed.
+<table>
+  <thead><tr><th>Platform</th><th>Download</th><th>Save as</th></tr></thead>
+  <tbody>
+    <tr><td>macOS (Apple Silicon)</td><td><code>reaper_reabeat-arm64.dylib</code></td><td>same name</td></tr>
+    <tr><td></td><td><code>libonnxruntime-macOS-arm64.dylib</code></td><td><code>libonnxruntime.1.19.2.dylib</code></td></tr>
+    <tr><td>macOS (Intel)</td><td><code>reaper_reabeat-x86_64.dylib</code></td><td>same name</td></tr>
+    <tr><td></td><td><code>libonnxruntime-macOS-x86_64.dylib</code></td><td><code>libonnxruntime.1.16.3.dylib</code></td></tr>
+    <tr><td>Windows x64</td><td><code>reaper_reabeat-x64.dll</code></td><td>same name</td></tr>
+    <tr><td></td><td><code>onnxruntime.dll</code></td><td>same name</td></tr>
+    <tr><td>Linux x86_64</td><td><code>reaper_reabeat-x86_64.so</code></td><td>same name</td></tr>
+    <tr><td></td><td><code>libonnxruntime.so.1-Linux-x86_64</code></td><td><code>libonnxruntime.so.1</code></td></tr>
+    <tr><td>Linux aarch64</td><td><code>reaper_reabeat-aarch64.so</code></td><td>same name</td></tr>
+    <tr><td></td><td><code>libonnxruntime.so.1-Linux-aarch64</code></td><td><code>libonnxruntime.so.1</code></td></tr>
+  </tbody>
+</table>
+
+<div class="note">
+  <strong>macOS</strong>
+  Files downloaded with a web browser may be blocked. In Terminal, go to the UserPlugins folder and run <code>xattr -d com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime.*.dylib</code>.
+</div>
+
+<div class="note">
+  <strong>Linux packages</strong>
+  <code>sudo apt install libfreetype6 libfontconfig1 libcurl4</code><br>
+  Most desktop distributions already have them. <code>libcurl4</code> is needed only for the automatic model download.
 </div>
 
 <!-- First Run -->
 <h2 id="first-run">First Run</h2>
 
-<p>On first launch, ReaBeat downloads the neural network model (approximately 79 MB) to <code>~/.reabeat/models/</code>. The <strong>Detect Beats</strong> button is inactive until the download completes. This is a one-time download. Subsequent launches use the cached model file.</p>
+<p>The first time its window opens, ReaBeat downloads the neural network model (approximately 79 MB) to <code>~/.reabeat/models/</code>. The <strong>Detect Beats</strong> button is inactive until the download completes. This is a one-time download. Subsequent launches use the cached model file.</p>
 
 <p>The model is <strong>beat_this_final0.onnx</strong> from CPJKU (ISMIR 2024), which achieves state-of-the-art F1 scores for beat and downbeat detection. It runs locally on your machine using ONNX Runtime &mdash; no internet connection needed after the initial download.</p>
 
 <div class="tip">
-  <strong>GPU acceleration</strong>
-  ReaBeat uses ONNX Runtime for inference. On machines with CUDA-capable GPUs, inference will be faster. On CPU, detection typically takes a few seconds per minute of audio.
+  <strong>Speed</strong>
+  Detection runs on the CPU and typically takes a few seconds per minute of audio. No graphics card is needed.
 </div>
 
 <!-- Opening the Window -->
@@ -293,11 +322,13 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <ol>
   <li>Open <strong>Actions &gt; Show action list</strong></li>
   <li>Search for <strong>"ReaBeat"</strong></li>
-  <li>Run <strong>"ReaBeat: Show Window"</strong></li>
-  <li>Optionally, assign a keyboard shortcut to this action for quick access</li>
+  <li>Run <strong>"ReaBeat: Show/Hide Window"</strong></li>
+  <li>Optionally, assign a keyboard shortcut or a toolbar button to this action</li>
 </ol>
 
-<p>ReaBeat opens as a resizable window (minimum 500x300, maximum 600x900) that supports REAPER's docker system. You can dock it into any REAPER docker panel by right-clicking the window title bar and selecting <strong>Dock window</strong>. To undock, right-click the docker tab and select <strong>Undock</strong>.</p>
+<p>Since version 2.0.4 the same entry is in the <strong>Extensions</strong> menu. Run it again to hide the window.</p>
+
+<p>The window is resizable and can be docked: click the <strong>ReaBeat</strong> title in its top-left corner and choose <strong>Dock window</strong> or <strong>Undock window</strong>. The same menu holds the <strong>UI scale</strong> (100-200%). ReaBeat remembers both.</p>
 
 <p>When no detection has been run, a splash screen shows the ReaBeat icon with the tagline "Neural beat detection for REAPER."</p>
 
@@ -457,11 +488,13 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   </tbody>
 </table>
 
-<p>Tempo maps include octave correction and BPM filtering to prevent artifacts from false detections.</p>
+<!-- v2.0.4: confirm wording -->
+<p>The grid starts on the first downbeat you can hear in the item. The variable modes follow every tempo change between bars or beats. The [/2] and [x2] buttons decide whether the map is written in the detected, half or double tempo.</p>
 
 <div class="note">
   <strong>Non-destructive</strong>
-  Insert Tempo Map only changes REAPER's tempo envelope. The audio item is untouched. You can undo the entire operation with <kbd>Cmd</kbd>+<kbd>Z</kbd>.
+  <!-- v2.0.4: confirm wording -->
+  Insert Tempo Map only changes REAPER's tempo envelope. Neither the analysed item nor any other audio item in the project is moved or stretched. You can undo the entire operation with <kbd>Cmd</kbd>+<kbd>Z</kbd>.
 </div>
 
 <h2 id="stretch-markers">Insert Stretch Markers</h2>
@@ -507,6 +540,19 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <strong>False-positive filtering</strong>
   Before creating stretch markers, ReaBeat automatically removes beats that are less than half a beat interval apart. This prevents erroneous double-beat detections from creating extreme stretch ratios.
 </div>
+
+<!-- v2.0.4: confirm wording -->
+<h2 id="click-track">MIDI Click Track</h2>
+
+<p>Creates a new track named <strong>ReaBeat click</strong> below the item's track, with one MIDI note on every detected beat. Downbeats use a different note and are louder (notes 76 and 77, the wood blocks of a General MIDI drum kit).</p>
+
+<ul>
+  <li><strong>Add an instrument</strong> to the new track to hear it - a drum sampler or any synth</li>
+  <li>The clicks follow the timing of the recording. The project tempo and grid do not change, and later tempo changes do not move the clicks.</li>
+  <li>Fix wrong or missing beats in the waveform first; the notes are created from the beats you see</li>
+</ul>
+
+<p>Useful as a guide for overdubs on a recording made without a click, or as a trigger track for drums.</p>
 
 <hr>
 
@@ -581,10 +627,10 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <ol>
   <li><strong>Find the reference item</strong> by its GUID in the project</li>
   <li><strong>Insert a tempo map</strong> from the reference (REAPER's grid aligns to the reference's first downbeat and BPM)</li>
-  <li><strong>Stretch markers on the reference</strong> with Session grid quantize (regularizes the reference to its own grid)</li>
+  <li><strong>Stretch markers on the reference</strong> with Project grid quantize (regularizes the reference to its own grid)</li>
   <li><strong>Match the slave's playrate</strong> to the reference BPM (pitch preserved)</li>
   <li><strong>Align the slave's downbeat</strong> (shift so the first downbeat matches the reference's first downbeat)</li>
-  <li><strong>Stretch markers on the slave</strong> with Session grid quantize (snaps to the same REAPER grid)</li>
+  <li><strong>Stretch markers on the slave</strong> with Project grid quantize (snaps to the same REAPER grid)</li>
 </ol>
 
 <div class="warning">
@@ -671,7 +717,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <div class="card">
   <div class="card-title">Make REAPER's grid follow your audio</div>
-  <p>Detect the audio, choose <strong>Insert Tempo Map</strong> with <strong>Variable - bars</strong> sub-mode, and click Apply. REAPER's bars and beats now follow the natural tempo of the recording. This is ideal for adding click tracks, quantizing MIDI, or aligning overdubs.</p>
+  <p>Detect the audio, choose <strong>Insert Tempo Map</strong> with <strong>Variable - bars</strong> sub-mode, and click Apply. REAPER's bars and beats now follow the natural tempo of the recording. This is ideal for quantizing MIDI or aligning overdubs. If you only need a click that follows the recording, use <strong>MIDI Click Track</strong> instead.</p>
 </div>
 
 <div class="card">
@@ -704,6 +750,18 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <!-- Troubleshooting -->
 <h2 id="troubleshooting">Troubleshooting</h2>
 
+<h3>ReaBeat is not in the Actions list</h3>
+<p>Check that REAPER is version 7.0 or newer and that both files (the plugin and the ONNX Runtime library) are in the UserPlugins folder under the exact names from the <a href="#installation">installation table</a>. On macOS remove the quarantine flag, on Linux check the required packages. Then restart REAPER.</p>
+
+<!-- v2.0.4: confirm wording -->
+<h3>Windows: a message about onnxruntime.dll</h3>
+<ul>
+  <li><strong>is missing</strong> - copy <code>onnxruntime.dll</code> from the release into UserPlugins, next to <code>reaper_reabeat-x64.dll</code></li>
+  <li><strong>did not load</strong> - install the <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ 2015-2022 x64 runtime</a></li>
+  <li><strong>is damaged</strong> or <strong>is too old</strong> - reinstall ReaBeat with both of its files</li>
+</ul>
+<p>Restart REAPER afterwards.</p>
+
 <h3>Low confidence score</h3>
 <p>A confidence below 70% usually means the audio has weak rhythmic content (ambient, spoken word, rubato classical). Detection results may be unreliable. Try editing beats manually in beat mode before applying.</p>
 
@@ -711,10 +769,10 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>This is normal for certain genres. Use the <strong>[/2]</strong> or <strong>[x2]</strong> buttons to correct octave errors. The BPM value only affects tempo matching and rate calculations &mdash; beat positions remain unchanged.</p>
 
 <h3>No beats detected</h3>
-<p>Ensure the selected item contains audio (not an empty item or MIDI). Check that the model file exists at <code>~/.reabeat/models/beat_this_final0.onnx</code>. If it is missing, delete the models directory and re-run detection to trigger a fresh download.</p>
+<p>Ensure the selected item contains audio (not an empty item or MIDI). Check that the model file exists at <code>~/.reabeat/models/beat_this_final0.onnx</code>. If it is missing or damaged, delete the models folder and restart REAPER; ReaBeat downloads it again when its window opens.</p>
 
 <h3>Model download fails</h3>
-<p>If the automatic download fails (firewall, network issues), you can manually download the ONNX model from the <a href="https://github.com/b451c/ReaBeat/releases">GitHub Releases page</a> and place it at <code>~/.reabeat/models/beat_this_final0.onnx</code>.</p>
+<p>If the automatic download fails (firewall, network issues), download <code>beat_this_final0.onnx</code> from the <a href="https://github.com/b451c/ReaBeat/releases/tag/v2.0.0-model">model release</a> and place it in <code>~/.reabeat/models/</code> or next to the plugin in UserPlugins. On Linux the automatic download needs <code>libcurl4</code>.</p>
 
 <h3>Red stretch ratios after applying</h3>
 <p>Red ratio labels (outside 0.70x - 1.30x) indicate heavy time-stretching that will likely produce audible artifacts. This usually means a false detection or missing beat. In marker edit mode, right-click the problematic marker to delete it, or double-click nearby to add a missing marker that distributes the stretching more evenly.</p>
@@ -722,16 +780,23 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <h3>Metronome not aligned</h3>
 <p>After inserting a tempo map, toggle the REAPER metronome with the metronome button in the ReaBeat header (gold when active). If the click does not align, try the Variable - bars sub-mode for more precise grid matching.</p>
 
+<h2 id="uninstall">Uninstall</h2>
+<p>Remove ReaBeat in ReaPack (or delete its two files from UserPlugins) and restart REAPER. ReaPack does not know about these, so delete them by hand if you want nothing left:</p>
+<ul>
+  <li><strong>The model</strong> &mdash; the <code>.reabeat</code> folder in your home directory (on Windows <code>%USERPROFILE%\.reabeat</code>), and <code>beat_this_final0.onnx</code> in UserPlugins if you put it there</li>
+  <li><strong>The settings</strong> &mdash; the <code>[ReaBeat]</code> section of <code>reaper-extstate.ini</code> in the REAPER resource path; edit it while REAPER is closed</li>
+</ul>
+
 <hr>
 
 <div class="footer">
-  <p>ReaBeat is free and open source (MIT License).</p>
+  <p>ReaBeat is free and open source: source code under the MIT License, released binaries under the AGPLv3 because they include JUCE. <a href="https://github.com/b451c/ReaBeat/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>.</p>
   <div class="footer-links">
     <a href="https://github.com/b451c/ReaBeat">GitHub</a>
-    <a href="https://forum.cockos.com/showthread.php?t=308240">REAPER Forum</a>
+    <a href="https://forum.cockos.com/showthread.php?t=308368">REAPER Forum</a>
     <a href="https://github.com/b451c/ReaBeat/issues">Report a Bug</a>
     <a href="https://ko-fi.com/quickmd">Ko-fi</a>
-    <a href="https://buymeacoffee.com/quickmd">Buy Me a Coffee</a>
+    <a href="https://buymeacoffee.com/bsroczynskh">Buy Me a Coffee</a>
   </div>
 </div>
 

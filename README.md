@@ -1,10 +1,10 @@
 # ReaBeat
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT source, AGPLv3 binaries](https://img.shields.io/badge/License-MIT%20source%20%7C%20AGPLv3%20binaries-yellow.svg)](#license)
 [![Latest Release](https://img.shields.io/github/v/release/b451c/ReaBeat)](https://github.com/b451c/ReaBeat/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-arm64%20%7C%20Intel-blue)]()
 [![Windows](https://img.shields.io/badge/Windows-x64-blue)]()
-[![Linux](https://img.shields.io/badge/Linux-x86__64-blue)]()
+[![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20aarch64-blue)]()
 
 Neural beat detection and tempo mapping for [REAPER](https://www.reaper.fm/). State-of-the-art machine learning meets professional audio workflow.
 
@@ -12,9 +12,9 @@ Neural beat detection and tempo mapping for [REAPER](https://www.reaper.fm/). St
 
 ## Why ReaBeat?
 
-REAPER has no built-in beat detection. ReaBeat adds it as a native extension: one file in UserPlugins, zero dependencies. It uses [beat-this](https://github.com/CPJKU/beat_this) (CPJKU, ISMIR 2024) - the neural network with the best published F1 scores for beat and downbeat tracking.
+REAPER has no built-in beat detection. ReaBeat adds it as a native extension: the plugin and the ONNX Runtime library next to it in UserPlugins, plus a neural network model (79 MB) that it downloads once. It uses [beat-this](https://github.com/CPJKU/beat_this) (CPJKU, ISMIR 2024) - the neural network with the best published F1 scores for beat and downbeat tracking.
 
-**No Python. No server. No installer. Drop one file, detect beats.**
+**No Python. No server. Everything runs on your computer.**
 
 <div align="center">
   <img src="images/ReaBeat_3.0.png" alt="ReaBeat in action">
@@ -30,14 +30,18 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: on
 - **BPM from filename** - parses "120bpm" patterns, shows hint if different from detected
 - **Per-item cache** - switch items without re-detecting, shows "(cached)"
 
-### Three Action Modes
+### Four Action Modes
 - **Match Tempo** - adjust playrate to target BPM (pitch preserved). Match to project tempo or to another detected item for multi-track sync.
-- **Insert Tempo Map** - sync REAPER's grid to audio. Constant, variable-bars, or variable-beats. Only tempo markers inside the item are replaced (existing markers elsewhere in the project are preserved), and the item is locked to time so the audio doesn't stretch when the grid changes.
-- **Insert Stretch Markers** - quantize audio to grid with four modes:
+<!-- v2.0.4: confirm wording -->
+- **Insert Tempo Map** - sync REAPER's grid to audio. Constant, variable-bars, or variable-beats (follows every tempo change in the performance). Only tempo markers inside the item are replaced; markers elsewhere in the project are preserved. No audio item in the project is moved or stretched when the grid changes.
+- **Insert Stretch Markers** - quantize audio to a grid:
   - **Straight** - mathematical grid from detected BPM (default, best for modern music)
   - **Bars** - downbeat subdivision with variable bar lengths (live recordings)
   - **Project grid** - snap to REAPER's project grid (multi-track sync)
+  - **Off** - markers at the detected beats, nothing is moved
   - **Strength** slider (0-100%) - partial quantization, industry standard
+<!-- v2.0.4: confirm wording -->
+- **MIDI Click Track** - creates a track below the item with one MIDI note on every detected beat, downbeats on a different note and louder. It follows the timing of the recording without changing the project tempo. Add an instrument to the new track to hear it.
 
 ### Interactive Waveform Editor
 - **Beat editing** - drag, add (double-click), delete (right-click), toggle downbeat
@@ -73,7 +77,12 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: on
 
 ## Installation
 
-**Requirements:** REAPER 7.0 or newer is recommended. On older REAPER versions the extension may silently fail to load (the extension API version won't match) — if ReaBeat doesn't appear in the Extensions menu after installing, update REAPER first.
+### Requirements
+
+- **REAPER 7.0 or newer.** REAPER 6 loads the extension but is not supported.
+- **macOS** 11 or newer on Apple Silicon, 10.15 or newer on Intel.
+- **Windows** 10 or newer, 64-bit, with the Microsoft Visual C++ 2015-2022 x64 runtime. Most computers already have it; if ReaBeat says that `onnxruntime.dll` did not load, install [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe) from Microsoft and restart REAPER.
+- **Linux** x86_64 or aarch64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later). See [Linux packages](#linux-packages).
 
 ### ReaPack (recommended)
 
@@ -93,7 +102,7 @@ Download **both files** for your platform from [Releases](https://github.com/b45
 | Download from Release | Save as |
 |-----------------------|---------|
 | `reaper_reabeat-arm64.dylib` | `reaper_reabeat-arm64.dylib` |
-| `libonnxruntime-macOS-arm64.dylib` | `libonnxruntime.1.24.4.dylib` |
+| `libonnxruntime-macOS-arm64.dylib` | `libonnxruntime.1.19.2.dylib` |
 
 **macOS (Intel)** — `~/Library/Application Support/REAPER/UserPlugins/`
 
@@ -102,7 +111,14 @@ Download **both files** for your platform from [Releases](https://github.com/b45
 | `reaper_reabeat-x86_64.dylib` | `reaper_reabeat-x86_64.dylib` |
 | `libonnxruntime-macOS-x86_64.dylib` | `libonnxruntime.1.16.3.dylib` |
 
-Intel builds bundle ONNX Runtime 1.16.3 - the last release that runs on macOS 10.15 (Catalina) - so older Macs are supported. Apple Silicon builds use ORT 1.24.4 (macOS 11+).
+The file names carry the ONNX Runtime version on purpose: 1.19.2 is the last release that runs on macOS 11 (Apple Silicon) and 1.16.3 the last one that runs on macOS 10.15 (Intel). Updating by hand from 2.0.3 or older on Apple Silicon: download both files again, then delete the old `libonnxruntime.1.24.4.dylib`.
+
+If you downloaded the files with a web browser, macOS may block them. Remove the quarantine flag from both files:
+
+```bash
+cd ~/Library/Application\ Support/REAPER/UserPlugins
+xattr -d com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime.*.dylib
+```
 
 **Windows 64-bit** — `%APPDATA%\REAPER\UserPlugins\`
 
@@ -125,35 +141,46 @@ Intel builds bundle ONNX Runtime 1.16.3 - the last release that runs on macOS 10
 | `reaper_reabeat-aarch64.so` | `reaper_reabeat-aarch64.so` |
 | `libonnxruntime.so.1-Linux-aarch64` | `libonnxruntime.so.1` |
 
-> **Important:** On Linux, the ONNX Runtime library must be renamed — remove the platform suffix so the file is called `libonnxruntime.so.1`. ReaPack does this automatically; manual install requires the rename.
+> **Important:** On macOS and Linux the ONNX Runtime library must be renamed as shown in the tables. ReaPack does this automatically.
 
 Restart REAPER after installing.
 
-### Linux Requirements
-
-Linux users may need to install graphics drivers and curl if not already present:
+### Linux packages
 
 ```bash
-sudo apt install mesa-utils libcurl4
+sudo apt install libfreetype6 libfontconfig1 libcurl4
 ```
 
-`mesa-utils` provides the OpenGL context JUCE needs for rendering. `libcurl4` is required for model auto-download. Most desktop Linux distributions have these pre-installed.
+Most desktop distributions already have them. `libcurl4` is needed only for the automatic model download; without it ReaBeat opens and asks you to place the model file by hand (see below).
 
 ### First Run
 
-On first launch, ReaBeat downloads the neural network model (~79MB) to `~/.reabeat/models/`. A progress bar in the plugin window shows the download status; the **Detect Beats** button is replaced with **Downloading model...** until the download completes. This happens once; subsequent launches use the cached model.
+The first time its window opens, ReaBeat downloads the neural network model (~79MB) to `~/.reabeat/models/`. A progress bar in the plugin window shows the download status; the **Detect Beats** button is replaced with **Downloading model...** until the download completes. This happens once; subsequent launches use the cached model.
 
 **Portable / offline install:** if `~/.reabeat/models/` is not usable (portable REAPER, restricted network), place `beat_this_final0.onnx` directly in your UserPlugins folder next to the plugin binary. ReaBeat will load the model from there and skip the download. The file is available from the [v2.0.0-model release](https://github.com/b451c/ReaBeat/releases/tag/v2.0.0-model).
 
 **Long items:** detection has been tested on 30+ minute drum stems and full-length classical material. Items beyond 10 minutes skip per-transient refinement (which would otherwise demand multi-gigabyte spectral buffers) - the neural model alone already gives ~20 ms beat precision.
 
+### Uninstall
+
+Remove ReaBeat in ReaPack (or delete the two files from UserPlugins) and restart REAPER. ReaPack does not know about these, so delete them by hand if you want nothing left:
+
+- the model: the `.reabeat` folder in your home directory (`~/.reabeat`, on Windows `%USERPROFILE%\.reabeat`), and `beat_this_final0.onnx` in UserPlugins if you put it there
+- the settings (docking, UI scale): the `[ReaBeat]` section of `reaper-extstate.ini` in the REAPER resource path; edit it while REAPER is closed
+
 ## Usage
 
+### Open ReaBeat
+
+**Actions > Show action list**, search for "ReaBeat" and run **ReaBeat: Show/Hide Window**. From there you can also assign a shortcut or a toolbar button. The same entry is in the **Extensions** menu (since 2.0.4).
+
+### Steps
+
 1. Select a media item in REAPER
-2. Extensions > ReaBeat (or assign to toolbar/shortcut)
+2. Open ReaBeat
 3. Click **Detect Beats**
 4. Review beats on the waveform - edit if needed (drag, double-click, right-click)
-5. Choose action mode: Match Tempo, Tempo Map, or Stretch Markers
+5. Choose an action: Match Tempo, Tempo Map, Stretch Markers or MIDI Click Track
 6. Adjust settings (quantize mode, strength, quality)
 7. Click **Apply**
 8. In marker edit mode: fine-tune individual stretch markers directly
@@ -166,7 +193,7 @@ cd ReaBeat
 git submodule update --init    # JUCE, WDL, reaper-sdk
 ```
 
-Download [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) to `vendor/onnxruntime/` (headers in `include/`, library in `lib/`).
+Unpack [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) to `vendor/onnxruntime/` (headers in `include/`, library in `lib/`), or point CMake at another copy with `-DREABEAT_ORT_DIR=/path/to/onnxruntime`. The releases use 1.24.4 on Windows and Linux, 1.19.2 on Apple Silicon and 1.16.3 on Intel Macs. CMake stops with an error when it finds no ONNX Runtime; `-DREABEAT_ALLOW_NO_ORT=ON` builds without detection.
 
 ```bash
 mkdir build && cd build
@@ -174,7 +201,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 cmake --build .
 ```
 
-Copy the built binary to REAPER's UserPlugins folder and restart REAPER.
+Copy the built plugin and the ONNX Runtime library to REAPER's UserPlugins folder and restart REAPER.
 
 ## Architecture
 
@@ -199,6 +226,7 @@ reaper_reabeat.dylib / .dll / .so
 | `BeatInterpolator` | Fill missing beats in quiet sections |
 | `OnsetRefinement` | Snap to audio transients (+/-30ms) |
 | `ReaperActions` | All REAPER API operations (undo blocks) |
+| `OrtRuntime` | Loads ONNX Runtime and reports why it did not load |
 | `MainComponent` | Full UI with waveform editor |
 | `ModelManager` | Model download and caching |
 
@@ -224,9 +252,13 @@ If ReaBeat saves you time, consider supporting development:
 
 ## License
 
-[MIT](LICENSE) - ReaBeat is free and open source.
+ReaBeat is free and open source.
 
-Uses [JUCE](https://juce.com/) (AGPL), [ONNX Runtime](https://onnxruntime.ai/) (MIT), [PocketFFT](https://gitlab.mpcdf.mpg.de/mtr/pocketfft) (BSD-3), [beat-this](https://github.com/CPJKU/beat_this) model (CC BY-NC-SA 4.0).
+- **Source code** of ReaBeat: [MIT](LICENSE).
+- **Released binaries** contain [JUCE](https://juce.com/), used under the AGPLv3, so the binaries as a whole are distributed under the [GNU AGPLv3](LICENSES/AGPL-3.0.txt). The complete source is this repository at the tag of the release.
+- **Model**: [beat_this](https://github.com/CPJKU/beat_this) by the Institute of Computational Perception, JKU Linz (MIT, code and weights).
+
+ReaBeat also uses [ONNX Runtime](https://onnxruntime.ai/) (MIT), [PocketFFT](https://gitlab.mpcdf.mpg.de/mtr/pocketfft) (BSD-3-Clause), WDL/SWELL and the REAPER SDK by Cockos, and the libraries bundled in JUCE. All notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Links
 

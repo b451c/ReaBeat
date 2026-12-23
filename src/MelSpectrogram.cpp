@@ -1,6 +1,8 @@
 #include "MelSpectrogram.h"
 #include "pocketfft_hdronly.h"
 #include <algorithm>
+#include <cmath>
+#include <complex>
 #include <numbers>
 
 MelSpectrogram::MelSpectrogram()
@@ -44,9 +46,9 @@ float MelSpectrogram::melToHz(float mel)
 
 void MelSpectrogram::createWindow()
 {
-    window_.resize(kWinLength);
-    for (int i = 0; i < kWinLength; ++i)
-        window_[i] = 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(std::numbers::pi) * i / kWinLength));
+    window_.resize(kNfft);
+    for (int i = 0; i < kNfft; ++i)
+        window_[i] = 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(std::numbers::pi) * i / kNfft));
 }
 
 void MelSpectrogram::createFilterbank()
@@ -88,43 +90,33 @@ void MelSpectrogram::createFilterbank()
             filterbank_[i][j] = std::max(0.0, std::min(leftSlope, rightSlope));
         }
     }
+
+    firstBin_.assign(kNmels, nFreqs);
+    endBin_.assign(kNmels, 0);
+    for (int j = 0; j < kNmels; ++j)
+        for (int i = 0; i < nFreqs; ++i)
+            if (filterbank_[i][j] > 0.0)
+            {
+                firstBin_[j] = std::min(firstBin_[j], i);
+                endBin_[j] = i + 1;
+            }
 }
 
-int MelSpectrogram::getFrameCount(int audioLength) const
-{
-    int padded = audioLength + kNfft;  // center padding adds n_fft/2 on each side
-    return (padded - kNfft) / kHopLength + 1;
-}
-
-std::vector<std::vector<float>> MelSpectrogram::compute(const std::vector<float>& audio)
+MelFrames MelSpectrogram::compute(const std::vector<float>& audio,
+                                  const std::function<bool()>& shouldCancel) const
 {
     constexpr int nFreqs = kNfft / 2 + 1;
-    int padSize = kNfft / 2;
+    constexpr long long pad = kNfft / 2;  // center=True
 
-    // Reflect padding needs padSize+1 samples - shorter input would index
-    // out of bounds in the mirror loops below (the numFrames guard sits
-    // after them and cannot prevent it)
-    if (static_cast<int>(audio.size()) <= padSize)
-        return {};
+    MelFrames result;
 
-    // Reflect padding (center=True, pad_mode="reflect")
-    std::vector<float> padded;
-    padded.reserve(audio.size() + 2 * padSize);
+    // Reflect padding needs pad+1 samples
+    const auto size = static_cast<long long>(audio.size());
+    if (size <= pad)
+        return result;
 
-    for (int i = padSize; i >= 1; --i)
-        padded.push_back(audio[i]);
-
-    padded.insert(padded.end(), audio.begin(), audio.end());
-
-    int audioSize = static_cast<int>(audio.size());
-    for (int i = 1; i <= padSize; ++i)
-        padded.push_back(audio[audioSize - 1 - i]);
-
-    int numFrames = (static_cast<int>(padded.size()) - kNfft) / kHopLength + 1;
-    if (numFrames <= 0)
-        return {};
-
-    std::vector<std::vector<float>> output(numFrames, std::vector<float>(kNmels));
+    const size_t numFrames = getFrameCount(audio.size());
+    result.data.resize(numFrames * kNmels);
 
     // PocketFFT setup
     pocketfft::shape_t shape = {static_cast<size_t>(kNfft)};
@@ -133,6 +125,7 @@ std::vector<std::vector<float>> MelSpectrogram::compute(const std::vector<float>
 
     std::vector<float> frame(kNfft);
     std::vector<std::complex<float>> fftOut(nFreqs);
+    std::vector<double> amplitude(nFreqs);
 
     // beat_this uses torchaudio MelSpectrogram with normalized="frame_length",
     // which divides FFT output by sqrt(n_fft) = sqrt(1024) = 32.
@@ -141,31 +134,54 @@ std::vector<std::vector<float>> MelSpectrogram::compute(const std::vector<float>
     // model hallucinating beats everywhere (714 vs 413 on Mark Ronson).
     constexpr double kNormFactor = 1.0 / 32.0;  // 1/sqrt(1024)
 
-    for (int i = 0; i < numFrames; ++i)
+    for (size_t i = 0; i < numFrames; ++i)
     {
-        // Extract and window frame
-        int start = i * kHopLength;
-        for (int j = 0; j < kNfft; ++j)
-            frame[j] = padded[start + j] * window_[j];
+        if (shouldCancel && i % kCancelPollFrames == 0 && shouldCancel())
+            return {};
+
+        // Frame i is centred on sample i * hop. Only the first and last few
+        // frames reach outside the signal; those mirror the index
+        // (pad_mode="reflect") instead of padding a copy of the whole file.
+        const long long start = static_cast<long long>(i) * kHopLength - pad;
+        if (start >= 0 && start + kNfft <= size)
+        {
+            const float* x = audio.data() + start;
+            for (int j = 0; j < kNfft; ++j)
+                frame[j] = x[j] * window_[j];
+        }
+        else
+        {
+            for (int j = 0; j < kNfft; ++j)
+            {
+                long long idx = start + j;
+                if (idx < 0) idx = -idx;
+                if (idx >= size) idx = 2 * (size - 1) - idx;
+                frame[j] = audio[static_cast<size_t>(idx)] * window_[j];
+            }
+        }
 
         // FFT (PocketFFT r2c, unnormalized)
         pocketfft::r2c(shape, strideIn, strideOut, 0, true, frame.data(), fftOut.data(), 1.0f);
 
-        // Amplitude spectrum (magnitude, power=1), normalized by sqrt(n_fft),
-        // then mel filterbank + log scaling
+        // Amplitude spectrum (magnitude, power=1), normalized by sqrt(n_fft)
+        for (int k = 0; k < nFreqs; ++k)
+        {
+            const double real = fftOut[k].real();
+            const double imag = fftOut[k].imag();
+            amplitude[k] = std::sqrt(real * real + imag * imag) * kNormFactor;
+        }
+
+        // Mel filterbank + log scaling
+        float* out = result.data.data() + i * kNmels;
         for (int m = 0; m < kNmels; ++m)
         {
             double melEnergy = 0.0;
-            for (int k = 0; k < nFreqs; ++k)
-            {
-                double real = fftOut[k].real();
-                double imag = fftOut[k].imag();
-                double amplitude = std::sqrt(real * real + imag * imag) * kNormFactor;
-                melEnergy += amplitude * filterbank_[k][m];
-            }
-            output[i][m] = static_cast<float>(std::log1p(kLogMultiplier * std::max(melEnergy, kAmin)));
+            for (int k = firstBin_[m]; k < endBin_[m]; ++k)
+                melEnergy += amplitude[k] * filterbank_[k][m];
+            out[m] = static_cast<float>(std::log1p(kLogMultiplier * std::max(melEnergy, kAmin)));
         }
     }
 
-    return output;
+    result.frames = static_cast<int>(numFrames);
+    return result;
 }

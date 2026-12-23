@@ -1,7 +1,24 @@
 #include "BeatInterpolator.h"
-#include <algorithm>
-#include <cmath>
-#include <numeric>
+#include "IntervalStats.h"
+#include "Postprocessor.h"
+
+// Beat interval to expect at intervals[i]: the local median, so a slower
+// section is not "filled" with beats that were never there. A local median
+// that is a whole multiple of the global one is not a tempo change but a
+// passage where the model only marked every 2nd / 3rd beat - those gaps are
+// still measured against the piece's own beat.
+static float expectedInterval(const std::vector<float>& intervals, size_t i, float globalMedian)
+{
+    const float local = localMedian(intervals, i);
+    if (local <= 0.0f)
+        return globalMedian;
+
+    const float multiple = local / globalMedian;
+    const float nearest = std::round(multiple);
+    if (nearest >= 2.0f && std::abs(multiple - nearest) < 0.1f * nearest)
+        return globalMedian;
+    return local;
+}
 
 std::vector<float> BeatInterpolator::interpolate(
     const std::vector<float>& beats,
@@ -11,17 +28,9 @@ std::vector<float> BeatInterpolator::interpolate(
     if (beats.size() < 3)
         return beats;
 
-    // Compute median beat interval
-    std::vector<float> intervals;
-    intervals.reserve(beats.size() - 1);
-    for (size_t i = 1; i < beats.size(); ++i)
-        intervals.push_back(beats[i] - beats[i - 1]);
-
-    auto sorted = intervals;
-    std::sort(sorted.begin(), sorted.end());
-    float median = sorted[sorted.size() / 2];
-
-    if (median <= 0.0f)
+    const auto intervals = intervalsOf(beats);
+    const float globalMedian = medianOf(intervals);
+    if (globalMedian <= 0.0f)
         return beats;
 
     std::vector<float> result;
@@ -30,8 +39,8 @@ std::vector<float> BeatInterpolator::interpolate(
 
     for (size_t i = 1; i < beats.size(); ++i)
     {
-        float gap = beats[i] - beats[i - 1];
-        float ratio = gap / median;
+        const float gap = intervals[i - 1];
+        const float ratio = gap / expectedInterval(intervals, i - 1, globalMedian);
 
         if (ratio <= kGapThreshold)
         {
@@ -49,8 +58,8 @@ std::vector<float> BeatInterpolator::interpolate(
         {
             // Find sub-threshold peaks in the gap region
             int frameStart = static_cast<int>(beats[i - 1] * fps) + 1;
-            int frameEnd = static_cast<int>(beats[i] * fps);
-            frameEnd = std::min(frameEnd, static_cast<int>(beatLogits.size()) - 1);
+            int frameEnd = std::min(static_cast<int>(beats[i] * fps),
+                                    static_cast<int>(beatLogits.size()) - 1);
 
             std::vector<float> hints;
             for (int f = frameStart; f <= frameEnd; ++f)
@@ -68,7 +77,8 @@ std::vector<float> BeatInterpolator::interpolate(
                             if (f + k < static_cast<int>(beatLogits.size()) && beatLogits[f + k] > logit) isPeak = false;
                         }
                         if (isPeak)
-                            hints.push_back(static_cast<float>(f) / fps);
+                            hints.push_back(static_cast<float>(
+                                Postprocessor::subFramePeak(beatLogits, f) / fps));
                     }
                 }
             }
@@ -89,7 +99,9 @@ std::vector<float> BeatInterpolator::interpolate(
                 {
                     float expectedRel = static_cast<float>(e) / static_cast<float>(nExpected);
                     int best = -1;
-                    float bestDist = kPositionTolerance;
+                    // relPos is a fraction of the whole GAP, so the tolerance
+                    // (a fraction of one beat) scales with the beat count
+                    float bestDist = kPositionTolerance / static_cast<float>(nExpected);
                     for (size_t h = 0; h < hints.size(); ++h)
                     {
                         if (hintUsed[h]) continue;

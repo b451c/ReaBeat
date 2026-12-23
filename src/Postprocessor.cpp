@@ -1,128 +1,96 @@
 #include "Postprocessor.h"
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 Postprocessor::Postprocessor(float fps) : fps_(fps) {}
 
-std::vector<float> Postprocessor::maxPool1d(const std::vector<float>& input, int kernelSize)
+double Postprocessor::subFramePeak(const std::vector<float>& logits, int k)
 {
-    std::vector<float> output(input.size());
-    int half = kernelSize / 2;
+    if (k <= 0 || k + 1 >= static_cast<int>(logits.size()))
+        return k;
 
-    for (size_t i = 0; i < input.size(); ++i)
-    {
-        float maxVal = -std::numeric_limits<float>::infinity();
-        for (int k = -half; k <= half; ++k)
-        {
-            int idx = static_cast<int>(i) + k;
-            if (idx >= 0 && idx < static_cast<int>(input.size()))
-                maxVal = std::max(maxVal, input[idx]);
-        }
-        output[i] = maxVal;
-    }
+    const double left = logits[static_cast<size_t>(k) - 1];
+    const double mid = logits[static_cast<size_t>(k)];
+    const double right = logits[static_cast<size_t>(k) + 1];
+    const double curvature = left - 2.0 * mid + right;
+    if (!(curvature < 0.0))
+        return k;
 
-    return output;
+    return k + std::clamp(0.5 * (left - right) / curvature, -0.5, 0.5);
 }
 
-std::vector<int> Postprocessor::detectPeaks(const std::vector<float>& logits)
+std::vector<double> Postprocessor::findPeaks(const std::vector<float>& logits) const
 {
-    // FIX: max_pool applied to this channel only (not concatenated)
-    auto pooled = maxPool1d(logits, kMaxPoolKernel);
+    const int size = static_cast<int>(logits.size());
+    constexpr int half = kMaxPoolKernel / 2;
 
-    std::vector<int> peaks;
-    for (size_t i = 0; i < logits.size(); ++i)
+    std::vector<double> result;
+    double mean = 0.0;   // running mean of the current group of adjacent peaks
+    int count = 0;
+    int single = 0;      // frame index while the group has one member
+
+    auto flush = [&]()
     {
-        if (logits[i] == pooled[i] && logits[i] > 0.0f)
-            peaks.push_back(static_cast<int>(i));
-    }
+        if (count == 1)
+            result.push_back(subFramePeak(logits, single));
+        else if (count > 1)
+            result.push_back(mean);
+    };
 
-    return peaks;
-}
-
-std::vector<int> Postprocessor::deduplicatePeaks(const std::vector<int>& peaks, int width)
-{
-    if (peaks.empty())
-        return {};
-
-    std::vector<int> result;
-    double p = peaks[0];
-    int c = 1;
-
-    for (size_t i = 1; i < peaks.size(); ++i)
+    for (int i = 0; i < size; ++i)
     {
-        int p2 = peaks[i];
-        if (p2 - p <= width)
+        const float v = logits[static_cast<size_t>(i)];
+        if (!(v > 0.0f))
+            continue;
+
+        bool isMax = true;
+        for (int j = std::max(0, i - half); j <= std::min(size - 1, i + half) && isMax; ++j)
+            isMax = !(logits[static_cast<size_t>(j)] > v);
+        if (!isMax)
+            continue;
+
+        if (count > 0 && i - mean <= kDedupWidth)
         {
-            c += 1;
-            p += (static_cast<double>(p2) - p) / c;  // running mean
+            ++count;
+            mean += (i - mean) / count;
         }
         else
         {
-            result.push_back(static_cast<int>(std::round(p)));
-            p = p2;
-            c = 1;
+            flush();
+            mean = i;
+            single = i;
+            count = 1;
         }
     }
-    result.push_back(static_cast<int>(std::round(p)));
+    flush();
 
     return result;
 }
 
-PostprocessResult Postprocessor::process(const std::vector<float>& beatLogits,
-                                          const std::vector<float>& downbeatLogits)
+PostprocessResult Postprocessor::process(std::vector<float> beatLogits,
+                                         const std::vector<float>& downbeatLogits) const
 {
     PostprocessResult result;
-    result.beatLogits = beatLogits;
-    result.downbeatLogits = downbeatLogits;
 
-    // FIX: Detect peaks SEPARATELY for beat and downbeat logits
-    // (original beat_this_cpp concatenated them, causing cross-boundary max_pool interference)
-    auto beatFrames = detectPeaks(beatLogits);
-    auto downbeatFrames = detectPeaks(downbeatLogits);
+    for (double frame : findPeaks(beatLogits))
+        result.beatTimes.push_back(static_cast<float>(frame / fps_));
 
-    // Deduplicate
-    beatFrames = deduplicatePeaks(beatFrames, kDedupWidth);
-    downbeatFrames = deduplicatePeaks(downbeatFrames, kDedupWidth);
-
-    // Convert frames to seconds
-    result.beatTimes.resize(beatFrames.size());
-    for (size_t i = 0; i < beatFrames.size(); ++i)
-        result.beatTimes[i] = static_cast<float>(beatFrames[i]) / fps_;
-
-    result.downbeatTimes.resize(downbeatFrames.size());
-    for (size_t i = 0; i < downbeatFrames.size(); ++i)
-        result.downbeatTimes[i] = static_cast<float>(downbeatFrames[i]) / fps_;
-
-    // Snap each downbeat to nearest beat
+    // Move each downbeat to its nearest beat. The downbeat takes the beat's
+    // value, so both lists stay exactly equal at shared positions.
     if (!result.beatTimes.empty())
     {
-        for (size_t i = 0; i < result.downbeatTimes.size(); ++i)
+        const auto& beats = result.beatTimes;
+        for (double frame : findPeaks(downbeatLogits))
         {
-            float dTime = result.downbeatTimes[i];
-            float minDiff = std::numeric_limits<float>::max();
-            int bestIdx = -1;
-
-            for (size_t j = 0; j < result.beatTimes.size(); ++j)
-            {
-                float diff = std::abs(result.beatTimes[j] - dTime);
-                if (diff < minDiff)
-                {
-                    minDiff = diff;
-                    bestIdx = static_cast<int>(j);
-                }
-            }
-
-            if (bestIdx >= 0)
-                result.downbeatTimes[i] = result.beatTimes[bestIdx];
+            const float t = static_cast<float>(frame / fps_);
+            auto it = std::lower_bound(beats.begin(), beats.end(), t);
+            if (it == beats.end() || (it != beats.begin() && t - *(it - 1) <= *it - t))
+                --it;
+            if (result.downbeatTimes.empty() || result.downbeatTimes.back() != *it)
+                result.downbeatTimes.push_back(*it);
         }
-
-        // Remove duplicate downbeats after snapping
-        std::sort(result.downbeatTimes.begin(), result.downbeatTimes.end());
-        result.downbeatTimes.erase(
-            std::unique(result.downbeatTimes.begin(), result.downbeatTimes.end()),
-            result.downbeatTimes.end());
     }
 
+    result.beatLogits = std::move(beatLogits);
     return result;
 }

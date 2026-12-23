@@ -4,47 +4,16 @@
 #define REAPERAPI_IMPLEMENT
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
-
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DockableWindow.h"
+#include "ReaperOptional.h"
+#include "TestApi.h"
 #include "TestUiHooks.h"
 
+#include "OrtRuntime.h"
+
+#include <cstring>
 #include <memory>
-
-// --- Windows: pre-load onnxruntime.dll from plugin directory ---
-// Delay-loaded onnxruntime.dll (see CMakeLists.txt /DELAYLOAD flag).
-// Without this, Windows loads System32\onnxruntime.dll (wrong version)
-// because UserPlugins is not in the DLL search path.
-#ifdef _WIN32
-#include <windows.h>
-#include <shlwapi.h>
-#pragma comment(lib, "shlwapi.lib")
-
-static void preloadOnnxRuntime()
-{
-    HMODULE hSelf = nullptr;
-    GetModuleHandleExW(
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        (LPCWSTR)&preloadOnnxRuntime, &hSelf);
-    // Without a valid module handle GetModuleFileNameW would return
-    // REAPER.exe's path and we'd silently preload from the wrong directory
-    // (reintroducing the System32 DLL problem)
-    if (!hSelf)
-        return;
-
-    wchar_t dllDir[MAX_PATH] = {};
-    if (GetModuleFileNameW(hSelf, dllDir, MAX_PATH) == 0)
-        return;
-    PathRemoveFileSpecW(dllDir);
-
-    wchar_t ortPath[MAX_PATH] = {};
-    PathCombineW(ortPath, dllDir, L"onnxruntime.dll");
-
-    // Pre-load from UserPlugins directory so delay-load resolves here
-    LoadLibraryW(ortPath);
-}
-#endif
 
 // --- Globals ---
 
@@ -115,6 +84,27 @@ static int toggleActionState(int command)
         return 0;
     }
     return -1;
+}
+
+// --- Extensions menu ---
+
+static void onCustomMenu(const char* menuId, void* menu, int flag)
+{
+    // flag 0 = REAPER builds the default menu; the entry then belongs to it and
+    // the user can move or remove it (Options > Customize menus/toolbars)
+    if (flag != 0 || !menuId || std::strcmp(menuId, "Main extensions") != 0)
+        return;
+
+    char label[] = "ReaBeat: Show/Hide Window";
+    MENUITEMINFO mi{};
+    mi.cbSize = sizeof(mi);
+    mi.fMask = MIIM_TYPE | MIIM_ID;
+    mi.fType = MFT_STRING;
+    mi.wID = static_cast<UINT>(g_cmdToggle);
+    mi.dwTypeData = label;
+
+    auto h = static_cast<HMENU>(menu);
+    InsertMenuItem(h, GetMenuItemCount(h), TRUE, &mi);
 }
 
 // --- Cleanup ---
@@ -188,12 +178,11 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     // explain what is wrong when it is run.
     if (REAPERAPI_LoadAPI(rec->GetFunc) != 0)
         return registerUnsupportedStub(rec);
+    loadReaperOptionalApi(rec->GetFunc);
 
-#ifdef _WIN32
-    // Pre-load correct onnxruntime.dll from UserPlugins before any ORT call.
-    // Must happen before JUCE init or any code path that touches ORT.
-    preloadOnnxRuntime();
-#endif
+    // Windows: load the onnxruntime.dll that sits next to the plugin. Must
+    // happen before any code path that touches ORT.
+    OrtRuntime::preload();
 
     // Register toggle action FIRST - bailing out after a timer registration
     // would leave REAPER calling into a DLL that reported failed load
@@ -212,6 +201,11 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     rec->Register("hookcommand", (void*)onAction);
     rec->Register("toggleaction", (void*)toggleActionState);
     rec->Register("atexit", (void*)onExit);
+    registerTestApi(rec);  // no-op unless REABEAT_TEST_API=1
+
+    // Extensions > ReaBeat: Show/Hide Window
+    rec->Register("hookcustommenu", (void*)onCustomMenu);
+    AddExtensionsMainMenu();
 
     // Automated UI tests only (REABEAT_TEST_API=1 in REAPER's environment)
     if (uiTestHooksRequested())

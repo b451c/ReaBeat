@@ -1,0 +1,219 @@
+// Logits -> beats -> tempo -> downbeats. Each test names the v2.0.3
+// behaviour it guards against.
+#include "check.h"
+#include "signal.h"
+#include "BeatConsistency.h"
+#include "BeatDetector.h"
+#include "BeatInterpolator.h"
+#include "DownbeatCleaner.h"
+#include "Postprocessor.h"
+#include "TempoEstimator.h"
+
+#include <limits>
+
+// v2.0.3: beats were rounded to whole 20 ms frames (up to 10 ms off).
+TEST(subFrame, "Postprocessor: beats land between frames")
+{
+    const std::vector<float> beats = {1.004f, 1.507f, 1.993f, 2.5f};
+    const auto r = Postprocessor(50.0f).process(logitsWithPeaks(beats, 4.0), std::vector<float>(200, -8.0f));
+    CHECK(r.beatTimes.size() == beats.size());
+    for (size_t i = 0; i < std::min(beats.size(), r.beatTimes.size()); ++i)
+        CHECK_NEAR(r.beatTimes[i], beats[i], 0.0005);
+}
+
+// v2.0.3: the midpoint of two equal neighbouring peaks was rounded to a whole
+// frame, 10 ms off.
+TEST(plateau, "Postprocessor: two equal frames give their midpoint")
+{
+    std::vector<float> logits(100, -8.0f);
+    logits[50] = logits[51] = 3.0f;
+    const auto r = Postprocessor(50.0f).process(logits, std::vector<float>(100, -8.0f));
+    CHECK(r.beatTimes.size() == 1);
+    if (!r.beatTimes.empty())
+        CHECK_NEAR(r.beatTimes[0], 50.5 / 50.0, 0.0001);
+}
+
+TEST(downbeatsOnBeats, "Postprocessor: downbeats are exactly equal to beats")
+{
+    const std::vector<float> beats = {1.004f, 1.507f, 1.993f, 2.5f, 3.011f};
+    const auto r = Postprocessor(50.0f).process(logitsWithPeaks(beats, 4.0), logitsWithPeaks({1.012f, 2.991f}, 4.0));
+    CHECK(r.downbeatTimes.size() == 2);
+    for (float d : r.downbeatTimes)
+        CHECK(std::find(r.beatTimes.begin(), r.beatTimes.end(), d) != r.beatTimes.end());
+}
+
+// v2.0.3: every beat of the slower section deviates from the median of the
+// whole file, so the whole section was deleted.
+TEST(twoTempi, "Consistency: a section in another tempo survives")
+{
+    auto beats = steadyBeats(0.5, 0.40, 200);
+    const auto slow = steadyBeats(beats.back() + 0.60, 0.60, 60);
+    beats.insert(beats.end(), slow.begin(), slow.end());
+    const auto kept = BeatConsistency::removeOutliers(beats);
+    CHECK(kept.size() >= beats.size() - 1);
+    CHECK(longestGap(kept) < 0.9);
+}
+
+// v2.0.3: a short passage at half or double spacing left a hole seconds long.
+TEST(noHoles, "Consistency: removing beats never opens a hole")
+{
+    auto beats = steadyBeats(0.5, 0.80, 40);
+    const auto fast = steadyBeats(beats.back() + 0.40, 0.40, 6);
+    const auto after = steadyBeats(fast.back() + 0.80, 0.80, 40);
+    beats.insert(beats.end(), fast.begin(), fast.end());
+    beats.insert(beats.end(), after.begin(), after.end());
+    CHECK(longestGap(BeatConsistency::removeOutliers(beats)) <= 0.80 * 1.25 + 0.001);
+}
+
+TEST(falsePositive, "Consistency: an extra beat between two beats is removed")
+{
+    auto beats = steadyBeats(0.5, 0.5, 40);
+    beats.insert(beats.begin() + 20, beats[19] + 0.22f);
+    CHECK(BeatConsistency::removeOutliers(beats).size() == 40);
+}
+
+TEST(duplicates, "Consistency: identical beat times do not break it")
+{
+    const auto kept = BeatConsistency::removeOutliers(std::vector<float>(10, 1.0f));
+    CHECK(!kept.empty());
+}
+
+// v2.0.3: gaps were measured against the median of the whole file, so a
+// slower section was filled with beats that were never played.
+TEST(slowSection, "Interpolator: a slower section is not filled")
+{
+    auto beats = steadyBeats(0.5, 0.40, 100);
+    const auto slow = steadyBeats(beats.back() + 0.60, 0.60, 40);
+    beats.insert(beats.end(), slow.begin(), slow.end());
+    CHECK(BeatInterpolator::interpolate(beats).size() <= beats.size() + 8);
+}
+
+TEST(missedBeats, "Interpolator: missing beats are filled evenly")
+{
+    auto beats = steadyBeats(0.5, 0.5, 40);
+    beats.erase(beats.begin() + 20, beats.begin() + 23);
+    const auto filled = BeatInterpolator::interpolate(beats);
+    CHECK(filled.size() == 40);
+    CHECK_NEAR(longestGap(filled), 0.5, 0.001);
+}
+
+// v2.0.3: the tolerance was 20% of the whole gap. In a gap of 8 beats a weak
+// peak 1.5 beats away from its slot was accepted as a hint.
+TEST(hintTolerance, "Interpolator: hints far from their slot are rejected")
+{
+    auto beats = steadyBeats(1.0, 0.5, 30);
+    beats.erase(beats.begin() + 11, beats.begin() + 18);  // 8-beat gap, 7 missing
+    std::vector<float> logits(1000, -8.0f);
+    for (int j = 1; j <= 7; ++j)  // every hint 40% of a beat late
+        logits[static_cast<size_t>(std::lround((beats[10] + 0.5 * j + 0.2) * 50.0))] = -1.0f;
+    const auto filled = BeatInterpolator::interpolate(beats, logits, 50.0f);
+    CHECK(filled.size() == 30);
+    CHECK_NEAR(longestGap(filled), 0.5, 0.05);
+}
+
+// v2.0.3: float sums lost 0.01-0.04 BPM on a 90 minute file, i.e. more than
+// a second of drift at the end of a constant tempo map.
+TEST(longFile, "Tempo: exact on a 90 minute file")
+{
+    for (double bpm : {90.0, 120.3, 128.0, 174.0})
+    {
+        const auto beats = steadyBeats(0.7, 60.0 / bpm, static_cast<int>(90 * bpm));
+        const double found = TempoEstimator::compute(beats);
+        CHECK_NEAR(5400.0 * (bpm / found - 1.0), 0.0, 0.01);  // seconds of drift at the end
+    }
+}
+
+TEST(phaseJump, "Tempo: a break that comes back off the grid does not bend it")
+{
+    auto beats = steadyBeats(0.5, 0.5, 200);
+    const auto rest = steadyBeats(beats.back() + 2.23, 0.5, 200);
+    beats.insert(beats.end(), rest.begin(), rest.end());
+    CHECK_NEAR(TempoEstimator::compute(beats), 120.0, 0.005);
+}
+
+TEST(jitteredTempo, "Tempo: zero-mean jitter averages out")
+{
+    auto beats = steadyBeats(0.5, 60.0 / 97.0, 400);
+    for (size_t i = 0; i < beats.size(); ++i)
+        beats[i] += 0.012f * static_cast<float>(std::sin(2.39996 * static_cast<double>(i)));
+    CHECK_NEAR(TempoEstimator::compute(beats), 97.0, 0.01);
+}
+
+// v2.0.3: gap filling produced downbeats that sat between two beats.
+TEST(filledDownbeats, "Downbeats: every one sits on a beat, gaps are filled")
+{
+    auto beats = steadyBeats(0.5, 0.5, 80);
+    for (size_t i = 0; i < beats.size(); ++i)
+        beats[i] += 0.03f * std::sin(0.3f * static_cast<float>(i));  // human timing
+    std::vector<float> downbeats;
+    for (size_t i = 0; i < beats.size(); i += 4)
+        if (i < 24 || i > 40)
+            downbeats.push_back(beats[i]);
+    const auto cleaned = DownbeatCleaner::clean(downbeats, beats, 120.0f, 4);
+    CHECK(cleaned.size() == 20);
+    for (float d : cleaned)
+        CHECK(std::find(beats.begin(), beats.end(), d) != beats.end());
+}
+
+// v2.0.3: the first neural downbeat was trusted unconditionally; it anchors
+// the tempo map and the alignment of items.
+TEST(wrongFirst, "Downbeats: a wrong first one yields to the bar phase that follows")
+{
+    const auto beats = steadyBeats(0.5, 0.5, 64);
+    std::vector<float> downbeats = {beats[2]};
+    for (size_t i = 5; i < beats.size(); i += 4)
+        downbeats.push_back(beats[i]);
+    const auto cleaned = DownbeatCleaner::clean(downbeats, beats, 120.0f, 4);
+    CHECK(!cleaned.empty());
+    for (float d : cleaned)
+        CHECK_NEAR(std::fmod((d - beats[1]) / 0.5 + 0.001, 4.0), 0.0, 0.01);
+}
+
+static DetectionResult analyse(const std::vector<float>& beats, double seconds)
+{
+    std::vector<float> downbeats;
+    for (size_t i = 0; i < beats.size(); i += 4)
+        downbeats.push_back(beats[i]);
+    DetectionResult result;
+    BeatDetector::analyseLogits(logitsWithPeaks(beats, seconds), logitsWithPeaks(downbeats, seconds), result);
+    return result;
+}
+
+TEST(wholeChain, "Analysis: steady track end to end")
+{
+    const auto beats = steadyBeats(0.507, 60.0 / 123.0, 120);
+    const auto r = analyse(beats, 62.0);
+    CHECK(r.beats.size() == beats.size());
+    for (size_t i = 0; i < std::min(beats.size(), r.beats.size()); ++i)
+        CHECK_NEAR(r.beats[i], beats[i], 0.001);
+    CHECK_NEAR(r.tempo, 123.0, 0.01);
+    CHECK(r.timeSigNum == 4);
+    CHECK(r.downbeats.size() == 30);
+    CHECK_NEAR(r.confidence, 1.0, 0.001);
+}
+
+// v2.0.3: confidence was computed after gap filling, so a minute of silence
+// filled with invented beats still scored 99%.
+TEST(honestConfidence, "Analysis: interpolated beats lower the confidence")
+{
+    auto beats = steadyBeats(0.5, 0.5, 60);
+    const auto rest = steadyBeats(60.5, 0.5, 60);  // 30 s without any beat
+    beats.insert(beats.end(), rest.begin(), rest.end());
+    CHECK_NEAR(analyse(beats, 92.0).confidence, 120.0 / 180.0, 0.02);
+}
+
+TEST(badLogits, "Analysis: NaN logits and too few beats raise an error")
+{
+    auto expectError = [](std::vector<float> logits)
+    {
+        DetectionResult r;
+        const std::vector<float> none(logits.size(), -8.0f);
+        try { BeatDetector::analyseLogits(std::move(logits), none, r); }
+        catch (const std::exception&) { return true; }
+        return false;
+    };
+    std::vector<float> logits(500, -8.0f);
+    CHECK(expectError(logits));
+    logits[7] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(expectError(logits));
+}
