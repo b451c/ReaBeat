@@ -189,6 +189,16 @@ local function target(a, b)
   check("reference: target shows its tempo", near(s.targetExact, bpm), s.targetExact .. " wanted " .. bpm)
   combo("matchto", 1)
   check("back to Project", near(state().targetExact, 110), state().targetExact)
+
+  -- With a tempo map: the tempo where the item plays, which is what Apply uses
+  reaper.SetMediaItemInfo_Value(a, "C_BEATATTACHMODE", 0)
+  reaper.SetMediaItemInfo_Value(a, "D_POSITION", 10)
+  reaper.SetTempoTimeSigMarker(0, -1, 0, -1, -1, 110, 0, 0, false)
+  reaper.SetTempoTimeSigMarker(0, -1, 8, -1, -1, 80, 0, 0, false)
+  reaper.UpdateTimeline(); sleep(0.6)
+  s = state()
+  check("tempo map: target is the tempo at the item", near(s.targetExact, 80) and s.matchTo == "Project (80.0 BPM)",
+        s.matchTo .. " target " .. s.targetExact)
 end
 
 local LONG = "120 markers, but the session tempo (120) is not the item's (100) - insert a tempo map first - looped item: first pass only"

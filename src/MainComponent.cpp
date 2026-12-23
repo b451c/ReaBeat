@@ -1367,9 +1367,19 @@ void MainComponent::updateGrid()
                             detection_.beats.empty() ? 0.0f : detection_.beats.front());
 }
 
+static BeatData toBeatData(const DetectionResult& d, double tempo)
+{
+    return {d.beats, d.downbeats, static_cast<decltype(BeatData::tempo)>(tempo),
+            d.timeSigNum, d.timeSigDenom};
+}
+
+// Where the item plays: with a tempo map that is not the tempo at the start
 double MainComponent::projectTempo() const
 {
-    return ReaperActions::getProjectBpm();
+    if (!detected_ || !currentItemValid()) return ReaperActions::getProjectBpm();
+    return ReaperActions::projectBpmForItem(static_cast<MediaItem_Take*>(currentItem_.take),
+                                            static_cast<MediaItem*>(currentItem_.item),
+                                            toBeatData(detection_, bpm_));
 }
 
 void MainComponent::refreshTarget()
@@ -1611,12 +1621,6 @@ void MainComponent::requestApply()
     if (!checkBpmField(bpmEditor)) return;
     if (actionMode_ == kMatchTempo && !checkBpmField(targetBpmEditor)) return;
     applyAction();
-}
-
-static BeatData toBeatData(const DetectionResult& d, double tempo)
-{
-    return {d.beats, d.downbeats, static_cast<decltype(BeatData::tempo)>(tempo),
-            d.timeSigNum, d.timeSigDenom};
 }
 
 void MainComponent::applyAction()
