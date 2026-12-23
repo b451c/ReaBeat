@@ -129,9 +129,6 @@ def main():
     with open(os.path.join(prof, "reaper.ini"), "w") as f:
         f.write("[reaper]\nverchk=0\nsplash=0\ndockheight=700\n"
                 + "".join("%s=%s\n" % (k, novst) for k in ("vstpath", "vstpath64", "vstpath_arm64")) +
-                # macOS: both devices and a rate, or a fresh profile stops on the audio device dialog
-                "coreaudioindevnew=<default system devices>\ncoreaudiooutdevnew=<default system devices>\n"
-                "coreaudiosrate=48000\ncoreaudiosrateuse=0\ncoreaudiobs=512\ncoreaudiobsuse=0\ncoreaudioignprojsr=1\n"
                 "linux_audio_mode=2\nlinux_audio_srate=44100\nlinux_audio_bsize=512\n"
                 "linux_audio_nch_in=2\nlinux_audio_nch_out=2\n"
                 # macOS: both devices and a rate must be set, or a fresh profile stops on the audio device dialog
