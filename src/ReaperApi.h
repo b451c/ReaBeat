@@ -17,9 +17,11 @@
 #define REAPERAPI_WANT_CountMediaItems
 #define REAPERAPI_WANT_CountSelectedMediaItems
 #define REAPERAPI_WANT_CountTempoTimeSigMarkers
+#define REAPERAPI_WANT_CountTracks
 #define REAPERAPI_WANT_CreateNewMIDIItemInProj
 #define REAPERAPI_WANT_DeleteTakeStretchMarkers
 #define REAPERAPI_WANT_DeleteTempoTimeSigMarker
+#define REAPERAPI_WANT_DeleteTrack
 #define REAPERAPI_WANT_DockWindowActivate
 #define REAPERAPI_WANT_DockWindowAddEx
 #define REAPERAPI_WANT_DockWindowRemove
@@ -27,6 +29,7 @@
 #define REAPERAPI_WANT_GetExtState
 #define REAPERAPI_WANT_GetItemStateChunk
 #define REAPERAPI_WANT_GetMainHwnd
+#define REAPERAPI_WANT_GetMasterTrack
 #define REAPERAPI_WANT_GetMediaItem
 #define REAPERAPI_WANT_GetMediaItem_Track
 #define REAPERAPI_WANT_GetMediaItemInfo_Value
@@ -65,6 +68,7 @@
 #define REAPERAPI_WANT_SetMediaItemInfo_Value
 #define REAPERAPI_WANT_SetMediaItemSelected
 #define REAPERAPI_WANT_SetMediaItemTakeInfo_Value
+#define REAPERAPI_WANT_SetMediaTrackInfo_Value
 #define REAPERAPI_WANT_SetTakeStretchMarker
 #define REAPERAPI_WANT_SetTempoTimeSigMarker
 #define REAPERAPI_WANT_TakeIsMIDI

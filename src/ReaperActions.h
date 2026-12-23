@@ -2,7 +2,6 @@
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -41,6 +40,10 @@ private:
 class ReaperActions
 {
 public:
+    // REAPER's tempo range
+    static constexpr double kMinBpm = 1.0;
+    static constexpr double kMaxBpm = 960.0;
+
     enum Quantize { kOff = 1, kStraight = 2, kBars = 3, kProjectGrid = 4 };
     enum TempoMapMode { kConstant = 1, kVariableBars = 2, kVariableBeats = 3 };
 
@@ -51,8 +54,11 @@ public:
         double bpm = 0;             // BPM shown to the user
         double strength = 1.0;      // 0=no change, 1=full quantize
         bool downbeatsOnly = false;
-        // Project grid only: beats before this project time get no marker
-        double gridFrom = -std::numeric_limits<double>::infinity();
+        // Project grid only: the beat at source time anchorSrc goes to project
+        // time anchorTime (on a grid line). anchorTime < 0: the first audible
+        // downbeat goes to its nearest bar line.
+        double anchorSrc = 0;
+        double anchorTime = -1;
     };
 
     // Replace the take's stretch markers with markers at the detected beats.
@@ -62,7 +68,8 @@ public:
 
     // Make the project grid follow the audio. bpm is the BPM shown to the user;
     // it sets the tempo in constant mode and only the octave in variable modes.
-    // Returns the number of tempo markers inserted (0 = nothing changed).
+    // Returns the number of tempo markers inserted (0 = nothing changed,
+    // -1 = the beats give a tempo REAPER cannot use).
     static int insertTempoMap(MediaItem_Take* take, MediaItem* item,
                               const BeatData& data, TempoMapMode mode, double bpm);
 
@@ -81,11 +88,17 @@ public:
     // Returns the number of notes.
     static int insertClickTrack(MediaItem_Take* take, MediaItem* item, const BeatData& data);
 
-    // Set the project tempo without stretching audio items.
+    // Set the project tempo without stretching audio items. Refused (false) when
+    // the project has a tempo map.
     static bool setSessionTempo(double quarterBpm);
+    static bool hasTempoMap();
 
     // Project tempo from the project settings (does not reflect a tempo map).
     static double getProjectBpm();
+
+    // Project tempo where the item's first audible downbeat plays: the target of
+    // "Match to: Project". Use this for the UI label too.
+    static double projectBpmForItem(MediaItem_Take* take, MediaItem* item, const BeatData& data);
 
     // --- Single stretch marker operations (marker edit mode) ---
 
