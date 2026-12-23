@@ -1472,8 +1472,10 @@ void WaveformView::mouseDoubleClick(const juce::MouseEvent& e)
 {
     if (!hasData_) return;
 
-    // Middle-button double press is part of pan gesturing, never an edit
-    if (e.mods.isMiddleButtonDown()) return;
+    // Only the left button edits here. A fast right-click pair is two
+    // deletions (handled in mouseDown) and must not add a beat or a stretch
+    // marker on top; a middle-button pair belongs to panning.
+    if (!e.mods.isLeftButtonDown()) return;
 
     // Ruler/scrollbar zone is a guaranteed-safe seek area - rapid clicks
     // there must never insert a beat or a real REAPER stretch marker
