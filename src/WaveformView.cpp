@@ -35,6 +35,19 @@ namespace WC {
     static const juce::Colour scrollThumb{0x50c8a040};
 }
 
+// Beat <-> downbeat / marker association tolerance
+static constexpr float kMatchSec = 0.025f;
+// Lines closer together than this merge into a solid block: draw fewer
+static constexpr int kMinLinePx = 3;
+
+// Index of an element within kMatchSec of t in a sorted vector, or -1
+static int findMatch(const std::vector<float>& sorted, float t)
+{
+    auto it = std::upper_bound(sorted.begin(), sorted.end(), t - kMatchSec);
+    return it != sorted.end() && std::abs(*it - t) < kMatchSec
+         ? static_cast<int>(std::distance(sorted.begin(), it)) : -1;
+}
+
 // ============================================================
 //  Construction / data
 // ============================================================
@@ -48,11 +61,13 @@ WaveformView::WaveformView()
 void WaveformView::setData(const std::vector<float>& peaks,
                             const std::vector<float>& beats,
                             const std::vector<float>& downbeats,
-                            float duration)
+                            float duration, int meterId)
 {
+    meterId_ = meterId;
     peaks_ = peaks;
     beats_ = beats;
     downbeats_ = downbeats;
+    gapsDirty_ = true;
     duration_ = duration;
     hasData_ = !peaks.empty() && duration > 0;
 
@@ -66,6 +81,7 @@ void WaveformView::setData(const std::vector<float>& peaks,
     potentialDragIdx_ = -1;
     didDrag_ = false;
     beatsEdited_ = false;
+    updateTimer();
     markerEditMode_ = false;
     hoveredMarkerIdx_ = -1;
     dragMarkerIdx_ = -1;
@@ -75,17 +91,45 @@ void WaveformView::setData(const std::vector<float>& peaks,
     repaint();
 }
 
+void WaveformView::setMeter(const std::vector<float>& downbeats, int meterId)
+{
+    pushUndoState();
+    downbeats_ = downbeats;
+    meterId_ = meterId;
+    repaint();
+}
+
 void WaveformView::setItemInfo(double itemPos, double takeOffset, double playrate)
 {
     itemPos_ = itemPos;
     takeOffset_ = takeOffset;
     playrate_ = (playrate > 0) ? playrate : 1.0;
-    startTimer(50);
+}
+
+void WaveformView::setActive(bool active)
+{
+    active_ = active;
+    updateTimer();
+}
+
+void WaveformView::updateTimer()
+{
+    if (!active_ || !hasData_)
+        stopTimer();
+    else if (!isTimerRunning())
+        startTimer(50);
 }
 
 void WaveformView::setReaperMarkers(const std::vector<float>& srcPositions,
                                      const std::vector<std::pair<double,double>>& pairs)
 {
+    // Called about once a second in marker mode, mostly without a change
+    const bool same = reaperMarkers_ == srcPositions
+        && std::equal(stretchPairs_.begin(), stretchPairs_.end(), pairs.begin(), pairs.end(),
+                      [](const StretchPair& a, const std::pair<double, double>& b)
+                      { return a.src == b.first && a.dst == b.second; });
+    if (same) return;
+
     reaperMarkers_ = srcPositions;
     stretchPairs_.clear();
     stretchPairs_.reserve(pairs.size());
@@ -99,6 +143,7 @@ void WaveformView::clear()
     peaks_.clear();
     beats_.clear();
     downbeats_.clear();
+    gapsDirty_ = true;
     reaperMarkers_.clear();
     stretchPairs_.clear();
     markerEditMode_ = false;
@@ -169,18 +214,42 @@ bool WaveformView::isBeatDownbeat(int beatIdx) const
 {
     if (beatIdx < 0 || beatIdx >= static_cast<int>(beats_.size()))
         return false;
-    float bt = beats_[beatIdx];
-    for (float db : downbeats_)
-    {
-        if (std::abs(db - bt) < 0.025f) return true;
-        if (db > bt + 0.025f) break;
-    }
-    return false;
+    return findMatch(downbeats_, beats_[beatIdx]) >= 0;
+}
+
+void WaveformView::repaintColumn(float x, float halfWidth)
+{
+    if (x + halfWidth < 0 || x - halfWidth > static_cast<float>(getWidth())) return;
+    repaint(static_cast<int>(std::floor(x - halfWidth)), 0,
+            static_cast<int>(std::ceil(halfWidth * 2)) + 2, getHeight());
+}
+
+const WaveformView::Gaps& WaveformView::gaps() const
+{
+    if (!gapsDirty_) return gaps_;
+    gapsDirty_ = false;
+    gaps_ = {};
+    if (beats_.size() < 4) return gaps_;
+
+    std::vector<float> intervals;
+    intervals.reserve(beats_.size());
+    for (size_t i = 1; i < beats_.size(); ++i)
+        intervals.push_back(beats_[i] - beats_[i - 1]);
+    auto mid = intervals.begin() + static_cast<std::ptrdiff_t>(intervals.size() / 2);
+    std::nth_element(intervals.begin(), mid, intervals.end());
+    gaps_.median = *mid;
+
+    const float threshold = gaps_.median * 1.35f;
+    for (size_t i = 1; i < beats_.size(); ++i)
+        if (beats_[i] - beats_[i - 1] > threshold)
+            gaps_.endBeats.push_back(static_cast<int>(i));
+    return gaps_;
 }
 
 void WaveformView::notifyBeatsEdited()
 {
     beatsEdited_ = true;
+    gapsDirty_ = true;
     if (onBeatsEdited) onBeatsEdited(beats_, downbeats_);
 }
 
@@ -223,43 +292,17 @@ void WaveformView::setMarkerEditMode(bool enabled)
 
 bool WaveformView::scrollToNextGap()
 {
-    if (beats_.size() < 4) return false;
+    const auto& g = gaps();
+    if (g.endBeats.empty()) return false;
+    const float median = g.median;
 
-    // Compute median beat interval
-    std::vector<float> intervals;
-    intervals.reserve(beats_.size());
-    for (size_t i = 1; i < beats_.size(); ++i)
-        intervals.push_back(beats_[i] - beats_[i - 1]);
-    std::sort(intervals.begin(), intervals.end());
-    float median = intervals[intervals.size() / 2];
-    float thresh = median * 1.35f;
-
-    // Find next gap after current view center
-    float viewCenter = static_cast<float>(viewStart_ + viewDuration_ * 0.5);
-    int startIdx = -1;
-
-    // First pass: find gaps STARTING after the view center. Testing the
-    // gap's end beat instead would re-find the currently-centered gap on
-    // every press (its end is always past the midpoint) and N would never
-    // advance to the next one.
-    for (size_t i = 1; i < beats_.size(); ++i)
-    {
-        if (beats_[i - 1] <= viewCenter) continue;
-        if (beats_[i] - beats_[i - 1] > thresh)
-        { startIdx = static_cast<int>(i); break; }
-    }
-
-    // Wrap around: search from beginning
-    if (startIdx < 0)
-    {
-        for (size_t i = 1; i < beats_.size(); ++i)
-        {
-            if (beats_[i] - beats_[i - 1] > thresh)
-            { startIdx = static_cast<int>(i); break; }
-        }
-    }
-
-    if (startIdx < 0) return false;
+    // Next gap after the view centre. Compare the beat the gap STARTS with:
+    // the end of the gap being shown is always past the centre, so N would
+    // find the same gap again and never advance.
+    const float viewCenter = static_cast<float>(viewStart_ + viewDuration_ * 0.5);
+    int startIdx = g.endBeats.front();  // wrap around
+    for (int i : g.endBeats)
+        if (beats_[i - 1] > viewCenter) { startIdx = i; break; }
 
     // Zoom to show gap with 1 beat context on each side
     float gapStart = beats_[startIdx - 1];
@@ -282,8 +325,10 @@ void WaveformView::triggerFlash(float position)
 
 void WaveformView::setGridBpm(float bpm, float firstBeat)
 {
+    if (gridBpm_ == bpm && gridFirstBeat_ == firstBeat) return;
     gridBpm_ = bpm;
     gridFirstBeat_ = firstBeat;
+    if (markerEditMode_) repaint();
 }
 
 float WaveformView::snapToPeak(float time, float windowSec) const
@@ -415,14 +460,37 @@ double WaveformView::timelineToSrcTime(double timeline) const
 
 void WaveformView::pushUndoState()
 {
-    undoStack_.push_back({beats_, downbeats_});
+    undoStack_.push_back({beats_, downbeats_, meterId_});
     if (static_cast<int>(undoStack_.size()) > kMaxUndo)
         undoStack_.erase(undoStack_.begin());
     redoStack_.clear();
 }
 
+void WaveformView::restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to)
+{
+    if (from.empty()) return;
+    to.push_back({beats_, downbeats_, meterId_});
+    auto snap = std::move(from.back());
+    from.pop_back();
+    beats_ = std::move(snap.beats);
+    downbeats_ = std::move(snap.downbeats);
+    hoveredBeatIdx_ = -1;
+    if (meterId_ != snap.meterId)
+    {
+        meterId_ = snap.meterId;
+        if (onMeterRestored) onMeterRestored(meterId_);
+    }
+    notifyBeatsEdited();
+    repaint();
+}
+
 bool WaveformView::keyPressed(const juce::KeyPress& key)
 {
+    // JUCE reports letters in upper case on macOS and Windows, but as typed on
+    // Linux, where N and Ctrl+Z therefore never matched
+    const int code = key.getKeyCode();
+    const int letter = code >= 'a' && code <= 'z' ? code - 'a' + 'A' : code;
+
     // Space = REAPER play/stop (works in both modes)
     if (key.getKeyCode() == juce::KeyPress::spaceKey)
     {
@@ -440,57 +508,20 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
     }
 
     // N = scroll to next gap
-    if (key.getKeyCode() == 'N' && !key.getModifiers().isCommandDown())
+    if (letter == 'N' && !key.getModifiers().isCommandDown())
     {
         scrollToNextGap();
         return true;
     }
 
-    // In marker mode: delegate undo/redo to REAPER
-    if (markerEditMode_)
+    if (letter == 'Z' && key.getModifiers().isCommandDown())
     {
-        bool cmd = key.getModifiers().isCommandDown();
-        if (cmd && key.getKeyCode() == 'Z')
-        {
-            bool shift = key.getModifiers().isShiftDown();
-            if (Main_OnCommand)
-                Main_OnCommand(shift ? 40030 : 40029, 0);
-            return true;
-        }
-        return false;
-    }
-
-    // Cmd+Z = undo, Cmd+Shift+Z = redo
-    bool cmd = key.getModifiers().isCommandDown();
-    bool shift = key.getModifiers().isShiftDown();
-
-    if (cmd && key.getKeyCode() == 'Z' && !shift)
-    {
-        if (!undoStack_.empty())
-        {
-            redoStack_.push_back({beats_, downbeats_});
-            auto snap = std::move(undoStack_.back());
-            undoStack_.pop_back();
-            beats_ = std::move(snap.beats);
-            downbeats_ = std::move(snap.downbeats);
-            notifyBeatsEdited();
-            repaint();
-        }
-        return true;
-    }
-
-    if (cmd && key.getKeyCode() == 'Z' && shift)
-    {
-        if (!redoStack_.empty())
-        {
-            undoStack_.push_back({beats_, downbeats_});
-            auto snap = std::move(redoStack_.back());
-            redoStack_.pop_back();
-            beats_ = std::move(snap.beats);
-            downbeats_ = std::move(snap.downbeats);
-            notifyBeatsEdited();
-            repaint();
-        }
+        const bool redo = key.getModifiers().isShiftDown();
+        // Not in the middle of a drag: its index would go stale
+        if (isMouseGestureActive() || (onUndoRequested && onUndoRequested(redo))) return true;
+        if (markerEditMode_) Main_OnCommand(redo ? 40030 : 40029, 0);  // markers live in REAPER
+        else if (redo)       restoreFrom(redoStack_, undoStack_);
+        else                 restoreFrom(undoStack_, redoStack_);
         return true;
     }
 
@@ -530,11 +561,17 @@ void WaveformView::paint(juce::Graphics& g)
 
     // ---- Waveform ----
     {
-        juce::Path waveTop, waveBot;
-        waveTop.startNewSubPath(0.0f, cx);
-        waveBot.startNewSubPath(0.0f, cx);
+        // Only the part being repainted (the playhead and the mouse cursor
+        // invalidate narrow strips)
+        const auto clip = g.getClipBounds();
+        const int pxStart = std::max(0, clip.getX() - 2);
+        const int pxEnd = std::min(static_cast<int>(w), clip.getRight() + 2);
 
-        for (int px = 0; px < static_cast<int>(w); ++px)
+        juce::Path waveTop, waveBot;
+        waveTop.startNewSubPath(static_cast<float>(pxStart), cx);
+        waveBot.startNewSubPath(static_cast<float>(pxStart), cx);
+
+        for (int px = pxStart; px < pxEnd; ++px)
         {
             double t = viewStart_ + (static_cast<double>(px) / w) * viewDuration_;
             float peakF = static_cast<float>(t * peaksPerSec);
@@ -568,8 +605,8 @@ void WaveformView::paint(juce::Graphics& g)
             waveBot.lineTo(static_cast<float>(px), cx + amp);
         }
 
-        waveTop.lineTo(w, cx);  waveTop.closeSubPath();
-        waveBot.lineTo(w, cx);  waveBot.closeSubPath();
+        waveTop.lineTo(static_cast<float>(pxEnd), cx);  waveTop.closeSubPath();
+        waveBot.lineTo(static_cast<float>(pxEnd), cx);  waveBot.closeSubPath();
 
         g.setColour(WC::waveFill);
         g.fillPath(waveTop);
@@ -593,10 +630,13 @@ void WaveformView::paint(juce::Graphics& g)
         auto visEnd = std::upper_bound(beats_.begin(), beats_.end(),
                                        static_cast<float>(viewStart_ + viewDuration_ + 0.01));
         g.setColour(juce::Colour(0x18808080));
+        int lastRefX = -kMinLinePx;
         for (auto it = visStart; it != visEnd; ++it)
         {
-            float bx = timeToX(*it);
-            g.drawVerticalLine(static_cast<int>(bx), 8.0f, waveH - 8.0f);
+            const int ix = static_cast<int>(timeToX(*it));
+            if (ix - lastRefX < kMinLinePx) continue;
+            lastRefX = ix;
+            g.drawVerticalLine(ix, 8.0f, waveH - 8.0f);
         }
 
         // Regular grid overlay (expected beat positions from BPM)
@@ -611,7 +651,9 @@ void WaveformView::paint(juce::Graphics& g)
             int nEnd = static_cast<int>(std::floor((tEnd - gridFirstBeat_) / beatInterval));
 
             g.setColour(juce::Colour(0x10409dc8));  // very dim teal
-            for (int n = nStart; n <= nEnd; ++n)
+            const double spacingPx = beatInterval / viewDuration_ * w;
+            const int step = std::max(1, static_cast<int>(std::ceil(kMinLinePx / spacingPx)));
+            for (int n = nStart; n <= nEnd; n += step)
             {
                 float t = gridFirstBeat_ + static_cast<float>(n) * beatInterval;
                 float gx = timeToX(t);
@@ -627,25 +669,14 @@ void WaveformView::paint(juce::Graphics& g)
 
     // ---- Gap highlighting (missing beats) ----
     // Highlight intervals > 1.35x median as potential problems
-    bool hasGaps = false;
-    if (!markerEditMode_ && beats_.size() >= 4)
+    const bool hasGaps = !markerEditMode_ && !gaps().endBeats.empty();
+    if (hasGaps)
     {
-        // Compute median beat interval
-        std::vector<float> intervals;
-        intervals.reserve(beats_.size());
-        for (size_t i = 1; i < beats_.size(); ++i)
-            intervals.push_back(beats_[i] - beats_[i - 1]);
+        const float median = gaps().median;
 
-        std::sort(intervals.begin(), intervals.end());
-        float median = intervals[intervals.size() / 2];
-        float gapThresh = median * 1.35f;
-        float peaksPerSec = peaks_.empty() ? 0 : static_cast<float>(peaks_.size()) / duration_;
-
-        for (size_t i = 1; i < beats_.size(); ++i)
+        for (int i : gaps().endBeats)
         {
-            float gap = beats_[i] - beats_[i - 1];
-            if (gap <= gapThresh) continue;
-            hasGaps = true;
+            const float gap = beats_[i] - beats_[i - 1];
 
             float x1 = timeToX(beats_[i - 1]);
             float x2 = timeToX(beats_[i]);
@@ -765,6 +796,7 @@ void WaveformView::paint(juce::Graphics& g)
 
     g.setFont(juce::FontOptions(9.0f));
 
+    int lastDownbeatX = -kMinLinePx;
     for (auto dit = dbVisStart; dit != dbVisEnd; ++dit)
     {
         size_t di = static_cast<size_t>(std::distance(downbeats_.begin(), dit));
@@ -772,15 +804,16 @@ void WaveformView::paint(juce::Graphics& g)
         int ix = static_cast<int>(dx);
 
         // Find corresponding beat index for hover check
-        int beatIdx = -1;
-        for (int bi = 0; bi < static_cast<int>(beats_.size()); ++bi)
-        {
-            if (std::abs(beats_[bi] - *dit) < 0.025f)
-            { beatIdx = bi; break; }
-        }
+        const int beatIdx = findMatch(beats_, *dit);
 
         bool hovered = (beatIdx >= 0 && beatIdx == hoveredBeatIdx_);
         bool dragged = (beatIdx >= 0 && beatIdx == dragBeatIdx_);
+
+        if (!hovered && !dragged)
+        {
+            if (ix - lastDownbeatX < kMinLinePx) continue;
+            lastDownbeatX = ix;
+        }
 
         if (hovered || dragged)
         {
@@ -825,12 +858,19 @@ void WaveformView::paint(juce::Graphics& g)
         auto rmVisEnd = std::upper_bound(reaperMarkers_.begin(), reaperMarkers_.end(),
                                          static_cast<float>(viewStart_ + viewDuration_ + 0.01));
 
+        int lastMarkerX = -kMinLinePx;
         for (auto it = rmVisStart; it != rmVisEnd; ++it)
         {
             int i = static_cast<int>(std::distance(reaperMarkers_.begin(), it));
             float mx = timeToX(*it);
             int ix = static_cast<int>(mx);
             if (ix < 0 || ix >= static_cast<int>(w)) continue;
+
+            if (i != hoveredMarkerIdx_ && i != dragMarkerIdx_)
+            {
+                if (ix - lastMarkerX < kMinLinePx) continue;
+                lastMarkerX = ix;
+            }
 
             if (markerEditMode_)
             {
@@ -859,14 +899,7 @@ void WaveformView::paint(juce::Graphics& g)
             else
             {
                 // Teal reference lines (beat mode)
-                bool matchesBeat = false;
-                for (float bt : beats_)
-                {
-                    if (std::abs(bt - *it) < 0.025f) { matchesBeat = true; break; }
-                    if (bt > *it + 0.025f) break;
-                }
-
-                if (!matchesBeat)
+                if (findMatch(beats_, *it) < 0)
                 {
                     g.setColour(juce::Colour(0x60409dc8));
                     g.drawVerticalLine(ix, 6.0f, waveH - 6.0f);
@@ -1204,8 +1237,9 @@ void WaveformView::mouseMove(const juce::MouseEvent& e)
     if (!hasData_) return;
 
     // Track cursor position for crosshair line
+    if (cursorX_ >= 0) repaintColumn(cursorX_);
     cursorX_ = static_cast<float>(e.x);
-    repaint();
+    repaintColumn(cursorX_);
 
     // Ruler area: always pointing hand, no beat hover
     bool isZoomed = viewDuration_ < duration_ - 0.01;
@@ -1382,6 +1416,7 @@ void WaveformView::mouseDrag(const juce::MouseEvent& e)
         std::clamp(xToTime(static_cast<float>(e.x)), 0.0, static_cast<double>(duration_)));
 
     beats_[dragBeatIdx_] = newTime;
+    gapsDirty_ = true;
 
     if (dragIsDownbeat_ && dragDownbeatIdx_ >= 0
         && dragDownbeatIdx_ < static_cast<int>(downbeats_.size()))
@@ -1476,8 +1511,10 @@ void WaveformView::mouseDoubleClick(const juce::MouseEvent& e)
 {
     if (!hasData_) return;
 
-    // Middle-button double press is part of pan gesturing, never an edit
-    if (e.mods.isMiddleButtonDown()) return;
+    // Only the left button edits here. A fast right-click pair is two
+    // deletions (handled in mouseDown) and must not add a beat or a stretch
+    // marker on top; a middle-button pair belongs to panning.
+    if (!e.mods.isLeftButtonDown()) return;
 
     // Ruler/scrollbar zone is a guaranteed-safe seek area - rapid clicks
     // there must never insert a beat or a real REAPER stretch marker
@@ -1657,17 +1694,7 @@ void WaveformView::timerCallback()
                 }
                 else if (cur > lastBeatIdx_)
                 {
-                    bool isDb = false;
-                    if (cur >= 0 && cur < static_cast<int>(beats_.size()))
-                    {
-                        float bt = beats_[cur];
-                        for (float db : downbeats_)
-                        {
-                            if (std::abs(db - bt) < 0.025f) { isDb = true; break; }
-                            if (db > bt + 0.025f) break;
-                        }
-                    }
-                    if (onBeatCrossed) onBeatCrossed(isDb);
+                    if (onBeatCrossed) onBeatCrossed(isBeatDownbeat(cur));
                     lastBeatIdx_ = cur;
                 }
                 else if (cur < lastBeatIdx_)
@@ -1676,6 +1703,9 @@ void WaveformView::timerCallback()
                 }
             }
 
+            // Only the old and the new playhead column change, unless the
+            // view scrolls. Outside the view there is nothing to draw.
+            if (playheadPos_ >= 0) repaintColumn(timeToX(playheadPos_));
             playheadPos_ = srcPos;
 
             // Auto-scroll to follow playhead when zoomed
@@ -1688,24 +1718,25 @@ void WaveformView::timerCallback()
                     viewStart_ = ph - viewDuration_ * 0.15;
                     viewStart_ = std::clamp(viewStart_, 0.0,
                                             static_cast<double>(duration_) - viewDuration_);
+                    repaint();
                 }
             }
 
-            repaint();
+            if (playheadPos_ >= 0) repaintColumn(timeToX(playheadPos_));
         }
     }
     else
     {
         if (playheadPos_ >= 0)
         {
+            repaintColumn(timeToX(playheadPos_));
             playheadPos_ = -1;
             lastBeatIdx_ = -1;
             followPlayhead_ = true;
-            repaint();
         }
     }
 
     // Keep animating flash even when stopped
     if (flashPosition_ >= 0)
-        repaint();
+        repaintColumn(timeToX(flashPosition_), 24.0f);
 }

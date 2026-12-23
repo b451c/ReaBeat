@@ -7,7 +7,9 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "MainComponent.h"
-#include <cmath>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
@@ -49,82 +51,226 @@ public:
 
     void destroy()
     {
-        if (content_)
-        {
-            content_->removeFromDesktop();
-            content_.reset();
-        }
-#if defined(__linux__) || defined(__FreeBSD__)
-        xbridgeHwnd_ = nullptr;
-#endif
-        if (hwnd_)
-        {
-            if (isDocked_ && DockWindowRemove)
-                DockWindowRemove(hwnd_);
-            DestroyWindow(hwnd_);
-            hwnd_ = nullptr;
-        }
+        destroyWindow();
+        content_.reset();
     }
 
     void toggleVisibility()
     {
         if (!hwnd_)
-        {
             create();
-            return;
-        }
-
-        if (IsWindowVisible(hwnd_))
+        else if (!IsWindowVisible(hwnd_))
         {
-            ShowWindow(hwnd_, SW_HIDE);
-        }
-        else
-        {
+            // Hidden floating window, or a docker tab in the background
             ShowWindow(hwnd_, SW_SHOW);
-            if (isDocked_ && DockWindowActivate)
+            if (isDocked_)
                 DockWindowActivate(hwnd_);
             resizeJuceToFit();
+            content_->setHostVisible(true);
         }
+        else
+            hide();
     }
 
     void toggleDock()
     {
         if (!hwnd_ || !content_) return;
-
-        // Tear down current window
-        content_->removeFromDesktop();
-        if (isDocked_ && DockWindowRemove)
-            DockWindowRemove(hwnd_);
-#if defined(__linux__) || defined(__FreeBSD__)
-        xbridgeHwnd_ = nullptr;
-#endif
-        DestroyWindow(hwnd_);
-        hwnd_ = nullptr;
-
-        // Toggle
+        destroyWindow();
         isDocked_ = !isDocked_;
-        if (SetExtState)
-            SetExtState("ReaBeat", "docked", isDocked_ ? "1" : "0", true);
-
-        // Recreate in new mode
+        SetExtState("ReaBeat", "docked", isDocked_ ? "1" : "0", true);
         createWindow();
     }
 
     bool isVisible() const { return hwnd_ && IsWindowVisible(hwnd_); }
     bool isDocked() const { return isDocked_; }
     MainComponent* getContent() const { return content_.get(); }
+    HWND getHwnd() const { return hwnd_; }
 
-    // Re-fit the JUCE component after a UI scale change
-    void relayoutContent() { resizeJuceToFit(); }
+    // After a UI scale change: a floating window grows or shrinks with the
+    // content (otherwise the Apply button ends up below the window edge), a
+    // docked one keeps the size the docker gives it.
+    void relayoutContent()
+    {
+        if (hwnd_ && !isDocked_)
+        {
+            noteUserSize();  // still at the old scale
+            RECT outer{};
+            GetWindowRect(hwnd_, &outer);
+            appliedScale_ = contentScale();
+            sizeFloatingWindow(true, outer.left, topEdge(outer));
+        }
+        appliedScale_ = contentScale();
+        resizeJuceToFit();
+    }
 
 private:
     HWND hwnd_ = nullptr;
-    std::unique_ptr<MainComponent> content_;
+    std::unique_ptr<MainComponent> content_;  // survives hiding, docking and undocking
     bool isDocked_ = false;
+    // Designed client size at 100%
+    static constexpr int kBaseW = 500;
+    static constexpr int kBaseH = 710;
+
+    // Floating window: the client size the user wants, in logical units (at
+    // 100%). The real size is this times the scale, limited to the screen; a
+    // limited size must not become the new wish, or going to 200% and back on
+    // a small screen would leave a window that is too low.
+    float wantedW_ = kBaseW, wantedH_ = kBaseH;
+    float appliedScale_ = 1.0f;     // the scale the window was last sized for
+    int sizedW_ = 0, sizedH_ = 0;   // client size right after we sized it
 
 #if defined(__linux__) || defined(__FreeBSD__)
     HWND xbridgeHwnd_ = nullptr;
 #endif
+
+    void hide()
+    {
+        if (isDocked_)
+        {
+            // Hiding only the dialog would leave an empty tab in the docker
+            destroyWindow();
+            return;
+        }
+        saveFloatingBounds();
+        ShowWindow(hwnd_, SW_HIDE);
+        content_->setHostVisible(false);
+    }
+
+    // Removes the native window; the content and its state stay
+    void destroyWindow()
+    {
+        saveFloatingBounds();
+        detachContent();
+        if (!hwnd_) return;
+        if (isDocked_)
+            DockWindowRemove(hwnd_);
+        if (hwnd_)
+            DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+    }
+
+    void detachContent()
+    {
+        if (content_)
+        {
+            content_->setHostVisible(false);
+            content_->removeFromDesktop();
+        }
+#if defined(__linux__) || defined(__FreeBSD__)
+        xbridgeHwnd_ = nullptr;
+#endif
+    }
+
+    float contentScale() const
+    {
+        const float s = content_ ? content_->getUiScale() : 1.0f;
+        return s > 0 ? s : 1.0f;
+    }
+
+    // Shrinks and moves an outer window rect so that it lies inside the work
+    // area of the monitor it is (mostly) on
+    static void fitToWorkArea(RECT& r)
+    {
+        RECT wa{};
+        my_getViewport(&wa, &r, true);
+        // SWELL on macOS may return top > bottom; only the span matters here
+        const int waTop = std::min(wa.top, wa.bottom), waBottom = std::max(wa.top, wa.bottom);
+        const int waW = wa.right - wa.left, waH = waBottom - waTop;
+        if (waW <= 0 || waH <= 0) return;
+
+        const int w = std::min<int>(r.right - r.left, waW);
+        const int h = std::min<int>(r.bottom - r.top, waH);
+        r.left = std::clamp<int>(r.left, wa.left, wa.right - w);
+        r.top = std::clamp<int>(r.top, waTop, waBottom - h);
+        r.right = r.left + w;
+        r.bottom = r.top + h;
+    }
+
+    // Screen y points up on macOS: the title bar edge is the larger value
+    static int topEdge(const RECT& r)
+    {
+#ifdef __APPLE__
+        return r.bottom;
+#else
+        return r.top;
+#endif
+    }
+
+    // A client size other than the one we set was made by the user
+    void noteUserSize()
+    {
+        RECT c{};
+        GetClientRect(hwnd_, &c);
+        const int w = c.right - c.left, h = c.bottom - c.top;
+        if (w < 50 || h < 50 || (w == sizedW_ && h == sizedH_)) return;
+        wantedW_ = static_cast<float>(w) / appliedScale_;
+        wantedH_ = static_cast<float>(h) / appliedScale_;
+        sizedW_ = w;
+        sizedH_ = h;
+    }
+
+    // Wanted size x scale, inside the work area, title bar corner at left/top
+    // (or wherever the window is now)
+    void sizeFloatingWindow(bool move, int left, int top)
+    {
+        RECT client{}, r{};
+        GetClientRect(hwnd_, &client);
+        GetWindowRect(hwnd_, &r);
+        if (!move) { left = r.left; top = topEdge(r); }
+        const int frameW = (r.right - r.left) - (client.right - client.left);
+        const int frameH = (r.bottom - r.top) - (client.bottom - client.top);
+        const int w = juce::roundToInt(wantedW_ * appliedScale_) + frameW;
+        const int h = juce::roundToInt(wantedH_ * appliedScale_) + frameH;
+        r.left = left;
+        r.right = left + w;
+#ifdef __APPLE__
+        r.bottom = top;
+        r.top = top - h;
+#else
+        r.top = top;
+        r.bottom = top + h;
+#endif
+        fitToWorkArea(r);
+
+        int flags = SWP_NOZORDER | SWP_NOACTIVATE;
+#if defined(__linux__) || defined(__FreeBSD__)
+        if (!move) flags |= SWP_NOMOVE;  // first time: the window manager places it
+#endif
+        SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+
+        GetClientRect(hwnd_, &client);
+        sizedW_ = client.right - client.left;
+        sizedH_ = client.bottom - client.top;
+    }
+
+    // Floating window position and size, kept across sessions as
+    // "left top width height": title bar corner and wanted size (logical)
+    void saveFloatingBounds()
+    {
+        if (!hwnd_ || isDocked_ || !IsWindowVisible(hwnd_)) return;
+#ifdef _WIN32
+        if (IsIconic(hwnd_)) return;
+#endif
+        noteUserSize();
+        RECT r{};
+        GetWindowRect(hwnd_, &r);
+        char buf[96];
+        snprintf(buf, sizeof(buf), "%d %d %d %d", static_cast<int>(r.left), topEdge(r),
+                 juce::roundToInt(wantedW_), juce::roundToInt(wantedH_));
+        SetExtState("ReaBeat", "floatpos", buf, true);
+    }
+
+    // False when nothing (usable) was saved yet
+    bool loadFloatingBounds(int& left, int& top)
+    {
+        const char* s = GetExtState("ReaBeat", "floatpos");
+        int w = 0, h = 0;
+        if (!s || sscanf(s, "%d %d %d %d", &left, &top, &w, &h) != 4) return false;
+        if (w < 50 || h < 50 || w > 10000 || h > 10000) return false;
+        wantedW_ = static_cast<float>(w);
+        wantedH_ = static_cast<float>(h);
+        return true;
+    }
 
     void createWindow()
     {
@@ -133,26 +279,24 @@ private:
             content_ = std::make_unique<MainComponent>();
             content_->setOpaque(true);
         }
-        content_->setSize(500, 660);
+        content_->setSize(kBaseW, kBaseH);
 
         hwnd_ = createNativeDialog(GetMainHwnd(), dlgProc, (LPARAM)this, isDocked_);
         if (!hwnd_) return;
+        SetWindowText(hwnd_, "ReaBeat");  // the Windows dialog template has no title
 
-        // Set pixel size before embedding. On Windows SetWindowPos sets the
-        // OUTER rect, so for the framed floating window grow it until the
-        // CLIENT area matches the designed 500x660.
-        int winW = 500, winH = 660;
-#ifdef _WIN32
-        if (!isDocked_)
+        appliedScale_ = contentScale();
+        if (isDocked_)
         {
-            RECT wr = {0, 0, 500, 660};
-            AdjustWindowRect(&wr, static_cast<DWORD>(GetWindowLongPtr(hwnd_, GWL_STYLE)), FALSE);
-            winW = wr.right - wr.left;
-            winH = wr.bottom - wr.top;
+            SetWindowPos(hwnd_, nullptr, 0, 0, kBaseW, kBaseH,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-#endif
-        SetWindowPos(hwnd_, nullptr, 0, 0, winW, winH,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        else
+        {
+            int left = 0, top = 0;
+            const bool saved = loadFloatingBounds(left, top);
+            sizeFloatingWindow(saved, left, top);
+        }
 
         // Embed JUCE as child
         embedJuceComponent();
@@ -173,6 +317,7 @@ private:
         }
 
         resizeJuceToFit();
+        content_->setHostVisible(true);
     }
 
     void embedJuceComponent()
@@ -212,12 +357,10 @@ private:
         int h = rc.bottom - rc.top;
         if (w <= 0 || h <= 0) return;
 
-        // setBounds takes LOGICAL coordinates - with a UI-scale transform
-        // active, logical size = physical client size / scale
-        float scale = content_->getUiScale();
-        if (scale <= 0) scale = 1.0f;
-        int lw = static_cast<int>(std::round(w / scale));
-        int lh = static_cast<int>(std::round(h / scale));
+        // The component works in logical units: physical client size / scale
+        const float scale = contentScale();
+        const int lw = juce::roundToInt(static_cast<float>(w) / scale);
+        const int lh = juce::roundToInt(static_cast<float>(h) / scale);
 
 #if defined(__linux__) || defined(__FreeBSD__)
         if (xbridgeHwnd_)
@@ -234,6 +377,10 @@ private:
         content_->setSize(lw, lh);
 #else
         content_->setBounds(0, 0, lw, lh);
+        // When window and scale change together the logical size stays the same
+        // and setBounds() does nothing, so tell the native view explicitly
+        if (auto* peer = content_->getPeer())
+            peer->updateBounds();
 #endif
     }
 
@@ -257,15 +404,18 @@ private:
                 return 0;
 
             case WM_CLOSE:
-                ShowWindow(hwnd, SW_HIDE);
+                self->hide();
                 return 0;
 
             case WM_DESTROY:
                 // The docker can destroy the dialog without going through
                 // destroy() - a stale hwnd_ would later be handed to
                 // ShowWindow/DockWindowRemove/DestroyWindow (and the HWND
-                // value can be reused by an unrelated window)
+                // value can be reused by an unrelated window). The JUCE peer
+                // lives inside this window: without detaching it the next
+                // open would find a peer, skip creating one and stay blank.
                 self->hwnd_ = nullptr;
+                self->detachContent();
                 SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
                 return 0;
         }

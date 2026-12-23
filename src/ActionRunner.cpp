@@ -45,6 +45,11 @@ bool playsPastSourceEnd(MediaItem* item, MediaItem_Take* take)
 
 bool extremeRatio(double r) { return r < 0.25 || r > 4.0; }
 
+bool tempoOutOfRange(double bpm)
+{
+    return !(bpm >= ReaperActions::kMinBpm && bpm <= ReaperActions::kMaxBpm);
+}
+
 } // namespace
 
 std::string ActionRunner::unsupportedSource(MediaItem_Take* take)
@@ -90,8 +95,12 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
 
     if (options.action == Action::kSetSession)
     {
-        if (!ReaperActions::setSessionTempo(quarterBpm))
+        if (tempoOutOfRange(quarterBpm))
             return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", quarterBpm));
+        if (ReaperActions::hasTempoMap())
+            return fail(Level::kWarning, "Project has a tempo map - use Insert Tempo Map instead");
+        if (!ReaperActions::setSessionTempo(quarterBpm))
+            return fail(Level::kError, "Could not set the session tempo");
         return {1, Level::kSuccess, format("Session tempo set to %.1f BPM", quarterBpm)};
     }
 
@@ -130,12 +139,11 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                                     q >= 1 && q <= 4 ? modeNames[q] : "");
             if (q == ReaperActions::kProjectGrid)
             {
-                int num = 4, denom = 4;
-                double gridBpm = 0;
-                TimeMap_GetTimeSigAtTime(nullptr, GetMediaItemInfo_Value(item, "D_POSITION"),
-                                         &num, &denom, &gridBpm);
+                // An octave apart is fine: the grid is subdivided or thinned out
+                const double gridBpm = ReaperActions::projectBpmForItem(take, item, data);
                 const double played = quarterBpm * GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
-                if (std::abs(gridBpm - played) / played > 0.10)
+                const double octaves = std::log2(gridBpm / played);
+                if (std::abs(octaves - std::round(octaves)) > std::log2(1.1))
                 {
                     result.level = Level::kWarning;
                     result.message = format(
@@ -147,17 +155,24 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
         }
 
         case Action::kTempoMap:
+        {
+            const double played = quarterBpm * GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
+            if (tempoOutOfRange(played))
+                return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", played));
             result.count = ReaperActions::insertTempoMap(take, item, data, options.tempoMode, bpm);
-            if (result.count <= 0)
+            if (result.count < 0)
+                return fail(Level::kError, "No tempo markers inserted - some beats are too close together for a tempo");
+            if (result.count == 0)
                 return fail(Level::kError, "No tempo markers inserted - no beats inside the item");
             result.level = Level::kSuccess;
             result.message = format("Inserted %d tempo marker(s)", result.count);
             break;
+        }
 
         case Action::kMatchTempo:
         {
             const double target = options.targetBpm > 0 ? options.targetBpm
-                                                        : ReaperActions::getProjectBpm();
+                                                        : ReaperActions::projectBpmForItem(take, item, data);
             const double ratio = target / quarterBpm;
             if (extremeRatio(ratio))
                 return fail(Level::kWarning, format(
@@ -189,13 +204,17 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 return fail(Level::kWarning, format(
                     "Tempo ratio too extreme: %.1f -> %.1f BPM (%.1fx)", bpm, effective, effective / bpm));
 
+            const double gridBpm = Meter::toQuarterBpm(effective, reference->data.timeSigDenom);
+            if (tempoOutOfRange(gridBpm))
+                return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", gridBpm));
+
             result.count = ReaperActions::syncToReference(reference->take, reference->item,
                                                           reference->data, take, item, data, bpm);
             if (result.count <= 0)
                 return fail(Level::kWarning, "Sync failed: no beats inside one of the items");
             result.level = Level::kSuccess;
             result.message = format("Synced: tempo map + %.1f BPM + %d markers",
-                Meter::toQuarterBpm(effective, reference->data.timeSigDenom), result.count);
+                gridBpm, result.count);
             break;
         }
 
