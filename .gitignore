@@ -44,3 +44,6 @@ tests/*
 !tests/reaproof/
 legacy/v1-lua/tests/
 __pycache__/
+
+# Out-of-tree build directories
+/build-*/

@@ -18,20 +18,15 @@ A clear description of the bug.
 What should have happened.
 
 **Environment:**
-- OS: [e.g. macOS 15.1, Windows 11, Ubuntu 24.04]
-- REAPER version: [e.g. 7.24]
-- ReaImGui version: [e.g. 0.9.3]
-- ReaBeat version: [e.g. 1.0.0]
+- OS and processor: [e.g. macOS 15.1 Apple Silicon, Windows 11 x64, Ubuntu 24.04 x86_64]
+- REAPER version: [e.g. 7.85]
+- ReaBeat version: [shown next to the title in its window, e.g. 2.0.4]
+- Installed with: [ReaPack / manually]
 
-**Server log** (if applicable):
-```
-Paste contents of:
-  macOS/Linux: /tmp/reabeat_server.log
-  Windows: %TEMP%\reabeat_server.log
-```
+**If ReaBeat does not load or cannot detect:**
+- Files in the REAPER `UserPlugins` folder whose names contain `reabeat` or `onnxruntime`:
+- Message at the bottom of the ReaBeat window, if it opens:
 
-**Backend check:**
-```
-cd ReaBeat && uv run python -m reabeat check
-```
-Paste the output here.
+**If the detection or the result is wrong:**
+- Audio: [genre, length, real BPM and meter]
+- Action and settings used: [e.g. Insert Tempo Map, Variable - beats]

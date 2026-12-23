@@ -9,6 +9,7 @@
 
 #if REABEAT_HAS_ONNX
 #include "InferenceProcessor.h"
+#include "OrtRuntime.h"
 #endif
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
@@ -24,6 +25,14 @@ BeatDetector::~BeatDetector() = default;
 bool BeatDetector::loadModel(const std::string& modelPath)
 {
 #if REABEAT_HAS_ONNX
+    // Without a usable runtime the first ORT call would take REAPER down
+    // (Windows: delay-load failure is a structured exception, not a C++ one)
+    if (!OrtRuntime::isUsable())
+    {
+        modelLoaded_ = false;
+        return false;
+    }
+
     try
     {
         env_ = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "ReaBeat");
