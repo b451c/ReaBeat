@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 
 bool uiTestHooksRequested()
@@ -61,22 +62,43 @@ struct UiTestAccess
         return c.isShowing() && !c.getBounds().isEmpty() ? rect(painted(mc, c)) : juce::String("-");
     }
 
+    // The ids the tests use. A test never depends on a position or a label text.
+    struct Control { const char* id; const juce::Component* component; };
+    static std::vector<Control> controls(MC& mc)
+    {
+        return {
+            {"title", &mc.titleLabel}, {"support", &mc.supportButton}, {"detect", &mc.detectButton},
+            {"wave", &mc.waveformView}, {"half", &mc.bpmHalfBtn}, {"bpm", &mc.bpmEditor},
+            {"double", &mc.bpmDoubleBtn}, {"setsession", &mc.setSessionTempoBtn},
+            {"metronome", &mc.metronomeBtn}, {"timesig", &mc.timeSigCombo},
+            {"match", &mc.matchTempoRadio}, {"matchref", &mc.matchRefCombo}, {"target", &mc.targetBpmEditor},
+            {"align", &mc.alignCheckbox},
+            {"tempomap", &mc.tempoMapRadio}, {"tempomode", &mc.tempoMapModeCombo},
+            {"stretch", &mc.stretchRadio}, {"density", &mc.markerModeCombo}, {"quantize", &mc.quantizeCombo},
+            {"strength", &mc.strengthSlider}, {"quality", &mc.stretchQualityCombo},
+            {"click", &mc.clickTrackRadio}, {"hint", &mc.clickTrackHint},
+            {"apply", &mc.applyButton}, {"statusRect", &mc.statusLabel}, {"tooltips", &mc.tooltipCheckbox},
+        };
+    }
+
     static juce::String nameOf(MC& mc, const juce::Component* c)
     {
-        const std::pair<const juce::Component*, const char*> known[] = {
-            {&mc.detectButton, "detect"}, {&mc.applyButton, "apply"},
-            {&mc.matchTempoRadio, "match"}, {&mc.tempoMapRadio, "tempomap"},
-            {&mc.stretchRadio, "stretch"}, {&mc.bpmEditor, "bpm"},
-            {&mc.targetBpmEditor, "target"}, {&mc.waveformView, "wave"},
-            {&mc.titleLabel, "title"}, {&mc.supportButton, "support"},
-            {&mc.quantizeCombo, "quantize"}, {&mc.timeSigCombo, "timesig"},
-            {&mc.bpmHalfBtn, "half"}, {&mc.bpmDoubleBtn, "double"},
-            {&mc.tooltipCheckbox, "tooltips"}, {&mc.clickTrackRadio, "click"},
-        };
+        if (c == &mc.viewport_.getVerticalScrollBar()) return "scrollbar";
+        const auto known = controls(mc);
         for (; c != nullptr && c != &mc; c = c->getParentComponent())
             for (auto& k : known)
-                if (k.first == c) return k.second;
+                if (k.component == c) return k.id;
         return c == nullptr ? "none" : "background";
+    }
+
+    // Part of a control that is really on screen, "-" when it is scrolled away
+    static juce::String visiblePart(MC& mc, const juce::Component& c)
+    {
+        if (!c.isShowing()) return "-";
+        auto r = painted(mc, c);
+        for (auto* p = c.getParentComponent(); p != nullptr; p = p->getParentComponent())
+            r = r.getIntersection(painted(mc, *p));
+        return r.isEmpty() ? juce::String("-") : rect(r);
     }
 
     static juce::String firstTimes(const std::vector<float>& v)
@@ -118,23 +140,18 @@ struct UiTestAccess
             s.set("focused", peer->isFocused() ? "1" : "0");
         }
 
-        s.set("detect",   control(mc, mc.detectButton));
-        s.set("apply",    control(mc, mc.applyButton));
-        s.set("match",    control(mc, mc.matchTempoRadio));
-        s.set("tempomap", control(mc, mc.tempoMapRadio));
-        s.set("stretch",  control(mc, mc.stretchRadio));
-        s.set("bpm",      control(mc, mc.bpmEditor));
-        s.set("target",   control(mc, mc.targetBpmEditor));
-        s.set("wave",     control(mc, mc.waveformView));
-        s.set("title",    control(mc, mc.titleLabel));
-        s.set("support",  control(mc, mc.supportButton));
-        s.set("quantize", control(mc, mc.quantizeCombo));
-        s.set("half",     control(mc, mc.bpmHalfBtn));
-        s.set("double",   control(mc, mc.bpmDoubleBtn));
-        s.set("click",    control(mc, mc.clickTrackRadio));
-        s.set("hint",     control(mc, mc.clickTrackHint));
-        s.set("lastOption", control(mc, mc.stretchQualityCombo));
-        s.set("statusRect", control(mc, mc.statusLabel));
+        // Full rect of every control, also when it is (partly) scrolled out of
+        // view, and with the prefix "vis." the part that can be seen and clicked
+        for (auto& c : controls(mc))
+        {
+            s.set(c.id, control(mc, *c.component));
+            s.set("vis." + juce::String(c.id), visiblePart(mc, *c.component));
+        }
+        // Scrolled part: its window, position and full height (100% units)
+        s.set("viewport", control(mc, mc.viewport_));
+        s.set("scrollY",  juce::String(mc.viewport_.getViewPositionY()));
+        s.set("viewH",    juce::String(mc.viewport_.getViewHeight()));
+        s.set("contentH", juce::String(mc.scrollBody_.getHeight()));
 
         s.set("detectText",    mc.detectButton.getButtonText());
         s.set("detectEnabled", mc.detectButton.isEnabled() ? "1" : "0");
@@ -143,6 +160,7 @@ struct UiTestAccess
         s.set("markerMode",    mc.waveformView.isMarkerEditMode() ? "1" : "0");
         s.set("mode",          juce::String(static_cast<int>(mc.actionMode_)));
         s.set("bpmText",       mc.bpmEditor.getText());
+        s.set("strengthValue", juce::String(mc.strengthSlider.getValue(), 1));
         // The state behind the fields, and what the last action really received
         s.set("bpmExact",      juce::String(mc.bpm_, 6));
         s.set("detectedBpm",   juce::String(static_cast<double>(mc.detection_.tempo), 6));
@@ -257,7 +275,7 @@ void uiState(char* buf, int bufSize)
     line.copyToUTF8(buf, static_cast<size_t>(bufSize));
 }
 
-// On Windows JUCE asks the system which window is at a point, so a window of
+// On Windows and macOS JUCE asks the system which window is at a point, so a window of
 // another program over ReaBeat swallows the click. Empty when nothing does.
 juce::String coveringWindow(int x, int y)
 {
@@ -273,6 +291,11 @@ juce::String coveringWindow(int x, int y)
     GetWindowThreadProcessId(top, &pid);
     return "covered by " + juce::String(pid == GetCurrentProcessId() ? "REAPER itself" : "pid " + juce::String((int)pid))
          + " " + juce::String(title).replaceCharacters(";=", "  ");
+#elif JUCE_MAC
+    auto* mc = UiTestAccess::content();
+    const juce::Point<int> pos(x, y);
+    if (!mc->getLocalBounds().contains((pos.toFloat() / mc->getDesktopScaleFactor()).toInt())) return {};
+    return mc->getPeer()->contains(pos, true) ? juce::String() : juce::String("covered by another window");
 #else
     juce::ignoreUnused(x, y);
     return {};
@@ -312,7 +335,13 @@ int uiClick(int x, int y, int button, int clicks)
     if (g_lastHit.isNotEmpty()) return 2;
 
     g_lastHit = "none";
-    for (int i = 0; i < std::max(1, clicks); ++i)
+    if (clicks <= 0)  // only point at it
+    {
+        inject(*mc, pos, up, clock);
+        if (auto* src = findSource())
+            g_lastHit = UiTestAccess::nameOf(*mc, src->getComponentUnderMouse());
+    }
+    for (int i = 0; i < clicks; ++i)
     {
         if (mc == nullptr || !inject(*mc, pos, up, clock)) return 0;
         if (i == 0)
@@ -326,6 +355,28 @@ int uiClick(int x, int y, int button, int clicks)
     }
     if (mc != nullptr)
         inject(*mc, juce::MouseInputSource::offscreenMousePos, up, clock);
+    return 1;
+}
+
+// One wheel event at a client pixel, through the peer like a click. delta as
+// JUCE reports it: 1.0 = one fast notch, positive = up. Returns as uiClick().
+int uiWheel(int x, int y, double delta)
+{
+    auto* mc = UiTestAccess::content();
+    if (!mc || !mc->getPeer()) return 0;
+    if (!findSource()) inject(*mc, juce::MouseInputSource::offscreenMousePos, {}, juce::Time::currentTimeMillis());
+    g_lastHit = coveringWindow(x, y);
+    if (g_lastHit.isNotEmpty()) return 2;
+
+    const auto pos = juce::Point<float>(static_cast<float>(x), static_cast<float>(y))
+                   / UiTestAccess::platformScale(*mc->getPeer());
+    juce::MouseWheelDetails wheel;
+    wheel.deltaX = 0;
+    wheel.deltaY = static_cast<float>(delta);
+    wheel.isReversed = wheel.isInertial = false;
+    wheel.isSmooth = true;
+    mc->getPeer()->handleMouseWheel(kSource, pos, juce::Time::currentTimeMillis(), wheel);
+    inject(*mc, juce::MouseInputSource::offscreenMousePos, {}, juce::Time::currentTimeMillis());
     return 1;
 }
 
@@ -420,13 +471,17 @@ int uiType(const char* utf8)
 }
 
 // Renders through ComponentPeer::handlePaint, i.e. with exactly the transforms
-// the native window uses, into a PNG of the peer's physical size.
-int uiSnapshot(const char* pngPath)
+// the native window uses, into a PNG. Only the content: no title bar, no shadow.
+// The size is the peer's physical size, which on macOS means points (a Retina
+// screen has two pixels per point), times zoom. Text and lines are drawn at
+// that size, not enlarged.
+int uiSnapshot(const char* pngPath, double* zoomInOptional)
 {
     auto* mc = UiTestAccess::content();
     if (!mc || !pngPath || !mc->getPeer()) return 0;
     auto& peer = *mc->getPeer();
-    const auto ps = UiTestAccess::platformScale(peer);
+    const auto zoom = zoomInOptional ? std::clamp(*zoomInOptional, 0.0, 4.0) : 1.0;
+    const auto ps = UiTestAccess::platformScale(peer) * static_cast<float>(zoom > 0 ? zoom : 1.0);
     const auto b = peer.getBounds();
     const int w = juce::roundToInt(static_cast<float>(b.getWidth()) * ps);
     const int h = juce::roundToInt(static_cast<float>(b.getHeight()) * ps);
@@ -458,7 +513,11 @@ void* vaResize(void** a, int n)   { return fromInt(n >= 2 ? uiResize(toInt(a[0])
 void* vaCombo(void** a, int n)    { return fromInt(n >= 2 ? uiCombo((const char*)a[0], toInt(a[1])) : 0); }
 void* vaStatus(void** a, int n)   { return fromInt(n >= 1 ? uiStatus((const char*)a[0]) : 0); }
 void* vaType(void** a, int n)     { return fromInt(n >= 1 ? uiType(static_cast<const char*>(a[0])) : 0); }
-void* vaSnapshot(void** a, int n) { return fromInt(n >= 1 ? uiSnapshot(static_cast<const char*>(a[0])) : 0); }
+void* vaWheel(void** a, int n)    { return fromInt(n >= 3 && a[2] ? uiWheel(toInt(a[0]), toInt(a[1]), *static_cast<double*>(a[2])) : 0); }
+void* vaSnapshot(void** a, int n)
+{
+    return fromInt(n >= 1 ? uiSnapshot(static_cast<const char*>(a[0]), n >= 2 ? static_cast<double*>(a[1]) : nullptr) : 0);
+}
 } // namespace
 
 void shutdownUiTestHooks()
@@ -475,7 +534,7 @@ void registerUiTestHooks(reaper_plugin_info_t* rec)
          "void\0char*,int\0bufOutNeedBig,bufOutNeedBig_sz\0Test only: ReaBeat window state as key=value pairs."},
         {"API_ReaBeat_Test_UiClick", (void*)uiClick, "APIvararg_ReaBeat_Test_UiClick", (void*)vaClick,
          "APIdef_ReaBeat_Test_UiClick",
-         "int\0int,int,int,int\0x,y,button,clicks\0Test only: click at physical client pixels (button 1=left, 2=right, 3=middle)."},
+         "int\0int,int,int,int\0x,y,button,clicks\0Test only: click at physical client pixels (button 1=left, 2=right, 3=middle; clicks 0 = only move there)."},
         {"API_ReaBeat_Test_UiSetScale", (void*)uiSetScale, "APIvararg_ReaBeat_Test_UiSetScale", (void*)vaScale,
          "APIdef_ReaBeat_Test_UiSetScale",
          "int\0int\0percent\0Test only: set the UI scale."},
@@ -496,7 +555,10 @@ void registerUiTestHooks(reaper_plugin_info_t* rec)
          "int\0const char*\0text\0Test only: type text into the focused field."},
         {"API_ReaBeat_Test_UiSnapshot", (void*)uiSnapshot, "APIvararg_ReaBeat_Test_UiSnapshot", (void*)vaSnapshot,
          "APIdef_ReaBeat_Test_UiSnapshot",
-         "int\0const char*\0pngPath\0Test only: render the window to a PNG file."},
+         "int\0const char*,double*\0pngPath,zoomInOptional\0Test only: render the window content to a PNG file. zoom 2 = Retina size."},
+        {"API_ReaBeat_Test_UiWheel", (void*)uiWheel, "APIvararg_ReaBeat_Test_UiWheel", (void*)vaWheel,
+         "APIdef_ReaBeat_Test_UiWheel",
+         "int\0int,int,double\0x,y,delta\0Test only: mouse wheel at physical client pixels (positive = up)."},
     };
 
     for (auto& e : entries)
