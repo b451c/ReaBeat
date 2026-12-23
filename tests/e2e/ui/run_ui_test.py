@@ -133,7 +133,11 @@ def main():
                 "coreaudioindevnew=<default system devices>\ncoreaudiooutdevnew=<default system devices>\n"
                 "coreaudiosrate=48000\ncoreaudiosrateuse=0\ncoreaudiobs=512\ncoreaudiobsuse=0\ncoreaudioignprojsr=1\n"
                 "linux_audio_mode=2\nlinux_audio_srate=44100\nlinux_audio_bsize=512\n"
-                "linux_audio_nch_in=2\nlinux_audio_nch_out=2\n[audioconfig]\nmode=4\n")
+                "linux_audio_nch_in=2\nlinux_audio_nch_out=2\n"
+                # macOS: both devices and a rate must be set, or a fresh profile stops on the audio device dialog
+                "coreaudioindevnew=<default system devices>\ncoreaudiooutdevnew=<default system devices>\n"
+                "coreaudiosrate=48000\ncoreaudiosrateuse=0\ncoreaudiobs=512\ncoreaudiobsuse=0\ncoreaudioignprojsr=1\n"
+                "[audioconfig]\nmode=4\n[nag]\nnag=65535\n[verchk]\nlastt=2000000000\n")
     with open(os.path.join(out, "blank.rpp"), "w") as f:
         f.write('<REAPER_PROJECT 0.1 "7.0" 0\n>\n')
 
