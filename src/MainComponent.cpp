@@ -1,7 +1,6 @@
 #include "MainComponent.h"
 #include "ReaperActions.h"
 #include "ActionRunner.h"
-#include "Meter.h"
 #include "ModelManager.h"
 #include "FilenameParser.h"
 #include "BinaryData.h"
@@ -100,16 +99,18 @@ private:
     static constexpr int kMaxChars = 8;
 };
 
-static constexpr float kMinBpm = 20.0f;
-static constexpr float kMaxBpm = 999.0f;
+static constexpr double kMinBpm = 20.0;
+static constexpr double kMaxBpm = 999.0;
 
 // An empty field is fine: it means "use the detected / project tempo"
 static bool isUsableBpmText(const juce::String& text)
 {
     if (text.trim().isEmpty()) return true;
-    const float v = text.getFloatValue();
+    const double v = text.getDoubleValue();
     return v >= kMinBpm && v <= kMaxBpm;
 }
+
+static juce::String bpmText(double bpm) { return juce::String(bpm, 1); }
 
 // --- Background detection thread ---
 
@@ -427,20 +428,16 @@ MainComponent::MainComponent()
     bpmEditor.onTextChange = [this]()
     {
         bpmEditor.applyColourToAllText(isUsableBpmText(bpmEditor.getText()) ? Colors::accent : Colors::error);
-        float edited = bpmEditor.getText().getFloatValue();
-        bool wasVisible = bpmOriginalLabel.isVisible();
-        bool nowVisible = (edited > 0 && std::abs(edited - originalTempo_) > 0.05f);
-        if (nowVisible)
+        const auto text = bpmEditor.getText();
+        if (isUsableBpmText(text))
         {
-            char was[32];
-            snprintf(was, sizeof(was), "(was %.1f)", originalTempo_);
-            bpmOriginalLabel.setText(was, juce::dontSendNotification);
+            bpm_ = text.trim().isEmpty() ? detection_.tempo : text.getDoubleValue();
+            updateBpmHint();
         }
-        bpmOriginalLabel.setVisible(nowVisible);
-        // The layout reserves an extra row for the label - relayout on
-        // visibility change or the label overlaps the Action row
-        if (wasVisible != nowVisible)
-            resized();
+    };
+    bpmEditor.onFocusLost = [this]()
+    {
+        if (detected_ && bpmEditor.isEmpty()) setBpm(bpm_);
     };
     addChildComponent(bpmEditor);
 
@@ -540,22 +537,8 @@ MainComponent::MainComponent()
                 matchRefSelection_[currentItem_.guid] = "";
         }
 
-        // Update target BPM
-        if (id == 1)
-        {
-            float projBpm = ReaperActions::getProjectBpm();
-            targetBpmEditor.setText(juce::String(projBpm, 1), false);
-        }
-        else if (id >= 2)
-        {
-            int idx = id - 2;
-            if (idx >= 0 && idx < static_cast<int>(matchRefGuids_.size()))
-            {
-                auto it = cacheInfo_.find(matchRefGuids_[idx]);
-                if (it != cacheInfo_.end())
-                    targetBpmEditor.setText(juce::String(it->second.tempo, 1), false);
-            }
-        }
+        targetTyped_ = false;
+        refreshTarget();
     };
     addChildComponent(matchRefCombo);
 
@@ -570,7 +553,11 @@ MainComponent::MainComponent()
     targetBpmEditor.setInputFilter(new BpmInputFilter(), true);
     targetBpmEditor.onTextChange = [this]()
     {
-        targetBpmEditor.applyColourToAllText(isUsableBpmText(targetBpmEditor.getText()) ? Colors::text : Colors::error);
+        const auto text = targetBpmEditor.getText();
+        const bool usable = isUsableBpmText(text);
+        targetBpmEditor.applyColourToAllText(usable ? Colors::text : Colors::error);
+        targetTyped_ = text.trim().isNotEmpty();
+        if (targetTyped_ && usable) targetBpm_ = text.getDoubleValue();
     };
     addChildComponent(targetBpmEditor);
 
@@ -995,6 +982,7 @@ void MainComponent::timerCallback()
 {
     updateSelectedItem();
     refreshDetectButton();
+    if (detected_) refreshTarget();  // the tempo map or the item may have changed
 
     // Keep waveform item position in sync (user may move item on timeline)
     if (detected_ && currentItem_.item && currentItem_.take)
@@ -1182,13 +1170,7 @@ void MainComponent::updateSelectedItem()
     {
         detection_ = it->second;
         detected_ = true;
-        originalTempo_ = detection_.tempo;
-
-        // Restore the user's corrected BPM if one was saved
-        float restoredBpm = detection_.tempo;
-        auto infoIt = cacheInfo_.find(guid);
-        if (infoIt != cacheInfo_.end() && infoIt->second.tempo > 0)
-            restoredBpm = infoIt->second.tempo;
+        const auto infoIt = cacheInfo_.find(guid);
 
         // The cached downbeats already reflect any meter override, so they
         // double as the Auto snapshot after a restore (the pre-override
@@ -1199,22 +1181,12 @@ void MainComponent::updateSelectedItem()
         timeSigCombo.setSelectedId(
             infoIt != cacheInfo_.end() ? infoIt->second.timeSigComboId : 1,
             juce::dontSendNotification);
-        bpmEditor.setText(juce::String(restoredBpm, 1), false);
-        if (std::abs(restoredBpm - detection_.tempo) > 0.05f)
-        {
-            char was[32];
-            snprintf(was, sizeof(was), "(was %.1f)", detection_.tempo);
-            bpmOriginalLabel.setText(was, juce::dontSendNotification);
-            bpmOriginalLabel.setVisible(true);
-        }
-        else
-        {
-            bpmOriginalLabel.setVisible(false);
-        }
+        // Restore the user's corrected BPM if one was saved
+        setBpm(infoIt != cacheInfo_.end() && infoIt->second.tempo > 0 ? infoIt->second.tempo
+                                                                      : detection_.tempo);
 
         waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats, detection_.duration);
-        waveformView.setGridBpm(restoredBpm,
-            detection_.beats.empty() ? 0 : detection_.beats[0]);
+        updateGrid();
         {
             auto* mi = static_cast<MediaItem*>(currentItem_.item);
             auto* mt = static_cast<MediaItem_Take*>(currentItem_.take);
@@ -1235,6 +1207,7 @@ void MainComponent::updateSelectedItem()
         showResults(false);
     }
 
+    targetTyped_ = false;
     rebuildMatchRefCombo();
     resized();
     repaint();
@@ -1246,14 +1219,68 @@ bool MainComponent::currentItemValid() const
                                   static_cast<MediaItem_Take*>(currentItem_.take));
 }
 
-double MainComponent::displayedBpm() const
+void MainComponent::setBpm(double bpm)
 {
-    // The field shows one decimal. While it still shows the detected tempo, use
-    // the exact value - 0.05 BPM of rounding drifts by 0.1 s in 5 minutes.
-    const double shown = bpmEditor.getText().getDoubleValue();
-    if (shown <= 0 || std::abs(shown - detection_.tempo) < 0.051)
-        return detection_.tempo;
-    return shown;
+    bpm_ = bpm;
+    bpmEditor.setText(bpmText(bpm), false);
+    bpmEditor.applyColourToAllText(Colors::accent);
+    updateBpmHint();
+}
+
+void MainComponent::updateBpmHint()
+{
+    bpmEditor.setTooltip("Exact value: " + juce::String(bpm_, 3) + " BPM");
+    updateGrid();
+
+    const bool visible = std::abs(bpm_ - detection_.tempo) > 0.05;
+    if (visible)
+        bpmOriginalLabel.setText("(was " + bpmText(detection_.tempo) + ")", juce::dontSendNotification);
+    // The layout reserves an extra row for the label
+    const bool changed = visible != bpmOriginalLabel.isVisible();
+    bpmOriginalLabel.setVisible(visible);
+    if (changed) resized();
+}
+
+void MainComponent::updateGrid()
+{
+    waveformView.setGridBpm(static_cast<float>(bpm_),
+                            detection_.beats.empty() ? 0.0f : detection_.beats.front());
+}
+
+double MainComponent::projectTempo() const
+{
+    return ReaperActions::getProjectBpm();
+}
+
+void MainComponent::refreshTarget()
+{
+    const double project = projectTempo();
+    const auto label = "Project (" + bpmText(project) + " BPM)";
+    const int id = matchRefCombo.getSelectedId();
+    if (matchRefCombo.getItemText(matchRefCombo.indexOfItemId(1)) != label)
+    {
+        matchRefCombo.changeItemText(1, label);
+        if (id == 1) matchRefCombo.setSelectedId(1, juce::dontSendNotification);  // shows the new text
+    }
+
+    double target = project;
+    const int refIdx = id - 2;
+    if (refIdx >= 0 && refIdx < static_cast<int>(matchRefGuids_.size()))
+    {
+        const auto it = cacheInfo_.find(matchRefGuids_[static_cast<size_t>(refIdx)]);
+        if (it != cacheInfo_.end()) target = it->second.tempo;
+        targetTyped_ = false;
+    }
+    // Sync takes the tempo from the reference item, a typed one has no effect
+    targetBpmEditor.setEnabled(refIdx < 0);
+
+    if (targetTyped_ || targetBpmEditor.hasKeyboardFocus(true)) return;
+    targetBpm_ = target;
+    if (targetBpmEditor.getText() != bpmText(target))
+    {
+        targetBpmEditor.setText(bpmText(target), false);
+        targetBpmEditor.applyColourToAllText(Colors::text);
+    }
 }
 
 void MainComponent::saveCurrentItemState()
@@ -1271,7 +1298,7 @@ void MainComponent::saveCurrentItemState()
     cache_[currentItem_.guid] = detection_;
     // Preserve the user's BPM correction (/2, x2, typed) - restoring the raw
     // detection_.tempo would silently revert it on every click away and back
-    cacheInfo_[currentItem_.guid] = {currentItem_.name, static_cast<float>(displayedBpm()),
+    cacheInfo_[currentItem_.guid] = {currentItem_.name, bpm_,
                                      detection_.confidence, timeSigCombo.getSelectedId()};
 }
 
@@ -1354,7 +1381,6 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     detection_ = result;
     detected_ = true;
-    originalTempo_ = result.tempo;
 
     // Snapshot the neural meter so the time-sig dropdown's Auto can
     // restore it after a manual override
@@ -1363,17 +1389,13 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     autoTimeSigDenom_ = result.timeSigDenom;
     timeSigCombo.setSelectedId(1, juce::dontSendNotification);
 
-    bpmEditor.setText(juce::String(result.tempo, 1), false);
-    bpmOriginalLabel.setVisible(false);
+    setBpm(result.tempo);
 
     // Waveform with beat overlay + grid BPM for overlay
     waveformView.setData(result.peaks, result.beats, result.downbeats, result.duration);
-    waveformView.setGridBpm(result.tempo,
-        result.beats.empty() ? 0 : result.beats[0]);
     waveformView.setVisible(true);
 
-    float projBpm = ReaperActions::getProjectBpm();
-    targetBpmEditor.setText(juce::String(projBpm, 1), false);
+    targetTyped_ = false;
 
     // Check filename for BPM hint
     if (!currentItem_.name.empty())
@@ -1460,9 +1482,10 @@ void MainComponent::requestApply()
     applyAction();
 }
 
-static BeatData toBeatData(const DetectionResult& d, float tempo)
+static BeatData toBeatData(const DetectionResult& d, double tempo)
 {
-    return {d.beats, d.downbeats, tempo, d.timeSigNum, d.timeSigDenom};
+    return {d.beats, d.downbeats, static_cast<decltype(BeatData::tempo)>(tempo),
+            d.timeSigNum, d.timeSigDenom};
 }
 
 void MainComponent::applyAction()
@@ -1471,7 +1494,7 @@ void MainComponent::applyAction()
         return;
 
     ActionRunner::Options options;
-    options.userBpm = displayedBpm();
+    options.userBpm = bpm_;
     ActionRunner::Reference reference;
     const ActionRunner::Reference* referencePtr = nullptr;
 
@@ -1484,10 +1507,7 @@ void MainComponent::applyAction()
             {
                 options.action = ActionRunner::Action::kMatchTempo;
                 options.alignDownbeat = alignCheckbox.getToggleState();
-                // Same rounding issue as in displayedBpm(): 0 = exact project tempo
-                const double target = targetBpmEditor.getText().getDoubleValue();
-                if (std::abs(target - ReaperActions::getProjectBpm()) >= 0.051)
-                    options.targetBpm = target;
+                options.targetBpm = targetTyped_ ? targetBpm_ : 0;  // 0 = project tempo
                 break;
             }
             options.action = ActionRunner::Action::kSync;
@@ -1592,32 +1612,20 @@ void MainComponent::buttonClicked(juce::Button* button)
         requestApply();
     else if (button == &bpmHalfBtn || button == &bpmDoubleBtn)
     {
-        float bpm = bpmEditor.getText().getFloatValue();
-        if (bpm <= 0) return;
-
-        bpm = (button == &bpmHalfBtn) ? bpm / 2.0f : bpm * 2.0f;
-        // Repeated clicks must not run the BPM out of any musical range -
-        // downstream tempo map insertion has no clamp of its own
-        if (bpm < kMinBpm || bpm > kMaxBpm) return;
-        bpmEditor.setText(juce::String(bpm, 1), false);
-
-        char was[32];
-        snprintf(was, sizeof(was), "(was %.1f)", originalTempo_);
-        bpmOriginalLabel.setText(was, juce::dontSendNotification);
-        bpmOriginalLabel.setVisible(true);
-        resized();
+        const double bpm = button == &bpmHalfBtn ? bpm_ / 2 : bpm_ * 2;
+        // Repeated clicks must not run the BPM out of any musical range
+        if (bpm >= kMinBpm && bpm <= kMaxBpm) setBpm(bpm);
     }
     else if (button == &setSessionTempoBtn)
     {
         if (!checkBpmField(bpmEditor)) return;
         ActionRunner::Options options;
         options.action = ActionRunner::Action::kSetSession;
-        options.userBpm = displayedBpm();
+        options.userBpm = bpm_;
         if (runAction(options))
         {
-            targetBpmEditor.setText(juce::String(
-                Meter::toQuarterBpm(options.userBpm, detection_.timeSigDenom), 1), false);
-            rebuildMatchRefCombo();
+            targetTyped_ = false;
+            refreshTarget();
         }
     }
     else if (button == &metronomeBtn)
@@ -1904,16 +1912,7 @@ void MainComponent::rebuildMatchRefCombo()
     matchRefGuids_.clear();
 
     // First option: project tempo
-    char projLabel[64];
-    float projBpm = 0;
-    if (GetProjectTimeSignature2)
-    {
-        double bpm = 0, bpi = 0;
-        GetProjectTimeSignature2(nullptr, &bpm, &bpi);
-        projBpm = static_cast<float>(bpm);
-    }
-    snprintf(projLabel, sizeof(projLabel), "Project (%.1f BPM)", projBpm);
-    matchRefCombo.addItem(projLabel, 1);
+    matchRefCombo.addItem("Project", 1);  // refreshTarget() adds the tempo
 
     // Cached reference items (skip current item)
     int id = 2;
@@ -1940,11 +1939,13 @@ void MainComponent::rebuildMatchRefCombo()
             if (matchRefGuids_[i] == selIt->second)
             {
                 matchRefCombo.setSelectedId(i + 2, juce::dontSendNotification);
+                refreshTarget();
                 return;
             }
         }
     }
     matchRefCombo.setSelectedId(1, juce::dontSendNotification);
+    refreshTarget();
 }
 
 // --- Model ---

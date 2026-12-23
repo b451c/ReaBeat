@@ -316,8 +316,10 @@ void WaveformView::triggerFlash(float position)
 
 void WaveformView::setGridBpm(float bpm, float firstBeat)
 {
+    if (gridBpm_ == bpm && gridFirstBeat_ == firstBeat) return;
     gridBpm_ = bpm;
     gridFirstBeat_ = firstBeat;
+    if (markerEditMode_) repaint();
 }
 
 float WaveformView::snapToPeak(float time, float windowSec) const

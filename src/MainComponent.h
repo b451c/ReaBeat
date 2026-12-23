@@ -138,7 +138,17 @@ private:
     bool detecting_ = false;
     bool detected_ = false;
     DetectionResult detection_;
-    float originalTempo_ = 0;
+
+    // Exact BPM of the current item (detected beats per minute). The field only
+    // shows it: rounding to its one decimal would drift by 0.1 s in 5 minutes.
+    // Set by detection, cache restore, /2 and x2; by the text only when typed.
+    double bpm_ = 0;
+
+    // Match Tempo target. Follows the project / the reference item until the
+    // user types a value.
+    double targetBpm_ = 0;
+    bool targetTyped_ = false;
+
     float uiScale_ = 1.0f;
 
     // Auto-detected meter snapshot so "Auto" in the time-sig dropdown can
@@ -161,7 +171,7 @@ private:
     // Reference item info for "Match to:" dropdown
     struct CachedItemInfo {
         std::string name;
-        float tempo;
+        double tempo;                  // incl. the user's correction
         float confidence;
         int timeSigComboId = 1;        // 1 = Auto, else manual override
     };
@@ -189,8 +199,13 @@ private:
 
     void updateSelectedItem();
     bool currentItemValid() const;
-    // BPM field value; exact detected tempo while the field still shows it
-    double displayedBpm() const;
+    void setBpm(double bpm);           // state + field + "(was X)" hint
+    void updateBpmHint();
+    void updateGrid();                 // grid overlay in the waveform
+    // Session tempo that "Match to: Project" aims at - the one place that says
+    // which tempo that is; label, target field and Apply all follow it
+    double projectTempo() const;
+    void refreshTarget();              // label and target field, from the timer too
     // Remember edits, BPM, meter and reference choice of the current item
     void saveCurrentItemState();
     void startDetection();
