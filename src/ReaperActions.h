@@ -12,7 +12,7 @@ struct BeatData
 {
     std::vector<float> beats;
     std::vector<float> downbeats;
-    float tempo = 0.0f;      // detected beats per minute (dotted quarters in x/8 meters)
+    double tempo = 0;        // detected beats per minute (dotted quarters in x/8 meters)
     int timeSigNum = 4;
     int timeSigDenom = 4;
 };
@@ -85,7 +85,7 @@ public:
     static bool setSessionTempo(double quarterBpm);
 
     // Project tempo from the project settings (does not reflect a tempo map).
-    static float getProjectBpm();
+    static double getProjectBpm();
 
     // --- Single stretch marker operations (marker edit mode) ---
 

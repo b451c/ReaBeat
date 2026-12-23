@@ -435,8 +435,10 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
 
     const int quantize = params.bpm > 0 ? params.quantize : static_cast<int>(kOff);
 
-    // Interval of the REAL beats. The BPM field may be an octave away (/2, x2);
-    // that changes the displayed tempo only, never the beats (Critical Rule 4).
+    // Interval of the REAL beats. The BPM may be an octave away: the user pressed
+    // /2 or x2, or the material is faster than the 185 BPM up to which
+    // TempoEstimator reports. That never changes the beats (Critical Rule 4), so
+    // the BPM is brought to the octave nearest to their spacing.
     double interval = params.bpm > 0 ? 60.0 / params.bpm : 0.0;
     const double median = Meter::medianInterval(data.beats);
     if (interval > 0 && median > 0)
@@ -829,7 +831,7 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
 
     // The grid gets the reference's EFFECTIVE tempo (detected tempo scaled by
     // its playrate) and the slave must be played at that same tempo
-    const double effectiveBpm = static_cast<double>(ref.tempo) * refMap.playrate();
+    const double effectiveBpm = ref.tempo * refMap.playrate();
     const double rate = effectiveBpm / bpm;
     if (!refDown || rate < 0.25 || rate > 4.0)
         return 0;
@@ -1006,12 +1008,12 @@ bool ReaperActions::setSessionTempo(double quarterBpm)
     return true;
 }
 
-float ReaperActions::getProjectBpm()
+double ReaperActions::getProjectBpm()
 {
     double bpm = 0;
     double bpi = 0;
     GetProjectTimeSignature2(nullptr, &bpm, &bpi);
-    return static_cast<float>(bpm);
+    return bpm;
 }
 
 // ============================================================

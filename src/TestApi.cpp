@@ -92,7 +92,7 @@ int setBeats(MediaItem* item, const char* beatsCsv, const char* downbeatsCsv,
     BeatData data;
     data.beats = parseCsv(beatsCsv);
     data.downbeats = parseCsv(downbeatsCsv);
-    data.tempo = static_cast<float>(bpm);
+    data.tempo = bpm;
     data.timeSigNum = timeSigNum > 0 ? timeSigNum : 4;
     data.timeSigDenom = timeSigDenom > 0 ? timeSigDenom : 4;
     const int count = static_cast<int>(data.beats.size());
