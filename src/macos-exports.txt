@@ -1,0 +1,2 @@
+_ReaperPluginEntry
+_SWELL_dllMain

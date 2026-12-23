@@ -4,10 +4,33 @@ cmake_minimum_required(VERSION 3.22)
 # Must be NEW before any target is created.
 cmake_policy(SET CMP0091 NEW)
 
+# The ONE place the version is defined. The UI shows it (compile definition
+# below) and CI refuses to publish a tag that does not match it.
+set(REABEAT_VERSION 2.0.4)
+
+# Oldest macOS the binaries must run on. Has to be set before project();
+# without it the compiler targets the build machine's own macOS and the plugin
+# does not load on anything older. CI passes the same values explicitly.
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET AND NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+  if(CMAKE_OSX_ARCHITECTURES)
+    set(_reabeat_arch "${CMAKE_OSX_ARCHITECTURES}")
+  else()
+    execute_process(COMMAND uname -m OUTPUT_VARIABLE _reabeat_arch
+                    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  endif()
+  if(_reabeat_arch STREQUAL "arm64")
+    set(_reabeat_min_macos 11.0)
+  else()
+    set(_reabeat_min_macos 10.15)
+  endif()
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "${_reabeat_min_macos}" CACHE STRING
+      "Minimum macOS version" FORCE)
+endif()
+
 if(APPLE)
-  project(reaper_reabeat VERSION 2.0.3 LANGUAGES C CXX OBJCXX)
+  project(reaper_reabeat VERSION ${REABEAT_VERSION} LANGUAGES C CXX OBJCXX)
 else()
-  project(reaper_reabeat VERSION 2.0.3 LANGUAGES C CXX)
+  project(reaper_reabeat VERSION ${REABEAT_VERSION} LANGUAGES C CXX)
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -46,9 +69,18 @@ endif()
 add_subdirectory(vendor/JUCE EXCLUDE_FROM_ALL)
 
 # ONNX Runtime
-set(ORT_DIR "${CMAKE_SOURCE_DIR}/vendor/onnxruntime")
+set(REABEAT_ORT_DIR "${CMAKE_SOURCE_DIR}/vendor/onnxruntime" CACHE PATH
+    "Unpacked ONNX Runtime package (include/ and lib/)")
+option(REABEAT_ALLOW_NO_ORT
+       "Build without ONNX Runtime (the plugin loads but cannot detect beats)" OFF)
+set(ORT_DIR "${REABEAT_ORT_DIR}")
 if(NOT EXISTS "${ORT_DIR}/include/onnxruntime_cxx_api.h")
-  message(WARNING "ONNX Runtime not found at ${ORT_DIR}. Inference will not be available.")
+  if(NOT REABEAT_ALLOW_NO_ORT)
+    message(FATAL_ERROR "ONNX Runtime not found at ${ORT_DIR}. Unpack a release from "
+      "https://github.com/microsoft/onnxruntime/releases there, point REABEAT_ORT_DIR "
+      "at it, or pass -DREABEAT_ALLOW_NO_ORT=ON for a build without beat detection.")
+  endif()
+  message(WARNING "Building WITHOUT ONNX Runtime: beat detection will not work.")
   set(ORT_FOUND FALSE)
 else()
   set(ORT_FOUND TRUE)
@@ -114,6 +146,9 @@ target_compile_definitions(reaper_reabeat PRIVATE
   JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
   JUCE_WEB_BROWSER=0
   $<$<PLATFORM_ID:Linux>:JUCE_USE_CURL=1>
+  # dlopen libcurl when a download starts instead of linking it: a system
+  # without libcurl.so.4 then loses the model download, not the whole plugin
+  $<$<PLATFORM_ID:Linux>:JUCE_LOAD_CURL_SYMBOLS_LAZILY=1>
   $<$<NOT:$<PLATFORM_ID:Linux>>:JUCE_USE_CURL=0>
   WDL_NO_DEFINE_MINMAX
   REABEAT_VERSION="${PROJECT_VERSION}"
@@ -131,7 +166,9 @@ target_compile_definitions(reaper_reabeat PRIVATE
 # exported and interpose with other copies loaded into REAPER by other
 # extensions -> two versions of one library get mixed -> crash (issue #4).
 # ReaperPluginEntry / SWELL_dllMain carry explicit default visibility.
-set_target_properties(reaper_reabeat PROPERTIES
+# ReaBeatResources is a separate static library (BinaryData::*, a name every
+# JUCE-based extension shares), so it needs the same settings.
+set_target_properties(reaper_reabeat ReaBeatResources PROPERTIES
   C_VISIBILITY_PRESET hidden
   CXX_VISIBILITY_PRESET hidden
   OBJCXX_VISIBILITY_PRESET hidden
@@ -173,6 +210,12 @@ if(APPLE)
     BUILD_WITH_INSTALL_RPATH ON
   )
 
+  # Export only the entry points (macOS counterpart of linux-exports.map)
+  target_link_options(reaper_reabeat PRIVATE
+    "LINKER:-exported_symbols_list,${CMAKE_SOURCE_DIR}/src/macos-exports.txt")
+  set_property(TARGET reaper_reabeat APPEND PROPERTY
+    LINK_DEPENDS "${CMAKE_SOURCE_DIR}/src/macos-exports.txt")
+
   target_link_libraries(reaper_reabeat PRIVATE
     "-framework AppKit"
     "-framework CoreFoundation"
@@ -206,12 +249,10 @@ elseif(UNIX)
     SUFFIX ".so"
     PREFIX ""
     OUTPUT_NAME "reaper_reabeat-${LINUX_ARCH}"
-    BUILD_RPATH_USE_ORIGIN ON
+    # Look for libonnxruntime.so.1 next to the plugin, and nowhere else: the
+    # default build RPATH would add this machine's vendor directory
     INSTALL_RPATH "$ORIGIN"
-  )
-  # Look for libonnxruntime.so in same directory as the plugin
-  set_target_properties(reaper_reabeat PROPERTIES
-    LINK_FLAGS "-Wl,-rpath,$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH ON
   )
   # Defense in depth for the visibility settings above:
   #  - the version script makes every symbol local except the entry points,
@@ -225,7 +266,7 @@ elseif(UNIX)
   )
   set_property(TARGET reaper_reabeat APPEND PROPERTY
     LINK_DEPENDS "${CMAKE_SOURCE_DIR}/src/linux-exports.map")
-  target_link_libraries(reaper_reabeat PRIVATE dl pthread curl)
+  target_link_libraries(reaper_reabeat PRIVATE dl pthread)
 
   # SWELL mod stub for Linux (REAPER provides SWELL implementation)
   target_sources(reaper_reabeat PRIVATE
