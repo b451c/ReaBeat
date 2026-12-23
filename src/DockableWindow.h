@@ -109,7 +109,7 @@ private:
     bool isDocked_ = false;
     // Designed client size at 100%
     static constexpr int kBaseW = 500;
-    static constexpr int kBaseH = 660;
+    static constexpr int kBaseH = 710;
 
     // Floating window: the client size the user wants, in logical units (at
     // 100%). The real size is this times the scale, limited to the screen; a

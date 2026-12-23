@@ -71,13 +71,32 @@ struct UiTestAccess
             {&mc.titleLabel, "title"}, {&mc.supportButton, "support"},
             {&mc.quantizeCombo, "quantize"}, {&mc.timeSigCombo, "timesig"},
             {&mc.bpmHalfBtn, "half"}, {&mc.bpmDoubleBtn, "double"},
-            {&mc.tooltipCheckbox, "tooltips"},
+            {&mc.tooltipCheckbox, "tooltips"}, {&mc.clickTrackRadio, "click"},
         };
         for (; c != nullptr && c != &mc; c = c->getParentComponent())
             for (auto& k : known)
                 if (k.first == c) return k.second;
         return c == nullptr ? "none" : "background";
     }
+
+    static juce::String firstTimes(const std::vector<float>& v)
+    {
+        juce::String t;
+        for (size_t i = 0; i < std::min<size_t>(v.size(), 5); ++i)
+            t << (i ? "," : "") << juce::String(v[i], 3);
+        return t;
+    }
+
+    static juce::ComboBox* combo(MC& mc, const juce::String& name)
+    {
+        if (name == "meter")     return &mc.timeSigCombo;
+        if (name == "matchto")   return &mc.matchRefCombo;
+        if (name == "tempomode") return &mc.tempoMapModeCombo;
+        if (name == "quantize")  return &mc.quantizeCombo;
+        return nullptr;
+    }
+
+    static void status(MC& mc, const juce::String& text) { mc.setStatus(text, MC::Colors::warning); }
 
     static void state(juce::StringPairArray& s, DockableWindow& win, MC& mc)
     {
@@ -111,6 +130,10 @@ struct UiTestAccess
         s.set("support",  control(mc, mc.supportButton));
         s.set("quantize", control(mc, mc.quantizeCombo));
         s.set("half",     control(mc, mc.bpmHalfBtn));
+        s.set("click",    control(mc, mc.clickTrackRadio));
+        s.set("hint",     control(mc, mc.clickTrackHint));
+        s.set("lastOption", control(mc, mc.stretchQualityCombo));
+        s.set("statusRect", control(mc, mc.statusLabel));
 
         s.set("detectText",    mc.detectButton.getButtonText());
         s.set("detectEnabled", mc.detectButton.isEnabled() ? "1" : "0");
@@ -119,6 +142,23 @@ struct UiTestAccess
         s.set("markerMode",    mc.waveformView.isMarkerEditMode() ? "1" : "0");
         s.set("mode",          juce::String(static_cast<int>(mc.actionMode_)));
         s.set("bpmText",       mc.bpmEditor.getText());
+        // The state behind the fields, and what the last action really received
+        s.set("bpmExact",      juce::String(mc.bpm_, 6));
+        s.set("detectedBpm",   juce::String(static_cast<double>(mc.detection_.tempo), 6));
+        s.set("targetExact",   juce::String(mc.targetBpm_, 6));
+        s.set("targetTyped",   mc.targetTyped_ ? "1" : "0");
+        s.set("ranBpm",        juce::String(mc.lastRun_.userBpm, 6));
+        s.set("ranTarget",     juce::String(mc.lastRun_.targetBpm, 6));
+        s.set("matchTo",       mc.matchRefCombo.getText());
+        s.set("matchItems",    juce::String(mc.matchRefCombo.getNumItems()));
+        s.set("meterId",       juce::String(mc.meterId_));
+        s.set("meterText",     mc.timeSigCombo.getText());
+        s.set("downbeats",     juce::String(static_cast<int>(mc.detection_.downbeats.size())));
+        s.set("firstBeats",    firstTimes(mc.detection_.beats));
+        s.set("firstDownbeats", firstTimes(mc.detection_.downbeats));
+        s.set("view",          juce::String(mc.waveformView.viewStart_, 3) + ","
+                             + juce::String(mc.waveformView.viewDuration_, 3));
+        s.set("hintText",      mc.bpmOriginalLabel.isVisible() ? mc.bpmOriginalLabel.getText() : "-");
         s.set("targetText",    mc.targetBpmEditor.getText());
         s.set("beats",         juce::String(static_cast<int>(mc.detection_.beats.size())));
         s.set("source",        mc.sourceLabel.getText());
@@ -317,6 +357,25 @@ int uiResize(int w, int h)
     return 1;
 }
 
+// Picks a list entry by its id, as a click in the popup list does
+int uiCombo(const char* name, int id)
+{
+    auto* mc = UiTestAccess::content();
+    auto* combo = mc && name ? UiTestAccess::combo(*mc, name) : nullptr;
+    if (!combo || combo->indexOfItemId(id) < 0) return 0;
+    combo->setSelectedId(id, juce::sendNotificationSync);
+    return 1;
+}
+
+// Shows a text in the status line, to check that long ones are readable
+int uiStatus(const char* utf8)
+{
+    auto* mc = UiTestAccess::content();
+    if (!mc || !utf8) return 0;
+    UiTestAccess::status(*mc, juce::String::fromUTF8(utf8));
+    return 1;
+}
+
 // Returns 1 when the text went through the peer's key path into the focused
 // component, 2 when no text field had focus and the BPM field was set directly.
 // Control characters: \n = Return, \b = Backspace, \x01 = select all.
@@ -326,7 +385,7 @@ int uiType(const char* utf8)
     if (!mc || !utf8) return 0;
     const auto text = juce::String::fromUTF8(utf8);
 
-    if (UiTestAccess::focusedEditor() == nullptr && !text.containsAnyOf("\n \b"))
+    if (UiTestAccess::focusedEditor() == nullptr && !text.containsAnyOf("\n \bnN\x19\x1a"))
     {
         UiTestAccess::bpmField(*mc).setText(text.removeCharacters("\x01"), juce::sendNotificationSync);
         return 2;
@@ -339,6 +398,9 @@ int uiType(const char* utf8)
         if (!peer) return 0;
         if (ch == '\n')      peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey));
         else if (ch == '\b') peer->handleKeyPress(juce::KeyPress(juce::KeyPress::backspaceKey));
+        else if (ch == 26 || ch == 25)  // ^Z undo, ^Y redo (Cmd/Ctrl+Shift+Z)
+            peer->handleKeyPress(juce::KeyPress('Z', ch == 26 ? juce::ModifierKeys::commandModifier
+                : juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0));
         else if (ch == 1)    peer->handleKeyPress(juce::KeyPress('a', juce::ModifierKeys::commandModifier, 0));
         else                 peer->handleKeyPress(juce::KeyPress(static_cast<int>(ch), {}, ch));
     }
@@ -381,6 +443,8 @@ void* vaClick(void** a, int n)    { return fromInt(n >= 4 ? uiClick(toInt(a[0]),
 void* vaScale(void** a, int n)    { return fromInt(n >= 1 ? uiSetScale(toInt(a[0])) : 0); }
 void* vaDock(void** a, int n)     { return fromInt(n >= 1 ? uiDock(toInt(a[0])) : 0); }
 void* vaResize(void** a, int n)   { return fromInt(n >= 2 ? uiResize(toInt(a[0]), toInt(a[1])) : 0); }
+void* vaCombo(void** a, int n)    { return fromInt(n >= 2 ? uiCombo((const char*)a[0], toInt(a[1])) : 0); }
+void* vaStatus(void** a, int n)   { return fromInt(n >= 1 ? uiStatus((const char*)a[0]) : 0); }
 void* vaType(void** a, int n)     { return fromInt(n >= 1 ? uiType(static_cast<const char*>(a[0])) : 0); }
 void* vaSnapshot(void** a, int n) { return fromInt(n >= 1 ? uiSnapshot(static_cast<const char*>(a[0])) : 0); }
 } // namespace
@@ -409,6 +473,12 @@ void registerUiTestHooks(reaper_plugin_info_t* rec)
         {"API_ReaBeat_Test_UiResize", (void*)uiResize, "APIvararg_ReaBeat_Test_UiResize", (void*)vaResize,
          "APIdef_ReaBeat_Test_UiResize",
          "int\0int,int\0width,height\0Test only: resize the floating window to a client size."},
+        {"API_ReaBeat_Test_UiCombo", (void*)uiCombo, "APIvararg_ReaBeat_Test_UiCombo", (void*)vaCombo,
+         "APIdef_ReaBeat_Test_UiCombo",
+         "int\0const char*,int\0name,id\0Test only: select a list entry (meter, matchto, tempomode, quantize)."},
+        {"API_ReaBeat_Test_UiStatus", (void*)uiStatus, "APIvararg_ReaBeat_Test_UiStatus", (void*)vaStatus,
+         "APIdef_ReaBeat_Test_UiStatus",
+         "int\0const char*\0text\0Test only: show a text in the status line."},
         {"API_ReaBeat_Test_UiType", (void*)uiType, "APIvararg_ReaBeat_Test_UiType", (void*)vaType,
          "APIdef_ReaBeat_Test_UiType",
          "int\0const char*\0text\0Test only: type text into the focused field."},

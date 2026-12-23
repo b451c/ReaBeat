@@ -467,7 +467,7 @@ MainComponent::MainComponent()
 
     setSessionTempoBtn.setColour(juce::TextButton::buttonColourId, Colors::buttonBg);
     setSessionTempoBtn.setColour(juce::TextButton::textColourOnId, Colors::accent);
-    setSessionTempoBtn.setTooltip("Set REAPER session tempo to detected BPM");
+    setSessionTempoBtn.setTooltip("Set the REAPER session tempo to this BPM");
     setSessionTempoBtn.addListener(this);
     addChildComponent(setSessionTempoBtn);
 
@@ -489,6 +489,8 @@ MainComponent::MainComponent()
     addChildComponent(beatCountLabel);
 
     confidenceLabel.setFont(juce::FontOptions(11.0f));
+    confidenceLabel.setTooltip("How much of the result was really detected at an even spacing. "
+                               "Lower means more filled-in or uneven beats: check them in the waveform first");
     addChildComponent(confidenceLabel);
 
     // Action mode - use custom LookAndFeel for radio circles
@@ -660,7 +662,8 @@ MainComponent::MainComponent()
     // Status
     statusLabel.setFont(juce::FontOptions(11.0f));
     statusLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    statusLabel.setJustificationType(juce::Justification::centredLeft);
+    statusLabel.setJustificationType(juce::Justification::topLeft);
+    statusLabel.setMinimumHorizontalScale(0.85f);
     addAndMakeVisible(statusLabel);
 
     // Tooltips
@@ -836,6 +839,9 @@ void MainComponent::paint(juce::Graphics& g)
 
 // --- Layout ---
 
+static constexpr int kStatusH = 28;   // two lines: warnings can be long
+static constexpr int kMinWaveH = 60;
+
 void MainComponent::resized()
 {
     auto area = getLocalBounds().reduced(16, 10);
@@ -862,28 +868,27 @@ void MainComponent::resized()
     // detection - model-load and download errors land in statusLabel and
     // would otherwise render into a zero-size (invisible) label.
     {
-        int statusY = std::max(y + 40, area.getBottom() - 14);
-        statusLabel.setBounds(area.getX(), statusY, w - 76, 14);
+        int statusY = std::max(y + 40, area.getBottom() - kStatusH);
+        statusLabel.setBounds(area.getX(), statusY, w - 76, kStatusH);
         tooltipCheckbox.setBounds(area.getRight() - 72, statusY - 2, 72, 16);
     }
 
     if (!detected_) return;
 
-    // Fixed space for controls below waveform (worst-case: stretch markers options)
-    // Using constant so waveform height stays stable when switching action modes
-    int controlsH = 6    // gap after waveform
-                   + 32   // BPM row
-                   + 26   // Action label
-                   + 112  // 4 radio buttons (28 * 4)
-                   + 90   // worst-case options (stretch: 30+30+30)
-                   + 16   // gap before Apply
-                   + 30   // Apply button
-                   + 38;  // gap + status row
-    int statusH = 0;     // status is now relative to Apply, not bottom
+    // Everything below the waveform, for the mode with the most options
+    // (stretch markers). A constant, so the waveform keeps its height when the
+    // mode changes. Must match the steps below.
+    constexpr int controlsH = 6                    // gap after the waveform
+                            + 32 + 14              // BPM row, "(was X)" row
+                            + 26                   // "Action"
+                            + 4 * 28               // radio buttons
+                            + 30 + 28 + 28 + 30    // stretch marker options
+                            + 8 + 32               // gap, Apply
+                            + kStatusH;
 
-    // Waveform fills remaining space (min 100px)
-    int waveH = area.getBottom() - y - controlsH - statusH;
-    if (waveH < 100) waveH = 100;
+    // The waveform takes the rest. It gives way first when the window is low:
+    // Apply and the status must stay reachable.
+    const int waveH = std::max(kMinWaveH, area.getBottom() - y - controlsH);
 
     waveformView.setBounds(area.getX(), y, w, waveH);
     y += waveH + 6;
@@ -973,8 +978,8 @@ void MainComponent::resized()
     applyButton.setBounds(area.getX(), y, w, 28);
 
     // Status (pinned to bottom edge, with minimum gap below Apply)
-    int statusY = std::max(y + 32, area.getBottom() - 14);
-    statusLabel.setBounds(area.getX(), statusY, w - 76, 14);
+    int statusY = std::max(y + 32, area.getBottom() - kStatusH);
+    statusLabel.setBounds(area.getX(), statusY, w - 76, kStatusH);
     tooltipCheckbox.setBounds(area.getRight() - 72, statusY - 2, 72, 16);
 }
 
@@ -1592,6 +1597,7 @@ bool MainComponent::runAction(const ActionRunner::Options& options,
     setStatus(result.message, result.level == ActionRunner::Level::kSuccess ? Colors::success
                             : result.level == ActionRunner::Level::kWarning ? Colors::warning
                                                                             : Colors::error);
+    lastRun_ = options;
     if (result.count > 0)
     {
         const char* point = Undo_CanUndo2(nullptr);
@@ -1882,6 +1888,7 @@ void MainComponent::updateUI()
 void MainComponent::setStatus(const juce::String& msg, juce::Colour colour)
 {
     statusLabel.setText(msg, juce::dontSendNotification);
+    statusLabel.setTooltip(msg);
     statusLabel.setColour(juce::Label::textColourId, colour);
 }
 

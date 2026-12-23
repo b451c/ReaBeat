@@ -103,6 +103,8 @@ public:
     void timerCallback() override;
 
 private:
+    friend struct UiTestAccess;  // automated UI tests (TestUiHooks.cpp)
+
     // Audio data
     std::vector<float> peaks_;
     std::vector<float> beats_;       // mutable: user can edit

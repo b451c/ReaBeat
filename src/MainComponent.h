@@ -203,6 +203,8 @@ private:
     // undoes the Apply only while it still is REAPER's newest undo point.
     std::string applyUndoPoint_, applyRedoPoint_;
 
+    ActionRunner::Options lastRun_;    // for the UI test hooks
+
     bool cancelRequested_ = false;  // Cancel clicked, detection still winding down
 
     // --- Methods ---
