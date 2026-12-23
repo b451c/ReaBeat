@@ -2035,6 +2035,11 @@ void MainComponent::refreshDetectButton()
         text = "Downloading...";
         tip = "First-run download of the 79 MB neural network model";
     }
+    else if (modelState_ == kModelFailed && !OrtRuntime::isUsable())
+    {
+        // It is loaded once, when REAPER starts, so trying again is pointless
+        tip = modelError_ + ", then restart REAPER";
+    }
     else if (modelState_ == kModelFailed)
     {
         text = "Retry model";

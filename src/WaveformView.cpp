@@ -486,6 +486,11 @@ void WaveformView::restoreFrom(std::vector<BeatSnapshot>& from, std::vector<Beat
 
 bool WaveformView::keyPressed(const juce::KeyPress& key)
 {
+    // JUCE reports letters in upper case on macOS and Windows, but as typed on
+    // Linux, where N and Ctrl+Z therefore never matched
+    const int code = key.getKeyCode();
+    const int letter = code >= 'a' && code <= 'z' ? code - 'a' + 'A' : code;
+
     // Space = REAPER play/stop (works in both modes)
     if (key.getKeyCode() == juce::KeyPress::spaceKey)
     {
@@ -503,7 +508,7 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
     }
 
     // N = scroll to next gap
-    if (key.getKeyCode() == 'N' && !key.getModifiers().isCommandDown())
+    if (letter == 'N' && !key.getModifiers().isCommandDown())
     {
         scrollToNextGap();
         return true;
@@ -513,7 +518,7 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
     if (markerEditMode_)
     {
         bool cmd = key.getModifiers().isCommandDown();
-        if (cmd && key.getKeyCode() == 'Z')
+        if (cmd && letter == 'Z')
         {
             bool shift = key.getModifiers().isShiftDown();
             if (Main_OnCommand)
@@ -526,7 +531,7 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
     // Cmd+Z = undo, Cmd+Shift+Z = redo
     bool cmd = key.getModifiers().isCommandDown();
     const bool redo = key.getModifiers().isShiftDown();
-    if (cmd && key.getKeyCode() == 'Z')
+    if (cmd && letter == 'Z')
     {
         // Not in the middle of a drag: its beat index would go stale
         if (isMouseGestureActive() || (onUndoRequested && onUndoRequested(redo))) return true;
