@@ -130,6 +130,7 @@ end
 
 -- Runs the test as a coroutine, then quits REAPER with the window still open
 local function run(main)
+  reaper.SetMediaTrackInfo_Value(reaper.GetMasterTrack(0), "B_MUTE", 1)  -- real audio device on macOS
   local co = coroutine.create(main)
   local startAt = reaper.time_precise() + 1.5
 

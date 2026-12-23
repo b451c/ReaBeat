@@ -4,6 +4,9 @@
   run_ui_test.py --reaper REAPER_BINARY --plugin PLUGIN --ort ORT_LIB --model MODEL.onnx --out DIR
                  [--script reabeat_ui_e2e.lua] [--set key=value ...] [--timeout 600]
 
+On macOS REAPER_BINARY is REAPER.app/Contents/MacOS/REAPER; ORT_LIB keeps its
+file name there, because the plugin links to that name.
+
 DIR receives results.txt, the window snapshots and their state lines. The
 profile (its own reaper.ini and UserPlugins) lives in DIR/profile and is
 removed afterwards. Only the REAPER process started here is ever terminated.
@@ -121,8 +124,11 @@ def main():
     for p in a.extra_plugin:
         shutil.copy(p, plugins)
     shutil.copy(a.script, os.path.join(prof, "Scripts", "__startup.lua"))
+    novst = os.path.join(out, "novst")  # do not scan the plugins of this machine
+    os.makedirs(novst)
     with open(os.path.join(prof, "reaper.ini"), "w") as f:
         f.write("[reaper]\nverchk=0\nsplash=0\ndockheight=700\n"
+                + "".join("%s=%s\n" % (k, novst) for k in ("vstpath", "vstpath64", "vstpath_arm64")) +
                 "linux_audio_mode=2\nlinux_audio_srate=44100\nlinux_audio_bsize=512\n"
                 "linux_audio_nch_in=2\nlinux_audio_nch_out=2\n"
                 # macOS: both devices and a rate must be set, or a fresh profile stops on the audio device dialog
