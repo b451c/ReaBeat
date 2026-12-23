@@ -302,6 +302,23 @@ juce::String coveringWindow(int x, int y)
 #endif
 }
 
+bool isCovered(int x, int y)
+{
+    g_lastHit = coveringWindow(x, y);
+#ifdef _WIN32
+    if (g_lastHit.startsWith("covered by pid"))
+    {
+        // Bring our own window up once, without activating it. Only when needed:
+        // it can end up behind its owner, REAPER's main window, afterwards.
+        HWND root = GetAncestor(getReaBeatWindow()->getHwnd(), GA_ROOT);
+        for (HWND after : {HWND_TOPMOST, HWND_NOTOPMOST})
+            SetWindowPos(root, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        g_lastHit = coveringWindow(x, y);
+    }
+#endif
+    return g_lastHit.isNotEmpty();
+}
+
 // Returns 1 when delivered, 2 when another window covers the point
 int uiClick(int x, int y, int button, int clicks)
 {
@@ -320,19 +337,7 @@ int uiClick(int x, int y, int button, int clicks)
     static juce::int64 clock = 0;
     clock = std::max(clock + 5000, juce::Time::currentTimeMillis());
 
-    g_lastHit = coveringWindow(x, y);
-#ifdef _WIN32
-    if (g_lastHit.startsWith("covered by pid"))
-    {
-        // Bring our own window up once, without activating it. Only when needed:
-        // it can end up behind its owner, REAPER's main window, afterwards.
-        HWND root = GetAncestor(getReaBeatWindow()->getHwnd(), GA_ROOT);
-        for (HWND after : {HWND_TOPMOST, HWND_NOTOPMOST})
-            SetWindowPos(root, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        g_lastHit = coveringWindow(x, y);
-    }
-#endif
-    if (g_lastHit.isNotEmpty()) return 2;
+    if (isCovered(x, y)) return 2;
 
     g_lastHit = "none";
     if (clicks <= 0)  // only point at it
@@ -365,8 +370,7 @@ int uiWheel(int x, int y, double delta)
     auto* mc = UiTestAccess::content();
     if (!mc || !mc->getPeer()) return 0;
     if (!findSource()) inject(*mc, juce::MouseInputSource::offscreenMousePos, {}, juce::Time::currentTimeMillis());
-    g_lastHit = coveringWindow(x, y);
-    if (g_lastHit.isNotEmpty()) return 2;
+    if (isCovered(x, y)) return 2;
 
     const auto pos = juce::Point<float>(static_cast<float>(x), static_cast<float>(y))
                    / UiTestAccess::platformScale(*mc->getPeer());

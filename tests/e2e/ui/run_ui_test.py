@@ -42,7 +42,7 @@ def snapshot_checks(out):
         img = Image.open(png).convert("RGB")
         zoom = int(float(state.get("zoom", 1)))
         size = tuple(int(v) * zoom for v in state["client"].split(","))
-        if img.size != size:
+        if max(abs(a - b) for a, b in zip(img.size, size)) > zoom:  # rounding of the UI scale
             ok = False
             lines.append("FAIL  %s: image %s, window %s" % (name[:-10], img.size, size))
 
