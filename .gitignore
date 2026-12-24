@@ -35,13 +35,10 @@ docs/issue-analysis-*.md
 *.log
 /tmp/
 
-# Test data (local only) - EXCEPT the ReaProof E2E suite, which ships
-# with the repo (tests/reaproof/ is code + docs, no local data).
+# Test data (local only) - except the suites that ship with the repo.
 # NOTE: must be tests/* not tests/ - git cannot re-include below an
 # excluded directory.
 tests/*
-!tests/e2e/
-!tests/reaproof/
 !tests/e2e/
 !tests/unit/
 legacy/v1-lua/tests/

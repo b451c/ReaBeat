@@ -2,6 +2,103 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] - 2026-12-24
+
+A full review of the actions, the detection pipeline, the window and the packaging, checked by an automated suite that drives a real REAPER on macOS, Windows and Linux (`tests/e2e`, about 1200 checks, REAPER 7.0 to 7.86) and by a run over 53 real songs. New: MIDI Click Track, offline packages, a tidier window.
+
+### Upgrade notes
+- **Projects made with 2.0.3 on items trimmed at the start:** the stretch markers written by 2.0.3 are in the wrong place and stay so in saved projects. Select the item and Apply again.
+- **The ONNX Runtime file has a new name** (`reabeat_onnxruntime-x64.dll`, `libreabeat_onnxruntime-...`). ReaPack and the offline packages take care of it. After a manual update the old `onnxruntime.dll` / `libonnxruntime.*` may stay; delete it only if no other extension uses it.
+- **The numbers between stretch markers now show the playback rate, as REAPER does.** Where 2.0.3 showed 1.25x you now see 0.80x. The colours mean the same as before.
+- **Windows** still needs the Microsoft Visual C++ 2015-2022 x64 runtime (ONNX Runtime uses it). If it is missing, ReaBeat now opens and says so instead of taking REAPER down.
+
+### Fixed - critical
+- **ReaBeat did not load on REAPER older than about 7.67** (Hypex) - 2.0.3 asked REAPER for every API function it knows and refused to start when one was missing. It now asks only for what it uses; checked on REAPER 7.0.
+- **Stretch markers moved the audio of items trimmed at the start** (2.0.3 regression) - a marker's position counts from the item start, not from the start of the file.
+- **Linux: crash together with other extensions** (GitHub #4, ReaScriptAPI) - ReaBeat exported the symbols of its bundled libraries (HarfBuzz and others), which then replaced those of other extensions. Only the entry point is exported now.
+- **Crash or failed load next to another ONNX Runtime** - ReaBeat now loads its own copy, under its own file name, from its own folder. Before, REAPER could crash on Windows, or ReaBeat did not load on Linux, when another extension or plug-in had loaded a different version first.
+- **Windows: REAPER crashed when `onnxruntime.dll` was missing or could not load.** The window now opens and the status line names the file and says what to do.
+- **Up to 30 seconds of a song could be left without beats** when the model read that part at another beat level (most often double time). Such parts are now brought in line with the rest of the song.
+- **UI scale 125-200 %: controls reacted in the wrong place** (GitHub #3) - clicks landed where the control would be at 100 %. The window now also grows with the scale.
+
+### Fixed - tempo map, Sync, Match Tempo
+- **Tempo map drifted or lost markers on material with larger tempo changes** (Daodan) - rewritten: one marker per bar or beat at the detected position, pickups and irregular bars keep the downbeats on bar lines, a single wrong or missing beat no longer creates a wrong tempo.
+- **Inserting a tempo map changed the rest of the project** - bars, tempo and meter behind the item, and the tempo markers of the next song, now stay as they were.
+- **Items, automation, markers and regions moved or stretched** when a tempo map, Sync or "Set project tempo" changed the tempo in projects with timebase "beats". They stay in place.
+- **Sync and Project grid lost or doubled beats** on material played without a click - beats are now counted along the grid instead of being snapped to the nearest line.
+- **Sync** keeps the tempo markers of other songs, uses the corrected BPM of the reference and works in 6/8, 9/8 and 12/8.
+- **Items at the project start jumped one bar to the right** in Sync and Match Tempo.
+- **Match Tempo and "Set project tempo" in x/8 meters** used the wrong note value.
+- **"Match to: Project"** uses the tempo at the item's position, not the one at the project start.
+- **A constant tempo map hung on the first downbeat alone** - when that one beat was slightly early or late, every bar line was off by the same amount. The grid is now placed where most beats are.
+- **Bar length was wrong when the BPM shown is half or double the beat rate** - the time signature written now always puts the detected downbeats on bar lines (for example 3/4 at 100 instead of 6/4 at 100), also after /2 and x2.
+
+### Fixed - stretch markers
+- **A part detected in double time or 3 against 2 was stretched** and moved everything after it by many seconds (Straight; double and half time also in Project grid and Sync). Such a part now keeps its rate.
+- **/2 and x2 distorted Straight quantize**; Bars and Project grid went wrong on irregular bars; "Downbeats only" inserted more than the downbeats.
+- **Project grid could count beats double after two short gaps in a row** and move the rest of the item by many seconds.
+- **Straight, Project grid and Sync leave a passage at another tempo alone** (more than a quarter faster or slower than the item) instead of forcing it onto the grid beat by beat; gradual drift is still followed.
+- **Project grid and Sync: after a passage at another tempo the bars are back on bar lines** where the item's downbeats agree on it.
+- **A slightly early first beat no longer shifts the whole Straight grid** - its position comes from the first 16 beats.
+
+### Fixed - detection
+- **Beats are placed between the model's frames** (interpolated) instead of being snapped to the strongest spectral change nearby, which made them less even. This also removes the difference between files shorter and longer than 10 minutes.
+- **Breaks, drum fills and quiet passages** between steady sections keep an even beat.
+- **Files with only a metronome** show bars of four beats instead of a bar on every beat.
+- **Audio above 11 kHz folded back into the analysis** (aliasing) - the resampler now filters properly before the model sees the audio.
+- **One misread passage no longer bends the BPM of the whole song** - the tempo that most beats agree on wins.
+- **BPM stays accurate on very long files.** Damaged samples (NaN/Inf) no longer blank out part of a file.
+- **Confidence** is computed from beats that were really detected, so it can read lower than in 2.0.3.
+- **Decimal BPM in file names** ("128.5 bpm") is recognised.
+
+### Fixed - window
+- **Opening the window blocked REAPER** while the model loaded.
+- **A typed BPM is used exactly**; /2 and x2 no longer round. BPM fields accept a decimal comma and the range 20-960.
+- **Cancelling a new detection** keeps the previous result and all manual edits. Detecting again asks before it discards edited beats, and undo brings them back.
+- **Changing the time signature** keeps zoom, marker mode and undo history, and can be undone.
+- **Cmd/Ctrl+Z in the ReaBeat window** also undoes and redoes the last Apply. Space and Enter work wherever the focus is.
+- **Linux:** N (next gap) and Ctrl+Z work in the waveform.
+- **Hiding a docked window** no longer leaves an empty tab. The floating window remembers position and size and has a minimum size.
+- **A quick double right-click** no longer adds a beat or marker. Non-ASCII file names are shown correctly. Long status messages are shown in full.
+- **Low windows and dockers:** the controls scroll, Apply and the status line always stay visible.
+- **Long files draw much faster**; no background work while the window is hidden.
+- **Model download:** can be cancelled and repeated ("Try again"), is verified by size and checksum, and a damaged file is replaced.
+
+- **Linux: a click from REAPER into ReaBeat lost the keyboard** - menus closed by themselves, a typed BPM was lost and Enter ran Apply instead. Tooltips now also show while REAPER has the focus.
+- **An open menu stayed on screen** when the window was docked or closed.
+- **A double-click in the gap of a missing beat** adds the beat instead of toggling the bar line next to it.
+
+### Fixed - platforms and packaging
+- **Apple Silicon: 2.0.3 needed macOS 14.** ReaBeat runs on macOS 11 and newer again.
+- **Linux: libcurl is no longer needed to load ReaBeat**, only for the automatic model download.
+- **README pointed to an Extensions menu entry that did not exist** (GitHub #2) - it exists now.
+
+### Added
+- **MIDI Click Track** (Anti) - a fourth action: a MIDI item with one note per detected beat, accented on downbeats, that stays on the beats whatever the project tempo is.
+- **BEATS | MARKERS switch** - go back from the stretch markers to the detected beats, correct one and Apply again.
+- **Extensions menu entry** "ReaBeat: Show/Hide Window".
+- **Options menu** - docking, UI scale, tooltips, user guide. ReaBeat remembers the last used action and its options.
+- **Help line under the waveform** - what the mouse does at this spot and how many gaps are left.
+- **Offline packages** - a `.ReaperPkg` for REAPER 7.86 and newer (also one with the model included) and a `.ReaPackArchive` for ReaPack, each for all platforms.
+- **Automated tests** - `tests/unit` (C++), `tests/e2e` (a real REAPER, all actions), `tests/e2e/ui` (the window) and `tests/e2e/batch` (real songs). They replace `tests/reaproof`.
+
+### Changed
+- **New layout** - the four actions stay in place, their options open in one panel, Apply is always visible and names the action. A low, wide docker shows two columns. Text, beat lines and markers are easier to read.
+- **"Set session" is now "Set project tempo", "Met" is "Metronome"**; clearer messages and empty states. "Set project tempo" is refused in a project that has a tempo map.
+- **"Match to" lists items by track and position**; with a reference item selected the window says that both items and the project tempo will change.
+- **Switching the active take switches the detection**; BPM corrections survive deselecting; marker edit mode is remembered per item. Reversed, section and locked items are refused with a message.
+- **Detection is faster** - about 40 % on typical songs in our measurements.
+- **Manual install needs no renaming** - put the two files for your system from the release page into UserPlugins.
+- **Licences clarified** - the model is MIT (the README said CC BY-NC-SA). The source stays MIT; the released binaries are AGPLv3 because they include JUCE.
+
+### Known limits
+- A "Variable" tempo map follows the detected beats literally, so a single uneven interval shows as a tempo jump. Use "Constant" for steady material, or correct the beat first.
+- A tempo map with one marker per beat on very long material (thousands of beats) takes REAPER tens of seconds to insert.
+- On REAPER older than 7.19 later manual tempo edits can move time-signature markers.
+- An item cannot start before the project start; looped items are handled for their first pass only.
+- If a file is replaced on disk while REAPER has it open, set the item offline and online again before detecting.
+- Compound meters (6/8, 9/8, 12/8) are still not detected automatically; pick them from the list.
+
 ## [2.0.3] - 2026-07-31
 
 Full-code correctness audit round: 5 critical fixes, ~30 bug fixes, 4 new features. Verified by an automated end-to-end suite driving a real REAPER instance (`tests/reaproof/`) - including stretch markers on trimmed items, detection mid-selection-change, tempo map ranges and cancellation.

@@ -6,7 +6,7 @@ cmake_policy(SET CMP0091 NEW)
 
 # The ONE place the version is defined. The UI shows it (compile definition
 # below) and CI refuses to publish a tag that does not match it.
-set(REABEAT_VERSION 2.0.4)
+set(REABEAT_VERSION 2.1.0)
 
 # Oldest macOS the binaries must run on. Has to be set before project();
 # without it the compiler targets the build machine's own macOS and the plugin
