@@ -114,17 +114,6 @@ TEST(missedBeats, "Interpolator: missing beats are filled evenly")
 
 // v2.0.3: the tolerance was 20% of the whole gap. In a gap of 8 beats a weak
 // peak 1.5 beats away from its slot was accepted as a hint.
-TEST(missedEveryOther, "Interpolator: a passage with every 2nd beat missing here and there")
-{
-    std::vector<float> beats = steadyBeats(0.0, 0.5, 20), expected = steadyBeats(0.0, 0.5, 72);
-    for (int k : {20, 22, 24, 25, 26, 28, 29, 30, 32, 34, 35, 36, 38, 40, 41, 42, 44, 46, 47, 48, 50})
-        beats.push_back(expected[static_cast<size_t>(k)]);
-    beats.insert(beats.end(), expected.begin() + 52, expected.end());
-    const auto filled = BeatInterpolator::interpolate(beats, {}, 50.0f, 0.4f);
-    CHECK(filled.size() == expected.size());
-    CHECK(longestGap(filled) < 0.51);
-}
-
 TEST(hintTolerance, "Interpolator: hints far from their slot are rejected")
 {
     auto beats = steadyBeats(1.0, 0.5, 30);

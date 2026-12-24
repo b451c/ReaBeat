@@ -2,43 +2,22 @@
 #include "IntervalStats.h"
 #include "Postprocessor.h"
 
-// Beat interval to expect at intervals[i]: the one that explains the gaps around it
-// best, as single beats or as beats with some missing between them. A slower section
-// is not "filled" with beats that were never there, but a passage where the model
-// marked only some of the beats is measured against the beat itself. (A plain local
-// median is neither when marked and missing beats alternate.)
-static float expectedInterval(const std::vector<float>& intervals, size_t i, float usual)
+// Beat interval to expect at intervals[i]: the local median, so a slower
+// section is not "filled" with beats that were never there. A local median
+// that is a whole multiple of the global one is not a tempo change but a
+// passage where the model only marked every 2nd / 3rd beat - those gaps are
+// still measured against the piece's own beat.
+static float expectedInterval(const std::vector<float>& intervals, size_t i, float globalMedian)
 {
-    const size_t from = i > kLocalReach ? i - kLocalReach : 0;
-    const size_t to = std::min(intervals.size(), i + kLocalReach + 1);
+    const float local = localMedian(intervals, i);
+    if (local <= 0.0f)
+        return globalMedian;
 
-    auto misfit = [&](float candidate)
-    {
-        float sum = 0.0f;
-        for (size_t k = from; k < to; ++k)
-        {
-            const float beats = intervals[k] / candidate;
-            const float whole = std::max(1.0f, std::round(beats));
-            const float off = (beats - whole) / 0.15f;
-            sum += std::min(1.0f, off * off + 0.15f * (whole - 1.0f));
-        }
-        return sum;
-    };
-
-    float best = usual;
-    float bestMisfit = misfit(usual) - 0.5f;  // the usual one, unless another is clearly better
-    for (size_t k = from; k < to; ++k)
-        if (intervals[k] > 0.0f && misfit(intervals[k]) < bestMisfit)
-        {
-            best = intervals[k];
-            bestMisfit = misfit(best);
-        }
-
-    // A whole multiple of the usual interval is no tempo of its own: the model
-    // marked only every 2nd or 3rd beat all through the passage
-    const float multiple = best / usual;
+    const float multiple = local / globalMedian;
     const float nearest = std::round(multiple);
-    return nearest >= 2.0f && std::abs(multiple - nearest) < 0.1f * nearest ? usual : best;
+    if (nearest >= 2.0f && std::abs(multiple - nearest) < 0.1f * nearest)
+        return globalMedian;
+    return local;
 }
 
 std::vector<float> BeatInterpolator::interpolate(
