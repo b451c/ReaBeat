@@ -131,7 +131,7 @@ xattr -dr com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime*.dylib
 
 ReaPack and both offline packages do not need this step.
 
-**Names of the ONNX Runtime file.** ReaBeat loads its own copy from the folder it is in and uses the first of these names it finds:
+**Names of the ONNX Runtime file.** Other extensions and plug-ins can bring their own version of ONNX Runtime into the same REAPER, so ReaBeat never relies on one that is already loaded. It loads its own copy from the folder it is in and uses the first of these names it finds:
 
 | Platform | ReaPack and `.ReaperPkg` | Release page | 2.0.3 and older |
 |----------|--------------------------|--------------|-----------------|
