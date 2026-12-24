@@ -104,9 +104,9 @@ void WaveformView::setData(const std::vector<float>& peaks,
     repaint();
 }
 
-void WaveformView::setMeter(const std::vector<float>& downbeats, int meterId)
+void WaveformView::setMeter(const std::vector<float>& downbeats, int meterId, bool undoStep)
 {
-    pushUndoState();
+    if (undoStep) pushUndoState();
     downbeats_ = downbeats;
     meterId_ = meterId;
     repaint();

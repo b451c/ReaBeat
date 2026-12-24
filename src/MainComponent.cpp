@@ -389,14 +389,16 @@ MainComponent::MainComponent()
         applyUndoPoint_.clear();  // the edit is newer than the last Apply
         applyRedoPoint_.clear();
         if (replaced_ && replaced_->redo) replaced_.reset();
-        updateGrid();
+        recountBars();  // an undone step may come from another BPM
+        updateBpmHint();
         updateNumbers();
         setStatus(juce::String(static_cast<int>(beats.size())) + " beats, edited", Colors::text);
     };
 
-    waveformView.onMeterRestored = [this](int id)
+    waveformView.onMeterRestored = [this](int key)
     {
-        setMeterFields(id);
+        setMeterFields(key / 1000);
+        detection_.timeSigNum = key % 1000;  // as the restored bars were counted
         updateUI();
     };
     waveformView.onUndoRequested = [this](bool redo)
@@ -822,7 +824,8 @@ MainComponent::Rows MainComponent::bpmRows(int width, bool withNumbers)
         {{&bpmLabel, 0, 0, labelW, 24}, {&bpmHalfBtn, labelW, 1, octaveW, 22},
          {&bpmEditor, labelW + octaveW + 2, 0, fieldW, 24},
          {&bpmDoubleBtn, labelW + octaveW + fieldW + 4, 1, octaveW, 22}});
-    add(62, {{&timeSigCombo, 0, 1, 62, kControlH}});
+    const int meterW = std::max(62, ReaBeatLookAndFeel::comboTextWidth("15/16 "));  // 5/4 at 3/4 of the beat rate
+    add(meterW, {{&timeSigCombo, 0, 1, meterW, kControlH}});
     const int tempoW = std::max(118, lf.widthOf(setSessionTempoBtn, setSessionTempoBtn.getButtonText(), kControlH));
     add(tempoW, {{&setSessionTempoBtn, 0, 1, tempoW, kControlH}});
     const int metronomeW = std::max(84, lf.widthOf(metronomeBtn, metronomeBtn.getButtonText(), kControlH));
@@ -834,7 +837,9 @@ MainComponent::Rows MainComponent::bpmRows(int width, bool withNumbers)
         // layout does not change with the hint
         const int beatsW = ReaBeatLookAndFeel::widthOf(beatCountLabel);
         const int confidenceW = ReaBeatLookAndFeel::widthOf(confidenceLabel);
-        const int hintW = ReaBeatLookAndFeel::textWidth(bpmHintLabel.getFont(), "= 1440.0 BPM in quarter notes") + 1;
+        int hintW = 0;
+        for (auto* text : {"= 1440.0 BPM in quarter notes", "written as 18/16 at this BPM"})
+            hintW = std::max(hintW, ReaBeatLookAndFeel::textWidth(bpmHintLabel.getFont(), text) + 1);
         const int numbersW = beatsW + 14 + confidenceW;
         const bool oneLine = numbersW + 14 + hintW <= width;
         rows.push_back({oneLine ? 22 : 17, {{&beatCountLabel, 0, 0, beatsW, 16},
@@ -1431,13 +1436,13 @@ bool MainComponent::showCachedResult()
     autoDownbeats_ = info.autoDownbeats;
     autoTimeSigNum_ = info.autoTimeSigNum;
     autoTimeSigDenom_ = info.autoTimeSigDenom;
+    setBpm(info.tempo > 0 ? info.tempo : detection_.tempo);  // before the meter, which depends on it
     setMeterFields(info.meterId);
-    setBpm(info.tempo > 0 ? info.tempo : detection_.tempo);
 
     auto* item = static_cast<MediaItem*>(currentItem_.item);
     auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
     waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats,
-                         detection_.duration, meterId_, info.edited);
+                         detection_.duration, meterKey(), info.edited);
     waveformView.setItemInfo(GetMediaItemInfo_Value(item, "D_POSITION"),
                              GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
                              GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
@@ -1471,13 +1476,24 @@ void MainComponent::updateBpmHint()
 {
     bpmEditor.setTooltip("Exact value: " + juce::String(bpm_, 3) + " BPM");
     updateGrid();
+    updateMeterText();
 
-    // The most useful of: what REAPER gets in x/8 meters, the detected tempo
-    // after a correction, and a different tempo written in the file name
+    // The most useful of: a picked meter that cannot be written, what REAPER
+    // gets in x/8 meters, the detected tempo after a correction, and a
+    // different tempo written in the file name
     const auto detected = "detected: " + bpmText(detection_.tempo) + " BPM";
     const float named = FilenameParser::parse(currentItem_.name).bpm;
     juce::String hint, tip;
-    if (detection_.timeSigDenom == 8)
+    const auto picked = meterId_ > 1 ? meterText(kMeters[meterId_ - 2]) : juce::String();
+    const auto written = writtenMeter(detection_.timeSigNum, detection_.timeSigDenom);
+    const bool differs = picked.isNotEmpty() && written != picked;
+    if (differs)
+    {
+        hint = "written as " + written + " at this BPM";
+        tip = "A bar of " + picked + " has no whole number of detected beats at this BPM. "
+              "The tempo map gets " + written + ". Check the BPM.";
+    }
+    else if (detection_.timeSigDenom == 8)
     {
         hint = "= " + bpmText(Meter::toQuarterBpm(bpm_, 8)) + " BPM in quarter notes";
         tip = "REAPER's tempo counts quarter notes. A beat in this time signature is a dotted quarter. "
@@ -1487,6 +1503,7 @@ void MainComponent::updateBpmHint()
         hint = detected;
     else if (named > 0 && std::abs(named - detection_.tempo) > 0.05f * detection_.tempo)
         hint = "file name: " + juce::String(named) + " BPM";
+    bpmHintLabel.setColour(juce::Label::textColourId, differs ? Colors::warning : Colors::textDim);
     bpmHintLabel.setText(hint, juce::dontSendNotification);
     bpmHintLabel.setTooltip(tip);
 }
@@ -1502,6 +1519,7 @@ void MainComponent::finishTyping(juce::TextEditor& field)
     if (std::abs(field.getText().getDoubleValue() - (isTarget ? targetBpm_ : bpm_)) > 0.051) field.onTextChange();
     field.setText(bpmText(isTarget ? targetBpm_ : bpm_), false);
     field.applyColourToAllText(isTarget ? Colors::text : Colors::accent);
+    if (!isTarget) recountBars();
 }
 
 void MainComponent::updateGrid()
@@ -1695,7 +1713,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     if (replaced_ && replaced_->guid == forGuid) applyUndoPoint_.clear();
 
     // Waveform with beat overlay + grid BPM for overlay
-    waveformView.setData(result.peaks, result.beats, result.downbeats, result.duration);
+    waveformView.setData(result.peaks, result.beats, result.downbeats, result.duration, meterKey());
 
     targetTyped_ = false;
 
@@ -1768,6 +1786,7 @@ void MainComponent::requestApply()
 {
     if (!checkBpmField(bpmEditor)) return;
     if (actionMode_ == kMatchTempo && !checkBpmField(targetBpmEditor)) return;
+    recountBars();  // a number still being typed counts as well
     applyAction();
 }
 
@@ -1932,7 +1951,11 @@ void MainComponent::buttonClicked(juce::Button* button)
     else if (button == &bpmHalfBtn || button == &bpmDoubleBtn)
     {
         const double bpm = button == &bpmHalfBtn ? bpm_ / 2 : bpm_ * 2;
-        if (bpm >= kMinBpm && bpm <= kMaxBpm) setBpm(bpm);
+        if (bpm >= kMinBpm && bpm <= kMaxBpm)
+        {
+            setBpm(bpm);
+            recountBars();
+        }
         else setStatus(kBpmRangeText, Colors::error);  // and keep the value
     }
     else if (button == &setSessionTempoBtn)
@@ -2183,15 +2206,6 @@ void MainComponent::updateUI()
 {
     if (!detected_) return;
 
-    const TimeSignature autoMeter{autoTimeSigNum_, autoTimeSigDenom_};
-    timeSigCombo.changeItemText(1, "Auto (" + meterText(autoMeter) + ")");
-    // In Auto show just the meter. The trailing space keeps the combo from
-    // selecting the manual entry of the same name.
-    if (meterId_ == 1)
-        timeSigCombo.setText(meterText(autoMeter) + " ", juce::dontSendNotification);
-    else
-        timeSigCombo.setSelectedId(meterId_, juce::dontSendNotification);
-
     updateNumbers();
     updateBpmHint();
     updateControls();
@@ -2209,8 +2223,52 @@ void MainComponent::setMeterFields(int meterId)
     const bool manual = meterId >= 2 && meterId < 2 + static_cast<int>(std::size(kMeters));
     meterId_ = manual ? meterId : 1;
     const auto m = manual ? kMeters[meterId - 2] : TimeSignature{autoTimeSigNum_, autoTimeSigDenom_};
-    detection_.timeSigNum = m.num;
+    detection_.timeSigNum = manual
+        ? Meter::countedNumerator(m.num, m.denom, Meter::beatFactor(bpm_, detection_.beats)) : m.num;
     detection_.timeSigDenom = m.denom;
+}
+
+juce::String MainComponent::writtenMeter(int num, int denom) const
+{
+    const auto s = Meter::writtenSignature(num, denom, Meter::barFactor(bpm_, detection_.beats, num, denom));
+    return meterText({s.num, s.denom});
+}
+
+void MainComponent::updateMeterText()
+{
+    const auto automatic = writtenMeter(autoTimeSigNum_, autoTimeSigDenom_);
+    timeSigCombo.changeItemText(1, "Auto (" + automatic + ")");
+    // In Auto show just the meter. The trailing space keeps the combo from
+    // selecting the manual entry of the same name.
+    if (meterId_ == 1)
+        timeSigCombo.setText(automatic + " ", juce::dontSendNotification);
+    else
+        timeSigCombo.setSelectedId(meterId_, juce::dontSendNotification);
+}
+
+void MainComponent::barsForMeter()
+{
+    // Beats may have been moved or deleted since the bars were noted
+    std::vector<float> bars;
+    for (float d : autoDownbeats_)
+        for (auto it = std::lower_bound(detection_.beats.begin(), detection_.beats.end(), d - 0.025f);
+             it != detection_.beats.end() && *it <= d + 0.025f; ++it)
+            if (bars.empty() || *it > bars.back()) { bars.push_back(*it); break; }
+
+    detection_.downbeats = MeterOverride::downbeats(detection_.beats, bars, {autoTimeSigNum_, autoTimeSigDenom_},
+                                                    {detection_.timeSigNum, detection_.timeSigDenom});
+}
+
+void MainComponent::recountBars()
+{
+    if (!detected_ || meterId_ == 1) return;
+    const int before = detection_.timeSigNum;
+    setMeterFields(meterId_);
+    if (detection_.timeSigNum == before) return;
+    barsForMeter();
+    waveformView.setMeter(detection_.downbeats, meterKey(), false);
+    saveCurrentItemState();
+    updateUI();
 }
 
 void MainComponent::applyTimeSigSelection(int meterId)
@@ -2218,21 +2276,11 @@ void MainComponent::applyTimeSigSelection(int meterId)
     if (!detected_ || meterId < 1) return;
     if (meterId != meterId_)
     {
-        const TimeSignature autoMeter{autoTimeSigNum_, autoTimeSigDenom_};
         setMeterFields(meterId);
-
-        // Beats may have been moved or deleted since the bars were noted
-        std::vector<float> bars;
-        for (float d : autoDownbeats_)
-            for (auto it = std::lower_bound(detection_.beats.begin(), detection_.beats.end(), d - 0.025f);
-                 it != detection_.beats.end() && *it <= d + 0.025f; ++it)
-                if (bars.empty() || *it > bars.back()) { bars.push_back(*it); break; }
-
-        detection_.downbeats = MeterOverride::downbeats(detection_.beats, bars, autoMeter,
-            {detection_.timeSigNum, detection_.timeSigDenom});
+        barsForMeter();
         applyUndoPoint_.clear();
         applyRedoPoint_.clear();
-        waveformView.setMeter(detection_.downbeats, meterId_);
+        waveformView.setMeter(detection_.downbeats, meterKey());
         saveCurrentItemState();
     }
     updateUI();

@@ -328,7 +328,15 @@ private:
     // Apply a time-sig dropdown selection: override meter + recompute
     // downbeats (or restore neural ones for Auto)
     void applyTimeSigSelection(int meterId);
-    void setMeterFields(int meterId);  // meterId_ and the meter of detection_
+    // meterId_ and the meter of detection_, which counts detected beats: 4/4
+    // picked at half the beat rate is 8. Needs bpm_ and the beats.
+    void setMeterFields(int meterId);
+    void barsForMeter();     // downbeats of detection_ for its meter
+    void recountBars();      // the BPM changed: a picked meter stays what it is
+    void updateMeterText();  // the list next to the BPM
+    // How a meter in detected beats is written into the project at the BPM shown
+    juce::String writtenMeter(int num, int denom) const;
+    int meterKey() const { return meterId_ * 1000 + detection_.timeSigNum; }  // for the undo steps
     // Show cache_[current item] as it was left (BPM, meter, marker mode)
     bool showCachedResult();
     bool undoLastApply(bool redo);
