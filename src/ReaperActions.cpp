@@ -1164,7 +1164,7 @@ int ReaperActions::insertTempoMap(MediaItem_Take* take, MediaItem* item,
     }
 
     char label[64];
-    snprintf(label, sizeof(label), "ReaBeat: Insert %d tempo marker(s)", count);
+    snprintf(label, sizeof(label), "ReaBeat: Insert %d tempo marker%s", count, count == 1 ? "" : "s");
     Undo_EndBlock2(nullptr, label, -1);
     return count;
 }
@@ -1474,7 +1474,7 @@ bool ReaperActions::setSessionTempo(double quarterBpm)
         else
             SetCurrentBPM(nullptr, quarterBpm, true);
     }
-    Undo_EndBlock2(nullptr, "ReaBeat: Set session tempo", -1);
+    Undo_EndBlock2(nullptr, "ReaBeat: Set project tempo", -1);
     return true;
 }
 

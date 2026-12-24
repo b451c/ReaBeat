@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "ReaperActions.h"
 #include "ActionRunner.h"
+#include "Meter.h"
 #include "MeterOverride.h"
 #include "ModelManager.h"
 #include "FilenameParser.h"
@@ -9,62 +10,9 @@
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
+#include <climits>
+#include <tuple>
 
-// --- Custom LookAndFeel for radio buttons (circles instead of checkboxes) ---
-
-class RadioLookAndFeel : public juce::LookAndFeel_V4
-{
-public:
-    void drawToggleButton(juce::Graphics& g, juce::ToggleButton& btn,
-                          bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override
-    {
-        auto fontSize = juce::jmin(15.0f, static_cast<float>(btn.getHeight()) * 0.75f);
-        auto tickWidth = fontSize * 1.1f;
-        auto r = juce::Rectangle<float>(4.0f, (btn.getHeight() - tickWidth) * 0.5f, tickWidth, tickWidth);
-
-        if (btn.getRadioGroupId() > 0)
-        {
-            // Draw as radio button (circle)
-            g.setColour(juce::Colour(0xff3a3a3a));
-            g.fillEllipse(r);
-            g.setColour(juce::Colour(0xff555555));
-            g.drawEllipse(r.reduced(0.5f), 1.0f);
-
-            if (btn.getToggleState())
-            {
-                auto inner = r.reduced(tickWidth * 0.25f);
-                g.setColour(juce::Colour(0xffc8a040));
-                g.fillEllipse(inner);
-            }
-        }
-        else
-        {
-            // Draw as checkbox (square with tick)
-            g.setColour(juce::Colour(0xff3a3a3a));
-            g.fillRoundedRectangle(r, 2.0f);
-            g.setColour(juce::Colour(0xff555555));
-            g.drawRoundedRectangle(r.reduced(0.5f), 2.0f, 1.0f);
-
-            if (btn.getToggleState())
-            {
-                g.setColour(juce::Colour(0xffc8a040));
-                auto tick = r.reduced(3.0f);
-                g.drawLine(tick.getX(), tick.getCentreY(),
-                           tick.getCentreX(), tick.getBottom(), 2.0f);
-                g.drawLine(tick.getCentreX(), tick.getBottom(),
-                           tick.getRight(), tick.getY(), 2.0f);
-            }
-        }
-
-        g.setColour(btn.findColour(juce::ToggleButton::textColourId));
-        g.setFont(fontSize);
-        g.drawFittedText(btn.getButtonText(),
-                         btn.getLocalBounds().withTrimmedLeft(static_cast<int>(tickWidth + 8.0f)),
-                         juce::Justification::centredLeft, 1);
-    }
-};
-
-static RadioLookAndFeel radioLookAndFeel;
 
 // --- Text helpers ---
 
@@ -75,9 +23,26 @@ static juce::String fromUtf8(const std::string& s)
     return juce::String::fromUTF8(s.data(), static_cast<int>(s.size()));
 }
 
+// Shortened in the middle: the end of a file name often tells takes apart
+static juce::String shortenedToWidth(const juce::String& s, const juce::Font& font, int maxWidth)
+{
+    if (ReaBeatLookAndFeel::textWidth(font, s) <= maxWidth) return s;
+    auto cut = [&](int keep) { return s.substring(0, (keep + 1) / 2) + "..." + s.substring(s.length() - keep / 2); };
+    int lo = 2, hi = s.length() - 1;  // characters to keep
+    while (lo < hi)
+    {
+        const int mid = (lo + hi + 1) / 2;
+        if (ReaBeatLookAndFeel::textWidth(font, cut(mid)) <= maxWidth) lo = mid;
+        else hi = mid - 1;
+    }
+    return cut(lo);
+}
+
 static juce::String shortened(const juce::String& s, int maxChars)
 {
-    return s.length() > maxChars ? s.substring(0, maxChars - 3) + "..." : s;
+    if (s.length() <= maxChars) return s;
+    const int keep = maxChars - 3;
+    return s.substring(0, (keep + 1) / 2) + "..." + s.substring(s.length() - keep / 2);
 }
 
 // --- BPM fields ---
@@ -103,6 +68,7 @@ private:
 // The upper limit is REAPER's own, so that no action refuses a typed value later
 static constexpr double kMinBpm = 20.0;
 static constexpr double kMaxBpm = 960.0;
+static const char* const kDiscardText = "Detecting again replaces your edited beats. Click again to continue.";
 static const char* const kBpmRangeText = "BPM must be between 20 and 960";
 
 // An empty field is fine: it means "use the detected / project tempo"
@@ -113,17 +79,24 @@ static bool isUsableBpmText(const juce::String& text)
     return v >= kMinBpm && v <= kMaxBpm;
 }
 
-// Layout; the rows themselves are in headerRows(), resultRows() and actionRows()
-static constexpr int kMarginX = 16, kMarginY = 10;
+// Layout; the rows themselves are in headerRows(), bpmRows(), actionGridRows()
+// and optionRows()
+static constexpr int kGap = 8;             // between groups of controls
 static constexpr int kMinWaveH = 60;
-static constexpr int kWaveGap = 6;         // between the waveform and the BPM row
-static constexpr int kMinActionsH = 72;    // less is not worth scrolling in
-static constexpr int kApplyGap = 8, kApplyH = 28, kApplyStatusGap = 4;
-static constexpr int kStatusH = 28;        // two lines: warnings can be long
-static constexpr int kCompactApplyW = 110; // Apply next to the status
-static constexpr int kMinCompactW = 400;
-static constexpr int kMinResultsW = 466;   // BPM row with beat count and confidence
+static constexpr int kWaveGap = 6;         // below the waveform
+static constexpr int kHelpH = 20;
+static constexpr int kOptionRowH = 28, kControlH = 22, kHintLineH = 13;
+static constexpr int kMinActionsH = 54;    // the 2 x 2 grid; less is not worth scrolling in
+static constexpr int kOneColumnW = 360;    // narrower: one action per row
+static constexpr int kWideOptionsW = 440;  // narrower: one option per row
+static constexpr int kApplyGap = 6, kApplyH = 28, kApplyStatusGap = 4;
+static constexpr int kStripH = 200;        // lower: one header row, small margins
+static constexpr int kStatusH = 30, kNarrowStatusH = 40;  // two and three lines: warnings can be long
+static constexpr int kNarrowStatusW = 440;
+static constexpr int kMinCompactW = 520;   // Apply next to the status
 static constexpr int kScrollBarW = 8;
+// Wide and low (REAPER's bottom docker): waveform left, everything else right
+static constexpr int kColumnW = 468, kTwoColumnsW = 844, kTwoColumnsMaxH = 460;
 
 static juce::String bpmText(double bpm) { return juce::String(bpm, 1); }
 
@@ -197,8 +170,7 @@ public:
     // and kill the thread in the middle of a network call
     void stop()
     {
-        signalThreadShouldExit();
-        download_.cancel();
+        cancelDownload();
         stopThread(20000);
     }
 
@@ -207,12 +179,23 @@ public:
         juce::String error;
         bool downloaded = false;
         const bool ok = loadExisting(error) || (!threadShouldExit() && canDownload_ && fetch(error, downloaded));
+        const auto problem = ok ? ModelProblem::none
+                           : threadShouldExit() ? ModelProblem::cancelled
+                           : canDownload_ && !downloaded ? ModelProblem::download
+                                                         : ModelProblem::other;
 
-        juce::MessageManager::callAsync([safe = safeOwner_, ok, downloaded, error]()
+        juce::MessageManager::callAsync([safe = safeOwner_, ok, downloaded, problem, error]()
         {
             if (auto* owner = safe.getComponent())
-                owner->onModelThreadDone(ok, downloaded, error);
+                owner->onModelThreadDone(ok, downloaded, problem, error);
         });
+    }
+
+    // The Cancel button; run() then ends on its own
+    void cancelDownload()
+    {
+        signalThreadShouldExit();
+        download_.cancel();
     }
 
 private:
@@ -235,7 +218,7 @@ private:
             // downloading it again would not help
             if (ModelManager::isIntact(path))
             {
-                error = "The model file is fine but ONNX Runtime could not load it";
+                error = kLoadError;
                 canDownload_ = false;
                 return false;
             }
@@ -268,7 +251,7 @@ private:
         downloaded = true;
         for (auto& path : ModelManager::findModels())
             if (!threadShouldExit() && detector_.loadModel(path)) return true;
-        error = "The model was downloaded but ONNX Runtime could not load it";
+        error = kLoadError;
         return false;
     }
 
@@ -280,6 +263,9 @@ private:
                 owner->onModelDownloading(progress);
         });
     }
+
+    static constexpr const char* kLoadError =
+        "The detection model could not be loaded. Reinstall ReaBeat (both files).";
 
     juce::Component::SafePointer<MainComponent> safeOwner_;
     BeatDetector& detector_;
@@ -306,50 +292,86 @@ static float defaultUiScale()
 #endif
 }
 
+// --- Remembered choices (ExtState "ReaBeat") ---
+
+static void savePref(const char* key, int value)
+{
+    SetExtState("ReaBeat", key, std::to_string(value).c_str(), true);
+}
+
+static int loadPref(const char* key, int fallback, int lo, int hi)
+{
+    const char* s = GetExtState("ReaBeat", key);
+    char* end = nullptr;
+    const long v = s && s[0] ? std::strtol(s, &end, 10) : fallback;
+    return end && *end ? fallback : v < lo || v > hi ? fallback : static_cast<int>(v);
+}
+
+// Gold marks the one next step (and the metronome while it is on)
+static void setGold(juce::TextButton& button, bool gold)
+{
+    const juce::Colour fill(gold ? 0xffc8a040 : 0xff3a3a3a), text(gold ? 0xff1e1e1e : 0xffe8e8e8);
+    if (button.isColourSpecified(juce::TextButton::buttonColourId)
+        && button.findColour(juce::TextButton::buttonColourId) == fill) return;
+    button.setColour(juce::TextButton::buttonColourId, fill);
+    button.setColour(juce::TextButton::textColourOffId, text);
+    button.setColour(juce::ComboBox::outlineColourId, gold ? fill : juce::Colour(0xff6a6a6a));
+}
+
 // --- Constructor ---
 
 MainComponent::MainComponent()
     : icon_(juce::ImageFileFormat::loadFrom(BinaryData::icon_png, BinaryData::icon_pngSize))
 {
+    setLookAndFeel(&lookAndFeel_);
+
+    // Labels start at the left edge of their cell, in line with the controls
+    auto setupLabel = [](juce::Component& parent, juce::Label& label, const juce::String& text = {},
+                         juce::Colour colour = Colors::textDim, float height = 12.0f)
+    {
+        label.setText(text, juce::dontSendNotification);
+        label.setFont(juce::FontOptions(height));
+        label.setColour(juce::Label::textColourId, colour);
+        label.setBorderSize({1, 0, 1, 0});
+        parent.addAndMakeVisible(label);
+    };
+    auto setupButton = [this](juce::Component& parent, juce::TextButton& button, const juce::String& tooltip = {})
+    {
+        setGold(button, false);
+        button.setTooltip(tooltip);
+        button.addListener(this);
+        parent.addAndMakeVisible(button);
+    };
+
     // Header
-    titleLabel.setText("ReaBeat", juce::dontSendNotification);
+    setupLabel(headerPanel_, titleLabel, "ReaBeat", Colors::accent);
     titleLabel.setFont(juce::FontOptions(18.0f, juce::Font::bold));
-    titleLabel.setColour(juce::Label::textColourId, Colors::accent);
-    titleLabel.setInterceptsMouseClicks(true, false);
-    titleLabel.addMouseListener(this, false);
-    addAndMakeVisible(titleLabel);
-
-    versionLabel.setText("v" REABEAT_VERSION, juce::dontSendNotification);
-    versionLabel.setFont(juce::FontOptions(11.0f));
-    versionLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addAndMakeVisible(versionLabel);
-
-    metronomeBtn.setColour(juce::TextButton::buttonColourId, Colors::buttonBg);
-    metronomeBtn.setColour(juce::TextButton::textColourOnId, Colors::textDim);
-    metronomeBtn.setTooltip("Toggle REAPER metronome");
-    metronomeBtn.addListener(this);
-    resultsPanel_.addChildComponent(metronomeBtn);
-
-    supportButton.setColour(juce::TextButton::buttonColourId, Colors::buttonBg);
-    supportButton.setColour(juce::TextButton::textColourOnId, Colors::textDim);
-    supportButton.addListener(this);
-    addAndMakeVisible(supportButton);
+    titleLabel.addMouseListener(this, false);  // opens the Options menu as well
+    setupLabel(headerPanel_, versionLabel, "v" REABEAT_VERSION);
+    setupButton(headerPanel_, optionsButton);
+    setupButton(headerPanel_, supportButton);
 
     // Source
-    sourceLabel.setText("Select an audio item in REAPER", juce::dontSendNotification);
-    sourceLabel.setFont(juce::FontOptions(12.0f));
-    sourceLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addAndMakeVisible(sourceLabel);
-
-    detectButton.setColour(juce::TextButton::buttonColourId, Colors::accent);
-    detectButton.setColour(juce::TextButton::textColourOnId, juce::Colour(0xff1e1e1e));
-    detectButton.addListener(this);
+    setupLabel(headerPanel_, sourceLabel);
+    setupButton(headerPanel_, detectButton);
     detectButton.setEnabled(false);
-    detectButton.setTooltip("Run neural beat detection on the selected audio item");
-    addAndMakeVisible(detectButton);
+
+    // Empty screen
+    setupLabel(*this, emptyErrorLabel, {}, Colors::error, 14.0f);
+    setupLabel(*this, emptyLabel, {}, Colors::text, 14.0f);
+    for (auto* label : {&emptyErrorLabel, &emptyLabel})
+    {
+        label->setJustificationType(juce::Justification::centredTop);
+        label->setMinimumHorizontalScale(1.0f);
+    }
 
     // Waveform
-    resultsPanel_.addChildComponent(waveformView);
+    wavePanel_.addAndMakeVisible(waveformView);
+    setupLabel(wavePanel_, helpLabel);
+    setupLabel(wavePanel_, gapLabel, {}, Colors::warning);
+    gapLabel.setJustificationType(juce::Justification::centredRight);
+    waveformView.onHelpChanged = [this]() { updateHelpLine(); };
+    waveformView.onNoGaps = [this]() { setStatus("No gaps between beats", Colors::text); };
     waveformView.onBeatCrossed = [this](bool isDownbeat)
     {
         beatFlashing_ = true;
@@ -366,17 +388,10 @@ MainComponent::MainComponent()
         if (meterId_ == 1) autoDownbeats_ = downbeats;
         applyUndoPoint_.clear();  // the edit is newer than the last Apply
         applyRedoPoint_.clear();
+        if (replaced_ && replaced_->redo) replaced_.reset();
         updateGrid();
-
-        // Update beat/bar counts
-        int bars = downbeats.empty() ? 0 : static_cast<int>(downbeats.size());
-        char bc[64];
-        snprintf(bc, sizeof(bc), "%zu beats | %d bars", beats.size(), bars);
-        beatCountLabel.setText(bc, juce::dontSendNotification);
-
-        char msg[64];
-        snprintf(msg, sizeof(msg), "%zu beats (edited)", beats.size());
-        setStatus(msg, Colors::warning);
+        updateNumbers();
+        setStatus(juce::String(static_cast<int>(beats.size())) + " beats, edited", Colors::text);
     };
 
     waveformView.onMeterRestored = [this](int id)
@@ -384,7 +399,12 @@ MainComponent::MainComponent()
         setMeterFields(id);
         updateUI();
     };
-    waveformView.onUndoRequested = [this](bool redo) { return undoLastApply(redo); };
+    waveformView.onUndoRequested = [this](bool redo)
+    {
+        // The latest step first: the Apply, edits made here (the view has
+        // them), and before all of those the detection itself
+        return undoLastApply(redo) || (!waveformView.canRestore(redo) && swapReplacedResult(redo));
+    };
 
     waveformView.onApplyRequested = [this]() { requestApply(); };
 
@@ -401,7 +421,7 @@ MainComponent::MainComponent()
         const bool ok = ReaperActions::addOneStretchMarker(take, item, src, dst) >= 0;
         lastStretchMarkerCount_ = -1;
         setStatus(ok ? "Stretch marker added" : "Could not add a stretch marker here",
-                  ok ? Colors::success : Colors::warning);
+                  ok ? Colors::success : Colors::error);
     };
 
     waveformView.onMarkerMove = [this](float oldSrc, float newSrc)
@@ -413,7 +433,7 @@ MainComponent::MainComponent()
             static_cast<double>(oldSrc), static_cast<double>(newSrc));
         lastStretchMarkerCount_ = -1;
         setStatus(ok ? "Stretch marker moved" : "Could not move the stretch marker",
-                  ok ? Colors::success : Colors::warning);
+                  ok ? Colors::success : Colors::error);
     };
 
     waveformView.onMarkerDelete = [this](float srcTime)
@@ -425,171 +445,115 @@ MainComponent::MainComponent()
             static_cast<double>(srcTime));
         lastStretchMarkerCount_ = -1;
         setStatus(ok ? "Stretch marker deleted" : "Could not delete the stretch marker",
-                  ok ? Colors::success : Colors::warning);
+                  ok ? Colors::success : Colors::error);
     };
 
     // Progress
     progressBar = std::make_unique<juce::ProgressBar>(progressValue);
-    progressBar->setColour(juce::ProgressBar::foregroundColourId, Colors::accent);
     addChildComponent(progressBar.get());
-
-    progressLabel.setFont(juce::FontOptions(11.0f));
-    progressLabel.setColour(juce::Label::textColourId, Colors::textDim);
+    setupLabel(*this, progressLabel);
     progressLabel.setJustificationType(juce::Justification::centred);
-    addChildComponent(progressLabel);
+    progressLabel.setVisible(false);
 
     // Results
-    bpmLabel.setText("BPM:", juce::dontSendNotification);
-    bpmLabel.setFont(juce::FontOptions(13.0f));
-    bpmLabel.setColour(juce::Label::textColourId, Colors::text);
-    resultsPanel_.addChildComponent(bpmLabel);
+    setupLabel(bpmPanel_, bpmLabel, "BPM:", Colors::text, 13.0f);
+    setupButton(bpmPanel_, bpmHalfBtn, "Half the BPM");
+    setupButton(bpmPanel_, bpmDoubleBtn, "Double the BPM");
 
-    auto setupOctaveBtn = [this](juce::TextButton& btn, const juce::String& tooltip) {
-        btn.setColour(juce::TextButton::buttonColourId, Colors::inputBg);
-        btn.setColour(juce::TextButton::textColourOnId, Colors::textDim);
-        btn.setTooltip(tooltip);
-        btn.addListener(this);
-        resultsPanel_.addChildComponent(btn);
+    auto setupField = [this](juce::Component& parent, juce::TextEditor& field, juce::Colour colour, juce::Font font)
+    {
+        field.setFont(font);
+        field.setColour(juce::TextEditor::textColourId, colour);
+        field.setJustification(juce::Justification::centred);
+        field.setIndents(4, 0);  // the default sets the digits too low
+        field.setInputFilter(new BpmInputFilter(), true);
+        // Return / Escape finish typing and give the shortcuts back
+        field.onReturnKey = [this, &field]() { finishTyping(field); grabKeyboardFocus(); };
+        field.onEscapeKey = [this]() { grabKeyboardFocus(); };
+        field.onFocusLost = [this, &field]() { finishTyping(field); };
+        parent.addAndMakeVisible(field);
     };
-    setupOctaveBtn(bpmHalfBtn, "Half tempo (octave down)");
-    setupOctaveBtn(bpmDoubleBtn, "Double tempo (octave up)");
-
-    bpmEditor.setFont(juce::FontOptions(16.0f, juce::Font::bold));
-    bpmEditor.setColour(juce::TextEditor::backgroundColourId, Colors::inputBg);
-    bpmEditor.setColour(juce::TextEditor::textColourId, Colors::accent);
-    bpmEditor.setJustification(juce::Justification::centred);
-    bpmEditor.setInputFilter(new BpmInputFilter(), true);
+    setupField(bpmPanel_, bpmEditor, Colors::accent, juce::FontOptions(16.0f, juce::Font::bold));
     bpmEditor.onTextChange = [this]()
     {
-        bpmEditor.applyColourToAllText(isUsableBpmText(bpmEditor.getText()) ? Colors::accent : Colors::error);
         const auto text = bpmEditor.getText();
-        if (isUsableBpmText(text))
-        {
-            bpm_ = text.trim().isEmpty() ? detection_.tempo : text.getDoubleValue();
-            updateBpmHint();
-        }
+        const bool usable = isUsableBpmText(text);
+        bpmEditor.applyColourToAllText(usable ? Colors::accent : Colors::error);
+        if (!usable) return;
+        bpm_ = text.trim().isEmpty() ? detection_.tempo : text.getDoubleValue();
+        updateBpmHint();
+        if (statusLabel.getText() == kBpmRangeText) clearStatus();
     };
-    bpmEditor.onFocusLost = [this]()
+
+    setupLabel(bpmPanel_, bpmHintLabel);
+    bpmHintLabel.setJustificationType(juce::Justification::centredRight);
+
+    setupButton(bpmPanel_, setSessionTempoBtn, "Set the project tempo to this BPM");
+    setupButton(bpmPanel_, metronomeBtn, "Toggle REAPER's metronome");
+
+    // Lists: the ids are what the code (and the saved choice) goes by
+    auto setupCombo = [](juce::Component& parent, juce::ComboBox& combo,
+                         std::initializer_list<const char*> entries, const juce::String& tooltip = {})
     {
-        if (detected_ && bpmEditor.isEmpty()) setBpm(bpm_);
+        for (auto* entry : entries) combo.addItem(entry, combo.getNumItems() + 1);
+        combo.setTooltip(tooltip);
+        parent.addAndMakeVisible(combo);
     };
-    resultsPanel_.addChildComponent(bpmEditor);
-
-    bpmOriginalLabel.setFont(juce::FontOptions(10.0f));
-    bpmOriginalLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    resultsPanel_.addChildComponent(bpmOriginalLabel);
-
-    setSessionTempoBtn.setColour(juce::TextButton::buttonColourId, Colors::buttonBg);
-    setSessionTempoBtn.setColour(juce::TextButton::textColourOnId, Colors::accent);
-    setSessionTempoBtn.setTooltip("Set the REAPER session tempo to this BPM");
-    setSessionTempoBtn.addListener(this);
-    resultsPanel_.addChildComponent(setSessionTempoBtn);
 
     // Time signature: shows the detected meter, allows manual override.
     // Compound meters (6/8, 9/8, 12/8) are commonly detected as 4/4 - the
     // override recomputes downbeats from the chosen meter.
-    timeSigCombo.addItem("Auto", 1);
+    setupCombo(bpmPanel_, timeSigCombo, {"Auto"},
+               "Time signature. Auto = as detected. Pick another one to set the bars yourself "
+               "(6/8, 9/8 and 12/8 are often detected as 4/4)");
     for (int id = 2; id < 2 + static_cast<int>(std::size(kMeters)); ++id)
         timeSigCombo.addItem(meterText(kMeters[id - 2]), id);
     timeSigCombo.setSelectedId(1, juce::dontSendNotification);
-    timeSigCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
-    timeSigCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    timeSigCombo.setTooltip("Time signature. Auto = neural detection; pick a meter to recompute bars manually (6/8, 9/8, 12/8 are often misdetected as 4/4)");
     timeSigCombo.onChange = [this]() { applyTimeSigSelection(timeSigCombo.getSelectedId()); };
-    resultsPanel_.addChildComponent(timeSigCombo);
 
-    beatCountLabel.setFont(juce::FontOptions(11.0f));
-    beatCountLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    resultsPanel_.addChildComponent(beatCountLabel);
-
-    confidenceLabel.setFont(juce::FontOptions(11.0f));
+    setupLabel(bpmPanel_, beatCountLabel);
+    setupLabel(bpmPanel_, confidenceLabel);
     confidenceLabel.setTooltip("How much of the result was really detected at an even spacing. "
                                "Lower means more filled-in or uneven beats: check them in the waveform first");
-    resultsPanel_.addChildComponent(confidenceLabel);
 
-    // Action mode - use custom LookAndFeel for radio circles
-    actionLabel.setText("Action", juce::dontSendNotification);
-    actionLabel.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    actionLabel.setColour(juce::Label::textColourId, Colors::text);
-    actionsPanel_.addChildComponent(actionLabel);
-
-    matchTempoRadio.setRadioGroupId(1);
-    tempoMapRadio.setRadioGroupId(1);
-    stretchRadio.setRadioGroupId(1);
-    clickTrackRadio.setRadioGroupId(1);
-    matchTempoRadio.setToggleState(true, juce::dontSendNotification);
-
-    auto setupRadio = [this](juce::ToggleButton& btn, const juce::String& tooltip) {
-        btn.setLookAndFeel(&radioLookAndFeel);
-        btn.setColour(juce::ToggleButton::textColourId, Colors::text);
-        btn.setColour(juce::ToggleButton::tickColourId, Colors::accent);
+    // Actions
+    auto setupRadio = [this](juce::ToggleButton& btn, ActionMode mode, const juce::String& tooltip)
+    {
+        btn.setRadioGroupId(1, juce::dontSendNotification);
         btn.setTooltip(tooltip);
-        btn.onClick = [this]() {
-            if (matchTempoRadio.getToggleState()) setActionMode(kMatchTempo);
-            else if (tempoMapRadio.getToggleState()) setActionMode(kTempoMap);
-            else if (stretchRadio.getToggleState()) setActionMode(kStretchMarkers);
-            else if (clickTrackRadio.getToggleState()) setActionMode(kClickTrack);
-            // Show the action with its options: down to the next action
-            const juce::ToggleButton* const radios[] = {&matchTempoRadio, &tempoMapRadio, &stretchRadio, &clickTrackRadio};
-            const int top = radios[actionMode_]->getY();
-            int bottom = actionsPanel_.getHeight();
-            for (auto* radio : radios)
-                if (radio->getY() > top) bottom = std::min(bottom, radio->getY());
-            reveal(actionsPanel_.getY() + top, actionsPanel_.getY() + bottom);
+        btn.onClick = [this, mode, &btn]()
+        {
+            if (!btn.getToggleState()) return;
+            if (mode != actionMode_) savePref("action", mode);
+            setActionMode(mode);
+            revealSelectedAction();
         };
-        actionsPanel_.addChildComponent(btn);
+        actionsPanel_.addAndMakeVisible(btn);
     };
-    setupRadio(matchTempoRadio, "Adjust playrate to target BPM (pitch preserved via elastique)");
-    setupRadio(tempoMapRadio, "Sync REAPER's grid to audio without modifying the item");
-    setupRadio(stretchRadio, "Place stretch markers at detected beat positions");
-    setupRadio(clickTrackRadio, "New track with one MIDI note per beat (downbeats: other note, louder)");
-
-    clickTrackHint.setText("Creates a new track below - add an instrument to hear it",
-                           juce::dontSendNotification);
-    clickTrackHint.setFont(juce::FontOptions(11.0f));
-    clickTrackHint.setColour(juce::Label::textColourId, Colors::textDim);
-    actionsPanel_.addChildComponent(clickTrackHint);
+    setupRadio(matchTempoRadio, kMatchTempo,
+               "Change the item's playback rate to reach the target BPM. Pitch stays the same.");
+    setupRadio(tempoMapRadio, kTempoMap, "Sync REAPER's grid to the audio without modifying the item");
+    setupRadio(stretchRadio, kStretchMarkers, "Place stretch markers at the detected beats");
+    setupRadio(clickTrackRadio, kClickTrack, "New track with one MIDI note per beat (downbeats: other note, louder)");
+    setupLabel(actionsPanel_, hintLabel);
+    hintLabel.setMinimumHorizontalScale(1.0f);
 
     // Match Tempo options
-    matchRefLabel.setText("Match to:", juce::dontSendNotification);
-    matchRefLabel.setFont(juce::FontOptions(11.0f));
-    matchRefLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    actionsPanel_.addChildComponent(matchRefLabel);
-
-    matchRefCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
-    matchRefCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    matchRefCombo.setTooltip("Select reference track for tempo matching");
+    setupLabel(actionsPanel_, matchRefLabel, "Match to:");
+    setupCombo(actionsPanel_, matchRefCombo, {}, "Match to the project tempo, or to another item you have detected");
     matchRefCombo.onChange = [this]()
     {
-        int id = matchRefCombo.getSelectedId();
-
-        // Save selection immediately for this item
+        // Save selection immediately for this item ("" = project)
         if (!currentItem_.guid.empty())
-        {
-            if (id >= 2)
-            {
-                int idx = id - 2;
-                if (idx >= 0 && idx < static_cast<int>(matchRefGuids_.size()))
-                    matchRefSelection_[currentItem_.guid] = matchRefGuids_[idx];
-            }
-            else
-                matchRefSelection_[currentItem_.guid] = "";
-        }
-
+            matchRefSelection_[currentItem_.guid] =
+                hasReference() ? matchRefGuids_[static_cast<size_t>(matchRefCombo.getSelectedId() - 2)] : "";
         targetTyped_ = false;
         refreshTarget();
+        updateControls();
     };
-    actionsPanel_.addChildComponent(matchRefCombo);
 
-    targetBpmLabel.setText("Target BPM:", juce::dontSendNotification);
-    targetBpmLabel.setFont(juce::FontOptions(11.0f));
-    targetBpmLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    actionsPanel_.addChildComponent(targetBpmLabel);
-
-    targetBpmEditor.setFont(juce::FontOptions(13.0f));
-    targetBpmEditor.setColour(juce::TextEditor::backgroundColourId, Colors::inputBg);
-    targetBpmEditor.setColour(juce::TextEditor::textColourId, Colors::text);
-    targetBpmEditor.setInputFilter(new BpmInputFilter(), true);
+    setupLabel(actionsPanel_, targetBpmLabel, "Target BPM:");
+    setupField(actionsPanel_, targetBpmEditor, Colors::text, juce::FontOptions(13.0f));
     targetBpmEditor.onTextChange = [this]()
     {
         const auto text = targetBpmEditor.getText();
@@ -597,120 +561,88 @@ MainComponent::MainComponent()
         targetBpmEditor.applyColourToAllText(usable ? Colors::text : Colors::error);
         targetTyped_ = text.trim().isNotEmpty();
         if (targetTyped_ && usable) targetBpm_ = text.getDoubleValue();
+        if (usable && statusLabel.getText() == kBpmRangeText) clearStatus();
     };
-    actionsPanel_.addChildComponent(targetBpmEditor);
 
-    alignCheckbox.setToggleState(true, juce::dontSendNotification);
-    alignCheckbox.setLookAndFeel(&radioLookAndFeel);
-    alignCheckbox.setColour(juce::ToggleButton::textColourId, Colors::text);
-    alignCheckbox.setColour(juce::ToggleButton::tickColourId, Colors::accent);
-    actionsPanel_.addChildComponent(alignCheckbox);
+    alignCheckbox.setToggleState(loadPref("align", 1, 0, 1) == 1, juce::dontSendNotification);
+    alignCheckbox.setTooltip("Moves the item so its first downbeat falls on a bar line");
+    alignCheckbox.onClick = [this]() { savePref("align", alignCheckbox.getToggleState()); };
+    actionsPanel_.addAndMakeVisible(alignCheckbox);
 
-    // Tempo Map mode
-    tempoMapModeCombo.addItem("Constant", 1);
-    tempoMapModeCombo.addItem("Variable - bars", 2);
-    tempoMapModeCombo.addItem("Variable - beats", 3);
-    tempoMapModeCombo.setSelectedId(1);
-    tempoMapModeCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
-    tempoMapModeCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    actionsPanel_.addChildComponent(tempoMapModeCombo);
+    setupLabel(actionsPanel_, refNoteLabel,
+               "Changes both items and the project tempo: one grid, stretch markers on both.", Colors::warning);
+    refNoteLabel.setMinimumHorizontalScale(1.0f);
+
+    // The other lists remember what was chosen
+    auto remember = [](juce::ComboBox& combo, const char* key, int fallback, std::function<void()> then = {})
+    {
+        combo.setSelectedId(loadPref(key, fallback, 1, combo.getNumItems()), juce::dontSendNotification);
+        combo.onChange = [&combo, key, then]()
+        {
+            savePref(key, combo.getSelectedId());
+            if (then) then();
+        };
+    };
+
+    // Tempo Map options
+    setupLabel(actionsPanel_, tempoModeLabel, "Tempo:");
+    setupCombo(actionsPanel_, tempoMapModeCombo, {"Constant (one tempo)", "Variable - bars", "Variable - beats"},
+               "Constant: one tempo for the whole item. Variable: a tempo marker at every bar or beat.");
+    remember(tempoMapModeCombo, "tempomode", 1);
 
     // Stretch Markers options
-    markerModeCombo.addItem("Every beat", 1);
-    markerModeCombo.addItem("Downbeats only", 2);
-    markerModeCombo.setSelectedId(1);
-    markerModeCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
-    markerModeCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    actionsPanel_.addChildComponent(markerModeCombo);
+    setupLabel(actionsPanel_, quantizeLabel, "Quantize:");
+    setupCombo(actionsPanel_, quantizeCombo, {"Off (only set markers)", "Straight (even BPM grid)",
+                                              "Bars (keep bar lengths)", "Project grid (REAPER grid)"},
+               "Where the beats go. Straight suits produced music, Bars suits live recordings. "
+               "Project grid lines the item up with other tracks.");
+    remember(quantizeCombo, "quantize", 2, [this]() { updateControls(); });
 
-    quantizeLabel.setText("Quantize:", juce::dontSendNotification);
-    quantizeLabel.setFont(juce::FontOptions(11.0f));
-    quantizeLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    actionsPanel_.addChildComponent(quantizeLabel);
-
-    quantizeCombo.addItem("Off", 1);
-    quantizeCombo.addItem("Straight", 2);
-    quantizeCombo.addItem("Bars", 3);
-    quantizeCombo.addItem("Project grid", 4);
-    quantizeCombo.setSelectedId(2);
-    quantizeCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
-    quantizeCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    quantizeCombo.setTooltip("Off = no stretch | Straight = mathematical grid | Bars = follow downbeats | Project grid = align to REAPER grid (multi-track sync)");
-    quantizeCombo.onChange = [this]()
-    {
-        // Visibility derives from the combo state, not from the slider's
-        // pre-update visibility (which lags one change behind)
-        bool showStrength = quantizeCombo.getSelectedId() > 1 && quantizeCombo.isVisible();
-        strengthLabel.setVisible(showStrength);
-        strengthSlider.setVisible(showStrength);
-        resized();
-    };
-    actionsPanel_.addChildComponent(quantizeCombo);
-
-    strengthLabel.setText("Strength:", juce::dontSendNotification);
-    strengthLabel.setFont(juce::FontOptions(11.0f));
-    strengthLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    actionsPanel_.addChildComponent(strengthLabel);
-
+    setupLabel(actionsPanel_, strengthLabel, "Strength:");
     strengthSlider.setRange(0, 100, 1);
-    strengthSlider.setValue(100, juce::dontSendNotification);
-    strengthSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 36, 18);
-    strengthSlider.setColour(juce::Slider::trackColourId, juce::Colour(0xffc8a040));
-    strengthSlider.setColour(juce::Slider::thumbColourId, juce::Colour(0xffc8a040));
-    strengthSlider.setColour(juce::Slider::backgroundColourId, juce::Colour(0xff2a2a2a));
-    strengthSlider.setColour(juce::Slider::textBoxTextColourId, Colors::text);
-    strengthSlider.setColour(juce::Slider::textBoxBackgroundColourId, Colors::inputBg);
-    strengthSlider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    strengthSlider.setValue(loadPref("strength", 100, 0, 100), juce::dontSendNotification);
+    strengthSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 40, 18);
     strengthSlider.setTextValueSuffix("%");
-    strengthSlider.setTooltip("Quantize strength: 100% = full grid snap, 50% = halfway, 0% = no change");
-    actionsPanel_.addChildComponent(strengthSlider);
+    strengthSlider.setTooltip("Quantize strength: 100% = exactly on the grid, 50% = halfway, 0% = no change");
+    auto saveStrength = [this]() { savePref("strength", juce::roundToInt(strengthSlider.getValue())); };
+    strengthSlider.onDragEnd = saveStrength;
+    strengthSlider.onValueChange = [this, saveStrength]() { if (!strengthSlider.isMouseButtonDown()) saveStrength(); };
+    actionsPanel_.addAndMakeVisible(strengthSlider);
 
-    stretchQualityCombo.addItem("Balanced", 1);
-    stretchQualityCombo.addItem("Transient", 2);
-    stretchQualityCombo.addItem("Tonal", 3);
-    stretchQualityCombo.setSelectedId(1);
-    stretchQualityCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
-    stretchQualityCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    actionsPanel_.addChildComponent(stretchQualityCombo);
+    setupLabel(actionsPanel_, markerModeLabel, "Markers:");
+    setupCombo(actionsPanel_, markerModeCombo, {"Every beat", "Downbeats only"},
+               "A stretch marker on every beat, or only on the first beat of each bar");
+    remember(markerModeCombo, "markers", 1);
+
+    setupLabel(actionsPanel_, stretchQualityLabel, "Stretch mode:");
+    setupCombo(actionsPanel_, stretchQualityCombo, {"Balanced", "Transient", "Tonal"},
+               "Transient suits drums, Tonal suits vocals and sustained notes");
+    remember(stretchQualityCombo, "stretchmode", 1);
 
     // Containers
-    resultsPanel_.onPaint = [this](juce::Graphics& g) { paintBeatDot(g); };
-    addChildComponent(resultsPanel_);
+    bpmPanel_.onPaint = [this](juce::Graphics& g) { paintBeatDot(g); };
+    addAndMakeVisible(headerPanel_);
+    addChildComponent(wavePanel_);
+    addChildComponent(bpmPanel_);
     scrollBody_.addAndMakeVisible(actionsPanel_);
     viewport_.setViewedComponent(&scrollBody_, false);
     viewport_.setScrollBarsShown(true, false);
     viewport_.setScrollBarThickness(kScrollBarW);
-    viewport_.getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId, Colors::textDim);
     addChildComponent(viewport_);
 
     // Apply
-    applyButton.setColour(juce::TextButton::buttonColourId, Colors::accent);
-    applyButton.setColour(juce::TextButton::textColourOnId, juce::Colour(0xff1e1e1e));
-    applyButton.setTooltip("Apply selected action (Enter)");
-    applyButton.addListener(this);
-    addChildComponent(applyButton);
+    setupButton(*this, applyButton, "Apply selected action (Enter)");
+    setGold(applyButton, true);
 
     // Status
-    statusLabel.setFont(juce::FontOptions(11.0f));
-    statusLabel.setColour(juce::Label::textColourId, Colors::textDim);
+    setupLabel(*this, statusLabel);
     statusLabel.setJustificationType(juce::Justification::topLeft);
     statusLabel.setMinimumHorizontalScale(0.85f);
-    addAndMakeVisible(statusLabel);
 
-    // Tooltips
-    tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 600);
-    tooltipCheckbox.setToggleState(true, juce::dontSendNotification);
-    tooltipCheckbox.setLookAndFeel(&radioLookAndFeel);
-    tooltipCheckbox.setColour(juce::ToggleButton::textColourId, Colors::textDim);
-    tooltipCheckbox.setColour(juce::ToggleButton::tickColourId, Colors::textDim);
-    tooltipCheckbox.onClick = [this]()
-    {
-        if (tooltipCheckbox.getToggleState())
-            tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 600);
-        else
-            tooltipWindow_.reset();
-    };
-    addAndMakeVisible(tooltipCheckbox);
+    // The panels got our look after their controls were made
+    sendLookAndFeelChange();
+
+    setTooltipsEnabled(loadPref("tooltips", 1, 0, 1) == 1);
 
     // Clicking a button, list or slider must not steal the keyboard: Space
     // would press the button again instead of play/stop, and Enter would open
@@ -726,16 +658,13 @@ MainComponent::MainComponent()
         }
     };
     keepFocusHere(*this);
-    keepFocusHere(resultsPanel_);
 
-    // Return / Escape finish typing and give the shortcuts back
-    for (auto* field : {&bpmEditor, &targetBpmEditor})
-    {
-        field->onReturnKey = [this]() { grabKeyboardFocus(); };
-        field->onEscapeKey = [this]() { grabKeyboardFocus(); };
-    }
+    juce::ToggleButton* const radios[] = {&matchTempoRadio, &tempoMapRadio, &stretchRadio, &clickTrackRadio};
+    actionMode_ = static_cast<ActionMode>(loadPref("action", kMatchTempo, kMatchTempo, kClickTrack));
+    radios[actionMode_]->setToggleState(true, juce::dontSendNotification);
 
-    setSize(460, 660);
+    setSize(500, 710);
+    updateControls();
 
     // The scale the user picked, otherwise one that fits the display
     const char* savedScale = GetExtState("ReaBeat", "uiscale");
@@ -753,193 +682,272 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
-    matchTempoRadio.setLookAndFeel(nullptr);
-    tempoMapRadio.setLookAndFeel(nullptr);
-    stretchRadio.setLookAndFeel(nullptr);
-    clickTrackRadio.setLookAndFeel(nullptr);
-    alignCheckbox.setLookAndFeel(nullptr);
-    tooltipCheckbox.setLookAndFeel(nullptr);
     tooltipWindow_.reset();
-
     stopTimer();
     if (detectionThread_)
         detectionThread_->stopThread(5000);
     modelThread_.reset();
+    setLookAndFeel(nullptr);
 }
 
 // --- Paint ---
 
 void MainComponent::paintBeatDot(juce::Graphics& g)
 {
-    // Beat indicator dot - left of "BPM:" label
-    float dotX = static_cast<float>(kMarginX - 12);
-    float dotY = static_cast<float>(bpmRowY_ + 8);
-
-    if (beatFlashing_)
-    {
-        float sz = beatFlashDownbeat_ ? 9.0f : 7.0f;
-        float offset = (9.0f - sz) * 0.5f;
-        g.setColour(Colors::accent);
-        g.fillEllipse(dotX + offset, dotY + offset, sz, sz);
-    }
-    else
-    {
-        g.setColour(Colors::accent.withAlpha(0.15f));
-        g.fillEllipse(dotX + 1.0f, dotY + 1.0f, 7.0f, 7.0f);
-    }
+    // Beat indicator left of "BPM:", while the project plays
+    if (!playing_ && !beatFlashing_) return;
+    const juce::Rectangle<float> area(static_cast<float>(kMarginX - 12), 7.0f, 9.0f, 9.0f);
+    g.setColour(beatFlashing_ ? Colors::accent : Colors::accent.withAlpha(0.15f));
+    g.fillEllipse(beatFlashing_ && beatFlashDownbeat_ ? area : area.reduced(1.0f));
 }
 
 void MainComponent::paint(juce::Graphics& g)
 {
     g.fillAll(Colors::bg);
 
-    auto area = getLocalBounds().reduced(kMarginX, 0);
-    g.setColour(juce::Colour(0xff333333));
-
     if (detected_)
     {
-        g.drawHorizontalLine(62, static_cast<float>(area.getX()), static_cast<float>(area.getRight()));
-        if (footerLineY_ > 0)
-            g.drawHorizontalLine(footerLineY_, 0.0f, static_cast<float>(getWidth()));
+        g.setColour(juce::Colour(0xff333333));
+        g.fillRect(footerLine_);
+        return;
     }
-    else
+    if (splashY_ <= 0) return;
+
+    // Splash:  [icon] ReaBeat
+    //          -------------------------
+    //          Neural beat detection for REAPER
+    const juce::String title("ReaBeat"), tagline("Neural beat detection for REAPER");
+    const float titleSize = 44.0f;
+    const juce::Font titleFont(juce::FontOptions(titleSize, juce::Font::bold));
+    const float titleW = juce::GlyphArrangement::getStringWidth(titleFont, title);
+
+    // The icon fills ~62% of its bounding box: draw it larger, so that it is
+    // as high as the title
+    const float iconW = titleSize, iconDraw = titleSize / 0.62f, iconGap = 8.0f;
+    const float blockW = iconW + iconGap + titleW;
+    const float x = (static_cast<float>(getWidth()) - blockW) * 0.5f, y = static_cast<float>(splashY_);
+
+    if (icon_.isValid())
     {
-        // Splash:  [icon] ReaBeat
-        //          ─────────────────────────
-        //          Neural beat detection for REAPER
-        int splashTop = 120;
-        int splashH = getHeight() - splashTop - 30;
-        if (splashH < 100) return;
-
-        // Title
-        juce::String title("ReaBeat");
-        juce::String tagline("Neural beat detection for REAPER");
-        float titleFontSize = 44.0f;
-        auto titleFont = juce::Font(juce::FontOptions(titleFontSize, juce::Font::bold));
-        juce::GlyphArrangement titleGa;
-        titleGa.addLineOfText(titleFont, title, 0, 0);
-        float titleW = titleGa.getBoundingBox(0, -1, false).getWidth();
-
-        // Icon inline with title: visual height = title cap height
-        // SVG content is ~62% of bounding box, so draw bigger to compensate
-        int iconVis = static_cast<int>(titleFontSize);
-        int iconDraw = static_cast<int>(static_cast<float>(iconVis) / 0.62f);
-        int iconPad = (iconDraw - iconVis) / 2;
-        int iconGap = 8;
-
-        // Block width = visible icon + gap + title
-        float blockW = static_cast<float>(iconVis + iconGap) + titleW;
-        float blockX = (static_cast<float>(getWidth()) - blockW) * 0.5f;
-
-        // Compute tagline font size (needed for centering)
-        float tagFontSize = 11.0f;
-        for (int iter = 0; iter < 5; ++iter)
-        {
-            auto tagFont = juce::Font(juce::FontOptions(tagFontSize));
-            juce::GlyphArrangement tagGa;
-            tagGa.addLineOfText(tagFont, tagline, 0, 0);
-            float measuredW = tagGa.getBoundingBox(0, -1, false).getWidth();
-            tagFontSize *= (blockW / measuredW);
-            tagFontSize = std::min(tagFontSize, 16.0f);
-        }
-        tagFontSize *= 0.95f;
-
-        // Center splash block vertically: title(44) + gap(8) + line(1) + gap(6) + tagline
-        int splashBlockH = static_cast<int>(titleFontSize) + 14 + static_cast<int>(tagFontSize) + 6;
-        int cy = splashTop + (splashH - splashBlockH) * 2 / 5;  // slightly above center
-
-        // Icon (drawn bigger, offset to compensate SVG padding)
-        if (icon_.isValid())
-        {
-            g.setOpacity(0.85f);
-            g.drawImage(icon_,
-                static_cast<int>(blockX) - iconPad, cy - iconPad,
-                iconDraw, iconDraw,
-                0, 0, icon_.getWidth(), icon_.getHeight());
-            g.setOpacity(1.0f);
-        }
-
-        // "ReaBeat" next to icon
-        float tx = blockX + static_cast<float>(iconVis + iconGap);
-        g.setColour(Colors::accent.withAlpha(0.8f));
-        g.setFont(titleFont);
-        g.drawText(title, static_cast<int>(tx), cy,
-                   static_cast<int>(titleW + 4), static_cast<int>(titleFontSize),
-                   juce::Justification::centredLeft);
-
-        // Separator line - full block width
-        float lineY = static_cast<float>(cy) + titleFontSize + 8;
-        g.setColour(Colors::textDim.withAlpha(0.25f));
-        g.drawHorizontalLine(static_cast<int>(lineY), blockX, blockX + blockW);
-
-        g.setColour(Colors::textDim.withAlpha(0.5f));
-        g.setFont(juce::FontOptions(tagFontSize));
-        g.drawText(tagline, static_cast<int>(blockX - 10), static_cast<int>(lineY + 6),
-                   static_cast<int>(blockW + 20), static_cast<int>(tagFontSize + 6),
-                   juce::Justification::centred);
+        g.setOpacity(0.85f);
+        const float pad = (iconDraw - iconW) * 0.5f;
+        g.drawImage(icon_, {x - pad, y - pad, iconDraw, iconDraw});
+        g.setOpacity(1.0f);
     }
+
+    g.setColour(Colors::accent.withAlpha(0.8f));
+    g.setFont(titleFont);
+    g.drawText(title, juce::Rectangle<float>(x + iconW + iconGap, y, titleW + 4.0f, titleSize),
+               juce::Justification::centredLeft);
+
+    // Separator, then the tagline at (nearly) the width of the block
+    g.setColour(Colors::textDim.withAlpha(0.25f));
+    g.fillRect(x, std::floor(y + titleSize + 8.0f), blockW, 1.0f);
+
+    const float unitW = juce::GlyphArrangement::getStringWidth(juce::Font(juce::FontOptions(100.0f)), tagline) / 100.0f;
+    const float tagSize = std::min(16.0f, blockW / unitW) * 0.95f;
+    g.setColour(Colors::textDim);
+    g.setFont(juce::FontOptions(tagSize));
+    g.drawText(tagline, juce::Rectangle<float>(x - 10.0f, y + titleSize + 14.0f, blockW + 20.0f, tagSize + 6.0f),
+               juce::Justification::centred);
 }
 
 // --- Layout ---
 
-MainComponent::Rows MainComponent::headerRows()
+static const char* const kApplyTexts[] = {"Apply: Match Tempo", "Apply: Insert Tempo Map",
+                                          "Apply: Insert Stretch Markers", "Apply: MIDI Click Track"};
+static const char* const kSyncText = "Apply: Sync to reference";
+
+// What Apply will do, by action; the last one is Insert Stretch Markers with Quantize Off
+static const char* const kHints[] = {
+    "Changes the playback rate of this item. Pitch stays the same.",
+    "The project grid follows the audio. The audio itself does not change.",
+    "Moves the beats inside the item onto the chosen grid. Replaces its stretch markers.",
+    "Adds a track with one MIDI note per beat. Put an instrument on it to hear it.",
+    "Sets markers on the beats. Nothing moves."};
+
+// Lines a text of this width needs, with some allowance for the word breaks
+static int linesFor(int textWidth, int width)
 {
+    return textWidth <= width ? 1 : 1 + static_cast<int>(static_cast<float>(textWidth) * 1.1f)
+                                            / std::max(1, width);
+}
+
+static int linesFor(const juce::Label& label, int width)
+{
+    return label.getText().isEmpty() ? 0 : linesFor(ReaBeatLookAndFeel::widthOf(label), width);
+}
+
+MainComponent::Rows MainComponent::headerRows(bool oneRow)
+{
+    constexpr int buttonW = 70;
+    int detectW = 110;  // the same for everything it can say
+    for (auto* text : {"Detect Beats", "Discard edits?", "Loading model..."})
+        detectW = std::max(detectW, lookAndFeel_.widthOf(detectButton, text, 24));
+    if (oneRow)
+        return {{30, {{&sourceLabel, 0, 1, -detectW - buttonW - 2 * kGap, 22},
+                      {&detectButton, -detectW - buttonW - kGap, 0, detectW, 24}, {&optionsButton, -buttonW, 1, buttonW, 22}}}};
+    const int titleW = ReaBeatLookAndFeel::widthOf(titleLabel) + 6;
     return {
-        {36, {{&titleLabel, 0, 0, 80, 22}, {&versionLabel, 80, 6, 60, 16}, {&supportButton, -70, 0, 70, 22}}},
-        {36, {{&sourceLabel, 0, 0, -118, 20}, {&detectButton, -110, -2, 110, 24}}},
+        {32, {{&titleLabel, 0, 0, titleW, 22}, {&versionLabel, titleW, 5, ReaBeatLookAndFeel::widthOf(versionLabel), 16},
+              {&optionsButton, -2 * buttonW - 6, 0, buttonW, 22}, {&supportButton, -buttonW, 0, buttonW, 22}}},
+        {32, {{&sourceLabel, 0, 1, -detectW - kGap, 22}, {&detectButton, -detectW, 0, detectW, 24}}},
     };
 }
 
-MainComponent::Rows MainComponent::resultRows(bool withBpmHint)
+MainComponent::Rows MainComponent::bpmRows(int width, bool withNumbers)
 {
-    // In a narrow window (docked at the side) the two numbers get their own row
-    const bool narrow = getWidth() - 2 * kMarginX < kMinResultsW;
-    Rows rows{
-        {32, {{&bpmLabel, 0, 0, 36, 24}, {&bpmHalfBtn, 36, 2, 24, 20}, {&bpmEditor, 62, 0, 70, 24},
-              {&bpmDoubleBtn, 134, 2, 24, 20}, {&setSessionTempoBtn, 162, 1, 78, 22},
-              {&metronomeBtn, 244, 1, 32, 22}, {&timeSigCombo, 280, 1, 58, 22}}},
+    auto& lf = lookAndFeel_;
+    Rows rows{{kOptionRowH, {}}};
+    int x = 0;
+    // Groups that do not fit wrap to a new line
+    auto add = [&](int groupW, std::vector<Cell> cells)
+    {
+        if (x > 0 && x + groupW > width)
+        {
+            rows.push_back({kOptionRowH, {}});
+            x = 0;
+        }
+        for (auto& cell : cells)
+        {
+            cell.x += x;
+            rows.back().cells.push_back(cell);
+        }
+        x += groupW + kGap;
     };
-    const int dy = narrow ? 0 : 2;
-    std::vector<Cell> numbers{{&beatCountLabel, narrow ? 0 : 342, dy, 80, 20}, {&confidenceLabel, -44, dy, 44, 20}};
-    if (narrow) rows.push_back({22, numbers});
-    else rows[0].cells.insert(rows[0].cells.end(), numbers.begin(), numbers.end());
-    if (withBpmHint) rows.insert(rows.begin() + 1, {14, {{&bpmOriginalLabel, 62, -6, 120, 14}}});
+
+    const int labelW = std::max(36, ReaBeatLookAndFeel::widthOf(bpmLabel) + 2);
+    constexpr int octaveW = 24, fieldW = 64;
+    add(labelW + octaveW + fieldW + octaveW + 4,
+        {{&bpmLabel, 0, 0, labelW, 24}, {&bpmHalfBtn, labelW, 1, octaveW, 22},
+         {&bpmEditor, labelW + octaveW + 2, 0, fieldW, 24},
+         {&bpmDoubleBtn, labelW + octaveW + fieldW + 4, 1, octaveW, 22}});
+    add(62, {{&timeSigCombo, 0, 1, 62, kControlH}});
+    const int tempoW = std::max(118, lf.widthOf(setSessionTempoBtn, setSessionTempoBtn.getButtonText(), kControlH));
+    add(tempoW, {{&setSessionTempoBtn, 0, 1, tempoW, kControlH}});
+    const int metronomeW = std::max(84, lf.widthOf(metronomeBtn, metronomeBtn.getButtonText(), kControlH));
+    add(metronomeW, {{&metronomeBtn, 0, 1, metronomeW, kControlH}});
+
+    if (withNumbers)
+    {
+        // The longest hint decides whether it gets a line of its own, so the
+        // layout does not change with the hint
+        const int beatsW = ReaBeatLookAndFeel::widthOf(beatCountLabel);
+        const int confidenceW = ReaBeatLookAndFeel::widthOf(confidenceLabel);
+        const int hintW = ReaBeatLookAndFeel::textWidth(bpmHintLabel.getFont(), "= 1440.0 BPM in quarter notes") + 1;
+        const int numbersW = beatsW + 14 + confidenceW;
+        const bool oneLine = numbersW + 14 + hintW <= width;
+        rows.push_back({oneLine ? 22 : 17, {{&beatCountLabel, 0, 0, beatsW, 16},
+                                            {&confidenceLabel, beatsW + 14, 0, confidenceW, 16}}});
+        if (oneLine) rows.back().cells.push_back({&bpmHintLabel, -hintW, 0, hintW, 16});
+        else rows.push_back({22, {{&bpmHintLabel, 0, 0, hintW, 16}}});
+        bpmHintLabel.setJustificationType(oneLine ? juce::Justification::centredRight
+                                                  : juce::Justification::centredLeft);
+    }
     return rows;
 }
 
-MainComponent::Rows MainComponent::actionRows(ActionMode mode, bool withStrength)
+MainComponent::Rows MainComponent::actionGridRows(int width)
 {
-    constexpr int indent = 24;  // options of the selected action
+    constexpr int h = 26;
+    constexpr int bh = ReaBeatLookAndFeel::kToggleH;
+    if (width < kOneColumnW)
+        return {{h, {{&matchTempoRadio, 0, 0, 0, bh}}}, {h, {{&tempoMapRadio, 0, 0, 0, bh}}},
+                {h, {{&stretchRadio, 0, 0, 0, bh}}}, {h, {{&clickTrackRadio, 0, 0, 0, bh}}}};
+    const int half = width / 2;
+    return {{h, {{&matchTempoRadio, 0, 0, half, bh}, {&tempoMapRadio, half, 0, half, bh}}},
+            {h, {{&stretchRadio, 0, 0, half, bh}, {&clickTrackRadio, half, 0, half, bh}}}};
+}
+
+// The options of one action. The hint stands in the same place for all four.
+MainComponent::Rows MainComponent::optionRows(ActionMode mode, int width, bool withHint)
+{
+    using LF = ReaBeatLookAndFeel;
+    constexpr int dy = 2, labelH = 18;
+    const bool wide = width >= kWideOptionsW;
+    const int controlRows = wide ? 2 : 4;
+
+    int labelW = 60;
+    for (auto* label : {&matchRefLabel, &tempoModeLabel, &quantizeLabel, &markerModeLabel})
+        labelW = std::max(labelW, LF::widthOf(*label) + 6);
+
     Rows rows;
-    auto add = [&rows](int height, std::vector<Cell> cells) { rows.push_back({height, std::move(cells)}); };
+    auto add = [&rows](std::vector<Cell> cells) { rows.push_back({kOptionRowH, std::move(cells)}); };
 
-    add(26, {{&actionLabel, 0, 0, 100, 20}});
-
-    add(28, {{&matchTempoRadio, 0, 0, 250, 22}});
-    if (mode == kMatchTempo)
+    switch (mode)
     {
-        add(30, {{&matchRefLabel, indent, 2, 60, 18}, {&matchRefCombo, 86, 0, 0, 22}});
-        add(30, {{&targetBpmLabel, indent, 2, 76, 18}, {&targetBpmEditor, 100, 0, 80, 22}});
-        add(28, {{&alignCheckbox, indent, 0, 280, 22}});
+        case kMatchTempo:
+        {
+            const int fieldX = std::max(labelW, LF::widthOf(targetBpmLabel) + 6);
+            add({{&matchRefLabel, 0, dy, labelW, labelH}, {&matchRefCombo, fieldX, 0, 0, kControlH}});
+            if (hasReference())
+            {
+                const int lines = linesFor(refNoteLabel, width);
+                add({{&refNoteLabel, 0, 0, 0, std::max(lines * kHintLineH + 4, kOptionRowH - 2)}});
+                break;
+            }
+            constexpr int fieldW = 64;
+            const int alignX = fieldX + fieldW + 12;
+            add({{&targetBpmLabel, 0, dy, fieldX - 6, labelH}, {&targetBpmEditor, fieldX, 0, fieldW, kControlH}});
+            const int alignW = LF::widthOf(alignCheckbox);
+            if (alignX + alignW <= width) rows.back().cells.push_back({&alignCheckbox, alignX, 0, alignW, kControlH});
+            else add({{&alignCheckbox, 0, 0, 0, kControlH}});
+            break;
+        }
+
+        case kTempoMap:
+        {
+            const int w = std::min(width - labelW, std::max(200, LF::widthOf(tempoMapModeCombo)));
+            add({{&tempoModeLabel, 0, dy, labelW, labelH}, {&tempoMapModeCombo, labelW, 0, w, kControlH}});
+            break;
+        }
+
+        case kStretchMarkers:
+        {
+            const int modeLabelW = LF::widthOf(stretchQualityLabel) + 6;
+            if (!wide) labelW = std::max(labelW, modeLabelW);  // all four in one column
+            const int quantizeW = std::min(width - labelW, std::max(200, LF::widthOf(quantizeCombo)));
+            const int markersW = std::max(130, LF::widthOf(markerModeCombo));
+            const int modeW = std::max(100, LF::widthOf(stretchQualityCombo));
+            const int strengthLabelW = LF::widthOf(strengthLabel) + 4;
+            const Cell quantize[] = {{&quantizeLabel, 0, dy, labelW, labelH}, {&quantizeCombo, labelW, 0, quantizeW, kControlH}};
+            const Cell markers[] = {{&markerModeLabel, 0, dy, labelW, labelH}, {&markerModeCombo, labelW, 0, markersW, kControlH}};
+            if (wide)
+            {
+                const int x = std::min(labelW + quantizeW + 12, width - modeLabelW - modeW);
+                add({quantize[0], quantize[1], {&strengthLabel, x, dy, strengthLabelW, labelH},
+                     {&strengthSlider, x + strengthLabelW, 0, 0, kControlH}});
+                add({markers[0], markers[1], {&stretchQualityLabel, x, dy, modeLabelW, labelH},
+                     {&stretchQualityCombo, x + modeLabelW, 0, modeW, kControlH}});
+            }
+            else
+            {
+                add({quantize[0], quantize[1]});
+                add({{&strengthLabel, 0, dy, labelW, labelH}, {&strengthSlider, labelW, 0, 0, kControlH}});
+                add({markers[0], markers[1]});
+                add({{&stretchQualityLabel, 0, dy, modeLabelW, labelH}, {&stretchQualityCombo, labelW, 0, modeW, kControlH}});
+            }
+            break;
+        }
+
+        case kClickTrack:
+            break;
     }
 
-    add(28, {{&tempoMapRadio, 0, 0, 250, 22}});
-    if (mode == kTempoMap)
-        add(30, {{&tempoMapModeCombo, indent, 0, 200, 22}});
+    // As many lines as the longest hint needs
+    int lines = 1;
+    for (auto* text : kHints)
+        lines = std::max(lines, linesFor(LF::textWidth(hintLabel.getFont(), text) + 1, width));
+    const int hintH = lines * kHintLineH + 4;
 
-    add(28, {{&stretchRadio, 0, 0, 250, 22}});
-    if (mode == kStretchMarkers)
+    const int used = static_cast<int>(rows.size());
+    if (withHint)
     {
-        add(30, {{&markerModeCombo, indent, 0, 160, 22}});
-        add(28, {{&quantizeLabel, indent, 2, 62, 18}, {&quantizeCombo, 88, 0, 150, 22}});
-        if (withStrength)
-            add(28, {{&strengthLabel, indent, 2, 62, 18}, {&strengthSlider, 86, 0, 0, 22}});
-        add(30, {{&stretchQualityCombo, indent, 0, 160, 22}});
+        for (int i = used; i < controlRows; ++i) add({});
+        rows.push_back({hintH + 1, {{&hintLabel, 0, 0, 0, hintH}}});
     }
-
-    add(28, {{&clickTrackRadio, 0, 0, 250, 22}});
-    if (mode == kClickTrack)
-        add(24, {{&clickTrackHint, indent, 0, 0, 18}});
+    else if (lines == 1 && used < controlRows)
+        add({{&hintLabel, 0, dy, 0, hintH}});  // these actions have a line to spare
     return rows;
 }
 
@@ -965,99 +973,188 @@ void MainComponent::place(const Rows& rows, juce::Rectangle<int> area)
     }
 }
 
-void MainComponent::layoutStatus(int y, int rightInset)
-{
-    const auto area = getLocalBounds().reduced(kMarginX, 0).withTrimmedRight(rightInset);
-    statusLabel.setBounds(area.getX(), y, area.getWidth() - 76, kStatusH);
-    tooltipCheckbox.setBounds(area.getRight() - 72, y - 2, 72, 16);
-}
-
 void MainComponent::resized()
 {
-    const auto area = getLocalBounds().reduced(kMarginX, kMarginY);
-    const int bottom = area.getBottom();
+    const bool strip = getHeight() < kStripH;
+    const bool twoColumns = detected_ && getWidth() - 2 * kMarginX >= kTwoColumnsW && getHeight() < kTwoColumnsMaxH;
+    const auto area = getLocalBounds().reduced(kMarginX, strip ? 4 : twoColumns ? 8 : kMarginY);
+    const auto left = twoColumns ? area.withTrimmedRight(kColumnW + kMarginX) : area;
 
-    const auto header = headerRows();
-    place(header, area);
-    const int top = area.getY() + heightOf(header);
+    const auto header = headerRows(strip);
+    const int headerH = heightOf(header);
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&titleLabel, &versionLabel, &supportButton})
+        c->setVisible(!strip);
+    moveInto(*this, headerPanel_);
+    headerPanel_.setBounds(left.getX() - kMarginX, left.getY(), left.getWidth() + 2 * kMarginX, headerH);
+    place(header, {kMarginX, 0, left.getWidth(), headerH});
+    updateSourceLabel();
+    const auto body = left.withTop(std::min(left.getY() + headerH, left.getBottom()));
 
-    progressBar->setBounds(area.getX(), top, area.getWidth(), 16);
-    progressLabel.setBounds(area.getX(), top + 18, area.getWidth(), 16);
-
-    footerLineY_ = 0;
+    footerLine_ = {};
     if (!detected_)
+        layoutEmptyScreen(body);
+    else if (twoColumns)
     {
-        // Status bar + tooltip toggle must be laid out even before the first
-        // detection - model-load and download errors land in statusLabel and
-        // would otherwise render into a zero-size (invisible) label.
-        layoutStatus(std::max(top + 40, bottom - kStatusH), 0);
-        return;
+        moveInto(*this, wavePanel_);
+        placeWaveform(body.expanded(kMarginX, 0), true);
+        layoutColumn(area.withLeft(area.getRight() - kColumnW), false);
     }
+    else if (!layoutColumn(body, true))
+    {
+        // Hardly any room left for the actions: then the header scrolls too
+        moveInto(scrollBody_, headerPanel_);
+        headerPanel_.setTopLeftPosition(0, 0);
+        layoutColumn(left, true, headerH);
+    }
+    updateMatchRefTexts();
+}
 
-    const auto rows = actionRows(actionMode_, strengthSlider.isVisible());
-    const int actionsH = heightOf(rows);
-    int maxActionsH = 0;
-    for (auto mode : {kMatchTempo, kTempoMap, kStretchMarkers, kClickTrack})
-        maxActionsH = std::max(maxActionsH, heightOf(actionRows(mode, true)));
+// Progress at the top, status at the bottom (model errors land there), between
+// them the logo and what to do next. The message matters more than the logo.
+void MainComponent::layoutEmptyScreen(juce::Rectangle<int> area)
+{
+    progressBar->setBounds(area.getX(), area.getY(), area.getWidth(), 16);
+    progressLabel.setBounds(area.getX(), area.getY() + 18, area.getWidth(), 16);
+    if (progressBar->isVisible()) area.removeFromTop(40);
+    constexpr int splashH = 82, gap = 24, lineH = 16;
+    auto text = area.withSizeKeepingCentre(std::min(area.getWidth(), 460), area.getHeight());
+    const int errorH = linesFor(emptyErrorLabel, text.getWidth()) * lineH;
+    const int textH = linesFor(emptyLabel, text.getWidth()) * lineH;
+    const int spacing = errorH > 0 && textH > 0 ? 6 : 0;
+    const int messageH = errorH + spacing + textH;
 
-    // The waveform takes what the action with the most options leaves, so its
-    // height does not change with the action. In a low window it shrinks first,
-    // then the actions scroll; Apply and the status always stay in view.
-    const int maxBpmH = kWaveGap + heightOf(resultRows(true));
-    int footerH = kApplyGap + kApplyH + kApplyStatusGap + kStatusH;
-    int waveH = std::max(kMinWaveH, bottom - top - maxBpmH - maxActionsH - footerH);
+    // In a strip the message says it all; there is no room for the status
+    const bool withStatus = area.getHeight() >= messageH + kStatusH + 4;
+    statusLabel.setBounds(area.removeFromBottom(withStatus ? kStatusH : 0));
+    if (withStatus) area.removeFromBottom(4);
 
-    // Very low (a docker): Apply moves next to the status, which saves a row.
-    // If that is not enough either, waveform and BPM row scroll too. Neither
-    // depends on the selected action, so nothing jumps when it changes.
-    auto roomForActions = [&] { return bottom - top - footerH - waveH - maxBpmH; };
-    const bool compact = roomForActions() < kMinActionsH && area.getWidth() >= kMinCompactW;
-    if (compact) footerH = kApplyGap + kApplyH;
-    const bool resultsScroll = roomForActions() < kMinActionsH;
-    if (resultsScroll) waveH = std::clamp(bottom - footerH - top, kMinWaveH / 2, waveH);  // all of it in view
+    const int freeH = area.getHeight() - messageH - (messageH > 0 ? gap : 0) - splashH;
+    splashY_ = freeH >= 0 ? area.getY() + freeH * 2 / 5 : 0;
+    int y = splashY_ > 0 ? splashY_ + splashH + gap
+                         : area.getY() + std::max(0, (area.getHeight() - messageH) / 2);
+    emptyErrorLabel.setBounds(text.getX(), y, text.getWidth(), errorH + (errorH > 0 ? 2 : 0));
+    y += errorH + spacing;
+    emptyLabel.setBounds(text.getX(), y, text.getWidth(), textH + (textH > 0 ? 2 : 0));
+}
 
-    const auto bpmRows = resultRows(bpmOriginalLabel.isVisible());
-    const int resultsH = waveH + kWaveGap + heightOf(bpmRows);
-    const int contentH = actionsH + (resultsScroll ? resultsH : 0);
+void MainComponent::moveInto(juce::Component& parent, Panel& panel)
+{
+    if (panel.getParentComponent() == &parent) return;
+    juce::Component::SafePointer<juce::Component> focused(juce::Component::getCurrentlyFocusedComponent());
+    const bool hadFocus = focused != nullptr && panel.isParentOf(focused);
+    parent.addChildComponent(panel);
+    if (hadFocus && focused != nullptr && focused->isShowing()) focused->grabKeyboardFocus();
+}
+
+void MainComponent::placeWaveform(juce::Rectangle<int> panel, bool withHelp)
+{
+    wavePanel_.setBounds(panel);
+    const int waveH = std::max(0, panel.getHeight() - (withHelp ? kHelpH : 0));
+    waveformView.setBounds(kMarginX, 0, panel.getWidth() - 2 * kMarginX, waveH);
+    helpLabel.setBounds(kMarginX, waveH + 3, withHelp ? panel.getWidth() - 2 * kMarginX : 0, withHelp ? 16 : 0);
+    updateHelpLine();
+}
+
+// Returns false when only a sliver was left for the actions. scrolledHeaderH:
+// height of the header when that is in the scrolled part as well, else 0.
+bool MainComponent::layoutColumn(juce::Rectangle<int> area, bool withWaveform, int scrolledHeaderH)
+{
+    const int width = area.getWidth(), top = area.getY(), bottom = area.getBottom(), height = area.getHeight();
+    bool help = withWaveform, hint = true, numbers = true;
+    int statusH = width < kNarrowStatusW ? kNarrowStatusH : kStatusH;
+    int footerH = kApplyGap + kApplyH + kApplyStatusGap + statusH;
+
+    // The options have the height of the action with the most of them: nothing
+    // moves when another action is selected
+    const int gridH = heightOf(actionGridRows(width));
+    auto actionsH = [&]
+    {
+        int h = 0;
+        for (auto mode : {kMatchTempo, kTempoMap, kStretchMarkers, kClickTrack})
+            h = std::max(h, heightOf(optionRows(mode, width, hint)));
+        return gridH + h;
+    };
+    auto bpmH = [&] { return heightOf(bpmRows(width, numbers)); };
+    auto belowWaveH = [&] { return !withWaveform ? 0 : help ? kHelpH + 2 : kWaveGap; };
+    auto leftForWave = [&] { return height - belowWaveH() - bpmH() - actionsH() - footerH; };
+
+    // Too low: first the texts go, the least important one first, ...
+    const int minWaveH = withWaveform ? kMinWaveH : 0;
+    if (leftForWave() < minWaveH) help = false;
+    if (leftForWave() < minWaveH) hint = false;
+    if (leftForWave() < minWaveH) numbers = false;
+    if (!numbers)
+    {
+        hint = true;  // is there room for it instead?
+        hint = leftForWave() >= minWaveH;
+    }
+    int waveH = withWaveform ? std::max(minWaveH, leftForWave()) : 0;
+
+    // ... then the actions scroll, Apply moves next to the status (saves a
+    // row), and at last the waveform and the BPM rows scroll as well. Apply
+    // and the status always stay in view.
+    auto roomForActions = [&] { return height - footerH - waveH - belowWaveH() - bpmH(); };
+    const bool compact = roomForActions() < kMinActionsH && width >= kMinCompactW;
+    int applyW = 0;
+    if (compact)
+    {
+        for (auto* text : kApplyTexts)
+            applyW = std::max(applyW, lookAndFeel_.widthOf(applyButton, text, kApplyH) + 8);
+        statusH = width - applyW - kGap < kNarrowStatusW ? kNarrowStatusH : kStatusH;
+        footerH = kApplyGap + statusH;
+    }
+    const bool resultsScroll = scrolledHeaderH > 0 || roomForActions() < kMinActionsH;
+    if (resultsScroll && withWaveform)
+        waveH = std::clamp(height - footerH, kMinWaveH / 2, waveH);  // all of it in view
+
+    const auto numberRows = bpmRows(width, numbers);
+    const int waveBlockH = waveH + belowWaveH();
+    const int resultsH = waveBlockH + heightOf(numberRows);
+    const int contentH = actionsH() + (resultsScroll ? resultsH + scrolledHeaderH : 0);
     const int viewY = top + (resultsScroll ? 0 : resultsH);
     const int viewH = std::clamp(bottom - footerH - viewY, 0, contentH);
     const bool scrolls = viewH < contentH;
 
+    // The panels include the margins, for the beat dot and the scroll bar
+    const int panelX = area.getX() - kMarginX, panelW = width + 2 * kMarginX;
+    const auto rowArea = juce::Rectangle<int>(kMarginX, 0, width, 0);
     juce::Component& resultsParent = resultsScroll ? static_cast<juce::Component&>(scrollBody_) : *this;
-    if (resultsPanel_.getParentComponent() != &resultsParent)
+    const int resultsX = resultsScroll ? 0 : panelX, resultsY = resultsScroll ? scrolledHeaderH : top;
+    if (withWaveform)
     {
-        const bool focused = waveformView.hasKeyboardFocus(true);
-        resultsParent.addChildComponent(resultsPanel_);
-        if (focused && waveformView.isShowing()) waveformView.grabKeyboardFocus();
+        moveInto(resultsParent, wavePanel_);
+        placeWaveform({resultsX, resultsY, panelW, waveBlockH - (help ? 2 : kWaveGap)}, help);
     }
+    moveInto(resultsParent, bpmPanel_);
+    bpmPanel_.setBounds(resultsX, resultsY + waveBlockH, panelW, heightOf(numberRows));
+    place(numberRows, rowArea);
+    beatCountLabel.setVisible(numbers);
+    confidenceLabel.setVisible(numbers);
+    bpmHintLabel.setVisible(numbers);
 
-    // Controls keep their x: the scroll bar fits into the right margin
-    const int width = getWidth();
-    const auto rowArea = juce::Rectangle<int>(area.getX(), 0, area.getWidth(), 0);
-    resultsPanel_.setBounds(0, resultsScroll ? 0 : top, width, resultsH);
-    waveformView.setBounds(rowArea.withHeight(waveH));
-    bpmRowY_ = waveH + kWaveGap;
-    place(bpmRows, rowArea.withY(bpmRowY_));
-
-    actionsPanel_.setBounds(0, contentH - actionsH, width, actionsH);
-    place(rows, rowArea);
-    scrollBody_.setSize(width - (scrolls ? kScrollBarW : 0), contentH);
-    viewport_.setBounds(0, viewY, width, viewH);
+    actionsPanel_.setBounds(0, contentH - actionsH(), panelW, actionsH());
+    place(actionGridRows(width), rowArea);
+    optionsY_ = gridH;
+    hintLabel.setBounds({});  // not every action has room for it in a low window
+    place(optionRows(actionMode_, width, hint), rowArea.withY(gridH));
+    scrollBody_.setSize(panelW - (scrolls ? kScrollBarW : 0), contentH);
+    viewport_.setBounds(panelX, viewY, panelW, viewH);
     // The wheel scrolls then; it must not change the strength on the way
     strengthSlider.setScrollWheelEnabled(!scrolls);
+    if (scrolls) footerLine_ = {panelX, viewY + viewH, panelW, 1};
 
-    const int applyY = viewY + viewH + kApplyGap;
-    if (scrolls) footerLineY_ = viewY + viewH;
     if (compact)
     {
-        applyButton.setBounds(area.getRight() - kCompactApplyW, bottom - kApplyH, kCompactApplyW, kApplyH);
-        layoutStatus(bottom - kStatusH, kCompactApplyW + 8);
+        applyButton.setBounds(area.getRight() - applyW, bottom - (statusH + kApplyH) / 2, applyW, kApplyH);
+        statusLabel.setBounds(area.getX(), bottom - statusH, width - applyW - kGap, statusH);
     }
     else
     {
-        applyButton.setBounds(area.getX(), applyY, area.getWidth(), kApplyH);
-        layoutStatus(std::max(applyY + kApplyH + kApplyStatusGap, bottom - kStatusH), 0);
+        const int applyY = viewY + viewH + kApplyGap;
+        applyButton.setBounds(area.getX(), applyY, width, kApplyH);
+        statusLabel.setBounds(area.getX(), applyY + kApplyH + kApplyStatusGap, width, statusH);
     }
+    return !scrolls || viewH >= kMinActionsH;
 }
 
 void MainComponent::reveal(int spanTop, int spanBottom)
@@ -1067,6 +1164,17 @@ void MainComponent::reveal(int spanTop, int spanBottom)
     y = std::max(y, spanBottom + 6 - h);
     y = std::min(y, spanTop);  // the top wins when the span is too high
     viewport_.setViewPosition(0, y);
+}
+
+// The action with its options; when they do not fit, at least the first row
+void MainComponent::revealSelectedAction()
+{
+    const juce::ToggleButton* const radios[] = {&matchTempoRadio, &tempoMapRadio, &stretchRadio, &clickTrackRadio};
+    const int base = actionsPanel_.getY(), top = base + radios[actionMode_]->getY();
+    int bottom = top;  // of what this action really has
+    for (auto* c : actionsPanel_.getChildren())
+        if (c->isVisible()) bottom = std::max(bottom, base + c->getBottom());
+    reveal(bottom - top <= viewport_.getViewHeight() ? top : base + optionsY_, bottom);
 }
 
 void MainComponent::reveal(const juce::Component& c)
@@ -1184,19 +1292,14 @@ void MainComponent::timerCallback()
         }
     }
 
-    // Update metronome button appearance to reflect REAPER state
-    if (GetToggleCommandState)
+    // The dim beat dot is there only during playback
+    if (const bool playing = (GetPlayState() & 1) != 0; playing != playing_)
     {
-        bool metOn = GetToggleCommandState(40364) == 1;
-        auto targetColour = metOn ? Colors::accent : Colors::buttonBg;
-        auto targetText = metOn ? juce::Colour(0xff1e1e1e) : Colors::textDim;
-
-        if (metronomeBtn.findColour(juce::TextButton::buttonColourId) != targetColour)
-        {
-            metronomeBtn.setColour(juce::TextButton::buttonColourId, targetColour);
-            metronomeBtn.setColour(juce::TextButton::textColourOnId, targetText);
-        }
+        playing_ = playing;
+        repaintBeatDot();
     }
+
+    setGold(metronomeBtn, GetToggleCommandState(40364) == 1);
 }
 
 void MainComponent::updateSelectedItem()
@@ -1213,13 +1316,12 @@ void MainComponent::updateSelectedItem()
         saveCurrentItemState();
         currentItem_ = {};
         detected_ = false;
-        sourceLabel.setText("Select an audio item in REAPER", juce::dontSendNotification);
-        // While detecting, the button is the Cancel button - keep it alive
-        detectButton.setEnabled(detecting_);
+        detectError_.clear();
+        discardConfirmUntil_ = 0;
         waveformView.clear();
-        waveformView.setVisible(false);
-        showResults(false);
-        repaint();
+        clearStatus();
+        refreshDetectButton();
+        updateControls();
     };
 
     if (currentItem_.item && !currentItemValid())
@@ -1260,43 +1362,46 @@ void MainComponent::updateSelectedItem()
         currentItem_.name = (lastSlash != std::string::npos) ? path.substr(lastSlash + 1) : path;
     }
 
-    // Require an actual audio source - MIDI items and in-project sources have empty audioPath.
-    bool hasAudio = !currentItem_.audioPath.empty();
-
-    juce::String displayName = hasAudio ? shortened(fromUtf8(currentItem_.name), 40)
-                                        : juce::String("[No audio source]");
-
-    int mins = static_cast<int>(currentItem_.duration) / 60;
-    int secs = static_cast<int>(currentItem_.duration) % 60;
-    char length[24];
-    snprintf(length, sizeof(length), "  (%d:%02d)", mins, secs);
-    sourceLabel.setText(displayName + juce::String(length), juce::dontSendNotification);
-    sourceLabel.setColour(juce::Label::textColourId, hasAudio ? Colors::text : Colors::textDim);
-    // While detecting, the button acts as Cancel - don't retitle/disable it
-    // just because the selection changed under a running detection
-    if (!detecting_)
-    {
-        detectButton.setEnabled(modelLoaded_ && hasAudio);
-        if (!hasAudio)
-            detectButton.setTooltip("Selected item has no audio source (MIDI or empty)");
-        else if (!modelLoaded_)
-            detectButton.setTooltip("Model not loaded - check status bar");
-        else
-            detectButton.setTooltip("Run neural beat detection on the selected audio item");
-    }
-
+    detectError_.clear();
+    discardConfirmUntil_ = 0;
+    clearStatus();  // it was about the previous item
     if (!showCachedResult())
     {
         detected_ = false;
         waveformView.clear();
-        waveformView.setVisible(false);
-        showResults(false);
     }
 
     targetTyped_ = false;
     rebuildMatchRefCombo();
-    resized();
-    repaint();
+    refreshDetectButton();
+    updateControls();
+}
+
+void MainComponent::updateSourceLabel()
+{
+    juce::String text("Select an audio item in REAPER"), path;
+    if (currentItem_.item)
+    {
+        const int sec = static_cast<int>(currentItem_.duration);
+        const auto length = "  (" + juce::String(sec / 60) + ":" + juce::String(sec % 60).paddedLeft('0', 2) + ")";
+        path = fromUtf8(currentItem_.audioPath);
+        const auto font = sourceLabel.getFont();
+        // MIDI items and in-project sources have no file
+        text = path.isEmpty() ? juce::String("MIDI or empty item")
+            : shortenedToWidth(fromUtf8(currentItem_.name), font,
+                               sourceLabel.getWidth() - ReaBeatLookAndFeel::textWidth(font, length) - 2);
+        text += length;
+    }
+    sourceLabel.setText(text, juce::dontSendNotification);
+    sourceLabel.setTooltip(path);
+    sourceLabel.setColour(juce::Label::textColourId, path.isEmpty() ? Colors::textDim : Colors::text);
+}
+
+void MainComponent::clearStatus()
+{
+    if (modelState_ == kModelFailed) setStatus(modelError_, Colors::error);
+    else if (modelState_ == kModelLoading) setStatus("Loading the detection model...", Colors::text);
+    else setStatus(modelState_ == kModelReady && !currentItem_.item ? "Ready" : "", Colors::text);
 }
 
 bool MainComponent::showCachedResult()
@@ -1317,17 +1422,19 @@ bool MainComponent::showCachedResult()
     auto* item = static_cast<MediaItem*>(currentItem_.item);
     auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
     waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats,
-                         detection_.duration, meterId_);
+                         detection_.duration, meterId_, info.edited);
     waveformView.setItemInfo(GetMediaItemInfo_Value(item, "D_POSITION"),
                              GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
                              GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
     lastStretchMarkerCount_ = -1;
     if (info.markerMode && GetTakeNumStretchMarkers(take) > 0)
         waveformView.setMarkerEditMode(true);
-    waveformView.setVisible(true);
     updateUI();
-    if (detection_.warning.empty()) setStatus("(cached)", Colors::textDim);
-    else setStatus("(cached) " + fromUtf8(detection_.warning), Colors::warning);
+    if (detection_.warning.empty())
+        setStatus("Earlier result: " + juce::String(static_cast<int>(detection_.beats.size())) + " beats, "
+                      + bpmText(bpm_) + " BPM", Colors::text);
+    else
+        setStatus("Earlier result - " + fromUtf8(detection_.warning), Colors::warning);
     return true;
 }
 
@@ -1350,13 +1457,36 @@ void MainComponent::updateBpmHint()
     bpmEditor.setTooltip("Exact value: " + juce::String(bpm_, 3) + " BPM");
     updateGrid();
 
-    const bool visible = std::abs(bpm_ - detection_.tempo) > 0.05;
-    if (visible)
-        bpmOriginalLabel.setText("(was " + bpmText(detection_.tempo) + ")", juce::dontSendNotification);
-    // The layout reserves an extra row for the label
-    const bool changed = visible != bpmOriginalLabel.isVisible();
-    bpmOriginalLabel.setVisible(visible);
-    if (changed) resized();
+    // The most useful of: what REAPER gets in x/8 meters, the detected tempo
+    // after a correction, and a different tempo written in the file name
+    const auto detected = "detected: " + bpmText(detection_.tempo) + " BPM";
+    const float named = FilenameParser::parse(currentItem_.name).bpm;
+    juce::String hint, tip;
+    if (detection_.timeSigDenom == 8)
+    {
+        hint = "= " + bpmText(Meter::toQuarterBpm(bpm_, 8)) + " BPM in quarter notes";
+        tip = "REAPER's tempo counts quarter notes. A beat in this time signature is a dotted quarter. "
+            + detected.substring(0, 1).toUpperCase() + detected.substring(1);
+    }
+    else if (std::abs(bpm_ - detection_.tempo) > 0.05)
+        hint = detected;
+    else if (named > 0 && std::abs(named - detection_.tempo) > 0.05f * detection_.tempo)
+        hint = "file name: " + juce::String(named) + " BPM";
+    bpmHintLabel.setText(hint, juce::dontSendNotification);
+    bpmHintLabel.setTooltip(tip);
+}
+
+// Every number looks the same, however it got there; the exact value is kept
+void MainComponent::finishTyping(juce::TextEditor& field)
+{
+    const bool isTarget = &field == &targetBpmEditor;
+    if (!detected_ || !isUsableBpmText(field.getText())) return;
+    if (field.isEmpty() && isTarget) { refreshTarget(); return; }
+    if (isTarget && !targetTyped_) return;
+    // JUCE reports changes later; this call may come before the last of them
+    if (std::abs(field.getText().getDoubleValue() - (isTarget ? targetBpm_ : bpm_)) > 0.051) field.onTextChange();
+    field.setText(bpmText(isTarget ? targetBpm_ : bpm_), false);
+    field.applyColourToAllText(isTarget ? Colors::text : Colors::accent);
 }
 
 void MainComponent::updateGrid()
@@ -1392,15 +1522,12 @@ void MainComponent::refreshTarget()
     }
 
     double target = project;
-    const int refIdx = id - 2;
-    if (refIdx >= 0 && refIdx < static_cast<int>(matchRefGuids_.size()))
+    if (hasReference())
     {
-        const auto it = cacheInfo_.find(matchRefGuids_[static_cast<size_t>(refIdx)]);
+        const auto it = cacheInfo_.find(matchRefGuids_[static_cast<size_t>(id - 2)]);
         if (it != cacheInfo_.end()) target = it->second.tempo;
         targetTyped_ = false;
     }
-    // Sync takes the tempo from the reference item, a typed one has no effect
-    targetBpmEditor.setEnabled(refIdx < 0);
 
     if (targetTyped_ || targetBpmEditor.hasKeyboardFocus(true)) return;
     targetBpm_ = target;
@@ -1417,9 +1544,8 @@ void MainComponent::saveCurrentItemState()
         return;
 
     // Match reference selection for this item ("" = project)
-    const int refIdx = matchRefCombo.getSelectedId() - 2;
     matchRefSelection_[currentItem_.guid] =
-        (refIdx >= 0 && refIdx < static_cast<int>(matchRefGuids_.size())) ? matchRefGuids_[refIdx] : "";
+        hasReference() ? matchRefGuids_[static_cast<size_t>(matchRefCombo.getSelectedId() - 2)] : "";
 
     if (!detected_)
         return;
@@ -1428,7 +1554,24 @@ void MainComponent::saveCurrentItemState()
     // detection_.tempo would silently revert it on every click away and back
     cacheInfo_[currentItem_.guid] = {currentItem_.name, bpm_, detection_.confidence, meterId_,
                                      autoDownbeats_, autoTimeSigNum_, autoTimeSigDenom_,
-                                     waveformView.isMarkerEditMode()};
+                                     waveformView.isMarkerEditMode(), waveformView.isEdited()};
+}
+
+bool MainComponent::swapReplacedResult(bool redo)
+{
+    if (!detected_ || !replaced_ || replaced_->redo != redo || replaced_->guid != currentItem_.guid) return false;
+    saveCurrentItemState();
+    const auto& guid = currentItem_.guid;
+    ReplacedResult shown{guid, cache_[guid], cacheInfo_[guid], applyUndoPoint_, !redo};
+    cache_[guid] = std::move(replaced_->result);
+    cacheInfo_[guid] = std::move(replaced_->info);
+    cacheInfo_[guid].markerMode = false;  // the beats are what came back: show them
+    applyUndoPoint_ = replaced_->applyUndoPoint;
+    applyRedoPoint_.clear();
+    replaced_ = std::move(shown);
+    showCachedResult();
+    setStatus(redo ? "The new detection is back" : "Your edited beats are back", Colors::text);
+    return true;
 }
 
 // --- Detection ---
@@ -1441,21 +1584,26 @@ void MainComponent::startDetection()
     if (auto problem = ActionRunner::unsupportedSource(static_cast<MediaItem_Take*>(currentItem_.take));
         !problem.empty())
     {
-        setStatus(problem, Colors::warning);
+        if (!detected_) detectError_ = fromUtf8(problem);
+        updateControls();
+        setStatus(fromUtf8(problem), Colors::error);
         return;
     }
 
     saveCurrentItemState();  // comes back if the detection is cancelled or fails
+    beingReplaced_.reset();
+    if (detected_ && waveformView.isEdited())
+        beingReplaced_ = ReplacedResult{currentItem_.guid, detection_, cacheInfo_[currentItem_.guid], applyUndoPoint_};
+    detectError_.clear();
+    setStatus("", Colors::text);
     detecting_ = true;
     detected_ = false;
     progressValue = 0.0;
     cancelRequested_ = false;
-    refreshDetectButton();
-    waveformView.setVisible(false);
-    showResults(false);
-
     progressBar->setVisible(true);
     progressLabel.setVisible(true);
+    refreshDetectButton();
+    updateControls();
     progressLabel.setText("Starting...", juce::dontSendNotification);
 
     detectionThread_ = std::make_unique<DetectionThread>(
@@ -1478,26 +1626,26 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     progressBar->setVisible(false);
     progressLabel.setVisible(false);
-    refreshDetectButton();
 
     // No new result: the item keeps the one it had, with all manual edits
     if (!result.error.empty() && forGuid == currentItem_.guid && !detected_ && currentItemValid())
     {
-        showCachedResult();
+        if (!showCachedResult() && result.error != BeatDetector::kCancelledError)
+            detectError_ = fromUtf8(result.error);  // may contain a file path
         refreshTarget();
     }
-
-    if (result.error == BeatDetector::kCancelledError)
-    {
-        setStatus("Detection cancelled", Colors::textDim);
-        return;
-    }
-
+    refreshDetectButton();
     if (!result.error.empty())
     {
-        setStatus(fromUtf8(result.error), Colors::error);  // may contain a file path
+        updateControls();
+        const bool cancelled = result.error == BeatDetector::kCancelledError;
+        setStatus(cancelled ? juce::String("Detection cancelled") : fromUtf8(result.error),
+                  cancelled ? Colors::text : Colors::error);
         return;
     }
+    if (beingReplaced_ && beingReplaced_->guid == forGuid)
+        replaced_ = std::move(beingReplaced_);
+    beingReplaced_.reset();
 
     // The user may have selected a DIFFERENT item (or none) while detection
     // ran - displaying or caching the result under the current item would
@@ -1511,9 +1659,8 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
                                    result.downbeats, result.timeSigNum, result.timeSigDenom};
             rebuildMatchRefCombo();
         }
-        setStatus("Detection of '" + shortened(fromUtf8(forName), 40)
-                      + "' finished (cached) - re-select it to view",
-                  Colors::warning);
+        updateControls();
+        setStatus("'" + shortened(fromUtf8(forName), 50) + "' is ready. Select it to see the result.", Colors::text);
         return;
     }
 
@@ -1529,42 +1676,30 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     setBpm(result.tempo);
 
+    // Undo now means the detection, not an Apply from before it
+    if (replaced_ && replaced_->guid == forGuid) applyUndoPoint_.clear();
+
     // Waveform with beat overlay + grid BPM for overlay
     waveformView.setData(result.peaks, result.beats, result.downbeats, result.duration);
-    waveformView.setVisible(true);
 
     targetTyped_ = false;
-
-    // Check filename for BPM hint
-    if (!currentItem_.name.empty())
-    {
-        auto hints = FilenameParser::parse(currentItem_.name);
-        if (hints.bpm > 0 && result.tempo > 0)
-        {
-            float diff = std::abs(hints.bpm - result.tempo) / result.tempo;
-            if (diff > 0.05f)  // >5% difference = worth showing
-            {
-                char hint[64];
-                snprintf(hint, sizeof(hint), "(filename: %.0f BPM)", hints.bpm);
-                bpmOriginalLabel.setText(hint, juce::dontSendNotification);
-                bpmOriginalLabel.setVisible(true);
-            }
-        }
-    }
 
     // Save to cache info for "Match to:" dropdown
     saveCurrentItemState();
     rebuildMatchRefCombo();
 
     updateUI();
+    refreshDetectButton();
 
-    char status[128];
-    snprintf(status, sizeof(status), "%zu beats, %.1f BPM (beat-this, %.1fs)",
-             result.beats.size(), result.tempo, result.detectionTime);
-    if (result.warning.empty())
-        setStatus(status, Colors::success);
+    juce::String status;
+    const int confidence = static_cast<int>(result.confidence * 100);
+    const bool doubtful = confidence < 50;
+    if (doubtful)
+        status << "Low confidence (" << confidence << "%): check the beats in the waveform first";
     else
-        setStatus(juce::String(status) + " - " + fromUtf8(result.warning), Colors::warning);
+        status << static_cast<int>(result.beats.size()) << " beats, " << bpmText(result.tempo) << " BPM";
+    if (!result.warning.empty()) status << " - " << fromUtf8(result.warning);
+    setStatus(status, doubtful || !result.warning.empty() ? Colors::warning : Colors::success);
 
     if (!currentItem_.guid.empty())
     {
@@ -1635,8 +1770,7 @@ void MainComponent::applyAction()
     {
         case kMatchTempo:
         {
-            const int refIdx = matchRefCombo.getSelectedId() - 2;
-            if (refIdx < 0)
+            if (!hasReference())
             {
                 options.action = ActionRunner::Action::kMatchTempo;
                 options.alignDownbeat = alignCheckbox.getToggleState();
@@ -1644,8 +1778,7 @@ void MainComponent::applyAction()
                 break;
             }
             options.action = ActionRunner::Action::kSync;
-            const std::string refKey = refIdx < static_cast<int>(matchRefGuids_.size())
-                ? matchRefGuids_[refIdx] : "";
+            const auto& refKey = matchRefGuids_[static_cast<size_t>(matchRefCombo.getSelectedId() - 2)];
             const auto cached = cache_.find(refKey);
             if (cached != cache_.end())
             {
@@ -1723,7 +1856,7 @@ bool MainComponent::undoLastApply(bool redo)
     lastStretchMarkerCount_ = -1;  // show the new state on the next timer tick
     to = from;
     from.clear();
-    setStatus(redo ? "Redone: " + fromUtf8(to) : "Undone: " + fromUtf8(to), Colors::textDim);
+    setStatus(redo ? "Redone: " + fromUtf8(to) : "Undone: " + fromUtf8(to), Colors::text);
     return true;
 }
 
@@ -1755,13 +1888,29 @@ void MainComponent::buttonClicked(juce::Button* button)
                 detectionThread_->signalThreadShouldExit();
             cancelRequested_ = true;  // disabled until completion
             refreshDetectButton();
-            setStatus("Cancelling...", Colors::warning);
-            return;
+            setStatus("Cancelling...", Colors::text);
         }
-        if (modelState_ == kModelFailed)
+        else if (modelState_ == kModelDownloading)
+        {
+            if (modelThread_) modelThread_->cancelDownload();
+            cancelRequested_ = true;
+            refreshDetectButton();
+        }
+        else if (modelState_ == kModelFailed)
             startModelThread();
+        else if (detected_ && waveformView.isEdited() && discardConfirmUntil_ == 0)
+        {
+            // Edits are work: ask, in the button itself (a dialog would open
+            // behind an always-on-top window). The timer takes it back.
+            discardConfirmUntil_ = juce::Time::getMillisecondCounter() + 4000;
+            refreshDetectButton();
+            setStatus(kDiscardText, Colors::warning);
+        }
         else
+        {
+            discardConfirmUntil_ = 0;
             startDetection();
+        }
     }
     else if (button == &applyButton)
         requestApply();
@@ -1769,7 +1918,7 @@ void MainComponent::buttonClicked(juce::Button* button)
     {
         const double bpm = button == &bpmHalfBtn ? bpm_ / 2 : bpm_ * 2;
         if (bpm >= kMinBpm && bpm <= kMaxBpm) setBpm(bpm);
-        else setStatus(kBpmRangeText, Colors::warning);  // and keep the value
+        else setStatus(kBpmRangeText, Colors::error);  // and keep the value
     }
     else if (button == &setSessionTempoBtn)
     {
@@ -1785,12 +1934,15 @@ void MainComponent::buttonClicked(juce::Button* button)
     }
     else if (button == &metronomeBtn)
     {
-        if (Main_OnCommand)
-            Main_OnCommand(40364, 0);  // Toggle metronome
+        Main_OnCommand(40364, 0);  // Toggle metronome
+        setGold(metronomeBtn, GetToggleCommandState(40364) == 1);
     }
+    else if (button == &optionsButton)
+        showOptionsMenu(optionsButton);
     else if (button == &supportButton)
     {
         juce::PopupMenu menu;
+        menu.setLookAndFeel(&lookAndFeel_);
         menu.addItem(1, "Ko-fi");
         menu.addItem(2, "Buy Me a Coffee");
         menu.addItem(3, "PayPal");
@@ -1821,33 +1973,51 @@ void MainComponent::comboBoxChanged(juce::ComboBox*) {}
 
 void MainComponent::mouseDown(const juce::MouseEvent& e)
 {
-    // Click on "ReaBeat" title -> dock/undock + UI scale menu
     if (e.originalComponent == &titleLabel)
+        showOptionsMenu(titleLabel);
+}
+
+void MainComponent::showOptionsMenu(juce::Component& target)
+{
+    juce::PopupMenu menu, scaleMenu;
+    menu.setLookAndFeel(&lookAndFeel_);
+    menu.addItem(1, onIsDocked && onIsDocked() ? "Undock window" : "Dock window");
+
+    scaleMenu.addItem(10, "100%", true, uiScale_ < 1.125f);
+    scaleMenu.addItem(11, "125%", true, uiScale_ >= 1.125f && uiScale_ < 1.375f);
+    scaleMenu.addItem(12, "150%", true, uiScale_ >= 1.375f && uiScale_ < 1.75f);
+    scaleMenu.addItem(13, "200%", true, uiScale_ >= 1.75f);
+    menu.addSubMenu("UI scale", scaleMenu);
+    menu.addItem(2, "Show tooltips", true, tooltipWindow_ != nullptr);
+    menu.addSeparator();
+    menu.addItem(3, "User guide");
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target),
+        [safe = juce::Component::SafePointer<MainComponent>(this)](int choice)
     {
-        juce::PopupMenu menu;
-        bool docked = onIsDocked ? onIsDocked() : false;
-        menu.addItem(1, docked ? "Undock window" : "Dock window");
-
-        juce::PopupMenu scaleMenu;
-        scaleMenu.addItem(10, "100%", true, uiScale_ < 1.125f);
-        scaleMenu.addItem(11, "125%", true, uiScale_ >= 1.125f && uiScale_ < 1.375f);
-        scaleMenu.addItem(12, "150%", true, uiScale_ >= 1.375f && uiScale_ < 1.75f);
-        scaleMenu.addItem(13, "200%", true, uiScale_ >= 1.75f);
-        menu.addSubMenu("UI scale", scaleMenu);
-
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&titleLabel),
-            [safe = juce::Component::SafePointer<MainComponent>(this)](int choice)
+        auto* self = safe.getComponent();
+        if (!self) return;
+        if (choice == 1 && self->onToggleDock)
+            self->onToggleDock();
+        else if (choice == 2)
         {
-            auto* self = safe.getComponent();
-            if (!self) return;
-            if (choice == 1 && self->onToggleDock)
-                self->onToggleDock();
-            else if (choice == 10) self->setUiScale(1.0f);
-            else if (choice == 11) self->setUiScale(1.25f);
-            else if (choice == 12) self->setUiScale(1.5f);
-            else if (choice == 13) self->setUiScale(2.0f);
-        });
-    }
+            const bool enable = self->tooltipWindow_ == nullptr;
+            self->setTooltipsEnabled(enable);
+            savePref("tooltips", enable);
+        }
+        else if (choice == 3)
+            juce::URL("https://b451c.github.io/ReaBeat/guide.html").launchInDefaultBrowser();
+        else if (choice == 10) self->setUiScale(1.0f);
+        else if (choice == 11) self->setUiScale(1.25f);
+        else if (choice == 12) self->setUiScale(1.5f);
+        else if (choice == 13) self->setUiScale(2.0f);
+    });
+}
+
+void MainComponent::setTooltipsEnabled(bool enabled)
+{
+    if (!enabled) tooltipWindow_.reset();
+    else if (!tooltipWindow_) tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 600);
 }
 
 void MainComponent::setUiScale(float scale)
@@ -1870,92 +2040,111 @@ void MainComponent::setUiScale(float scale)
 void MainComponent::setActionMode(ActionMode mode)
 {
     actionMode_ = mode;
-
-    matchRefLabel.setVisible(false);
-    matchRefCombo.setVisible(false);
-    targetBpmLabel.setVisible(false);
-    targetBpmEditor.setVisible(false);
-    alignCheckbox.setVisible(false);
-    tempoMapModeCombo.setVisible(false);
-    markerModeCombo.setVisible(false);
-    quantizeLabel.setVisible(false);
-    quantizeCombo.setVisible(false);
-    strengthLabel.setVisible(false);
-    strengthSlider.setVisible(false);
-    stretchQualityCombo.setVisible(false);
-    clickTrackHint.setVisible(false);
-
-    switch (mode)
-    {
-        case kMatchTempo:
-            matchRefLabel.setVisible(true);
-            matchRefCombo.setVisible(true);
-            targetBpmLabel.setVisible(true);
-            targetBpmEditor.setVisible(true);
-            alignCheckbox.setVisible(true);
-            break;
-        case kTempoMap:
-            tempoMapModeCombo.setVisible(true);
-            break;
-        case kStretchMarkers:
-        {
-            markerModeCombo.setVisible(true);
-            quantizeLabel.setVisible(true);
-            quantizeCombo.setVisible(true);
-            bool showStrength = quantizeCombo.getSelectedId() > 1;
-            strengthLabel.setVisible(showStrength);
-            strengthSlider.setVisible(showStrength);
-            stretchQualityCombo.setVisible(true);
-            break;
-        }
-        case kClickTrack:
-            clickTrackHint.setVisible(true);
-            break;
-    }
-
-    resized();
+    updateControls();
 }
 
-void MainComponent::showResults(bool show)
+void MainComponent::updateControls()
 {
-    bpmLabel.setVisible(show);
-    bpmHalfBtn.setVisible(show);
-    bpmEditor.setVisible(show);
-    bpmDoubleBtn.setVisible(show);
-    setSessionTempoBtn.setVisible(show);
-    metronomeBtn.setVisible(show);
-    timeSigCombo.setVisible(show);
-    beatCountLabel.setVisible(show);
-    confidenceLabel.setVisible(show);
-    actionLabel.setVisible(show);
-    matchTempoRadio.setVisible(show);
-    tempoMapRadio.setVisible(show);
-    stretchRadio.setVisible(show);
-    clickTrackRadio.setVisible(show);
-    applyButton.setVisible(show);
-    resultsPanel_.setVisible(show);
-    viewport_.setVisible(show);
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&wavePanel_, &bpmPanel_, &viewport_, &applyButton})
+        c->setVisible(detected_);
+    updateEmptyScreen();
 
-    if (!show)
+    const bool match = actionMode_ == kMatchTempo, sync = match && hasReference();
+    const bool stretch = actionMode_ == kStretchMarkers, moves = quantizeCombo.getSelectedId() > ReaperActions::kOff;
+    auto show = [](bool visible, std::initializer_list<juce::Component*> components)
     {
-        bpmOriginalLabel.setVisible(false);
-        matchRefLabel.setVisible(false);
-        matchRefCombo.setVisible(false);
-        targetBpmLabel.setVisible(false);
-        targetBpmEditor.setVisible(false);
-        alignCheckbox.setVisible(false);
-        tempoMapModeCombo.setVisible(false);
-        markerModeCombo.setVisible(false);
-        quantizeLabel.setVisible(false);
-        quantizeCombo.setVisible(false);
-        strengthLabel.setVisible(false);
-        strengthSlider.setVisible(false);
-        stretchQualityCombo.setVisible(false);
-        clickTrackHint.setVisible(false);
+        for (auto* c : components) c->setVisible(visible);
+    };
+    show(match, {&matchRefLabel, &matchRefCombo});
+    show(match && !sync, {&targetBpmLabel, &targetBpmEditor, &alignCheckbox});
+    show(sync, {&refNoteLabel});
+    show(!sync, {&hintLabel});
+    show(actionMode_ == kTempoMap, {&tempoModeLabel, &tempoMapModeCombo});
+    show(stretch, {&quantizeLabel, &quantizeCombo, &markerModeLabel, &markerModeCombo,
+                   &stretchQualityLabel, &stretchQualityCombo});
+    show(stretch && moves, {&strengthLabel, &strengthSlider});
+
+    hintLabel.setText(kHints[stretch && !moves ? 4 : actionMode_], juce::dontSendNotification);
+    applyButton.setButtonText(sync ? kSyncText : kApplyTexts[actionMode_]);
+    resized();
+    repaint();
+}
+
+void MainComponent::updateNumbers()
+{
+    const int percent = static_cast<int>(detection_.confidence * 100);
+    beatCountLabel.setText(juce::String(static_cast<int>(detection_.beats.size())) + " beats, "
+                               + juce::String(static_cast<int>(detection_.downbeats.size())) + " bars",
+                           juce::dontSendNotification);
+    confidenceLabel.setText(juce::String(percent) + "% confidence", juce::dontSendNotification);
+    confidenceLabel.setColour(juce::Label::textColourId, percent >= 80 ? Colors::confHigh
+                                                       : percent >= 50 ? Colors::confMed : Colors::confLow);
+    if (detected_) resized();  // the numbers stand next to each other
+}
+
+void MainComponent::updateHelpLine()
+{
+    const int gaps = waveformView.isMarkerEditMode() ? 0 : waveformView.numGaps();
+    gapLabel.setText(gaps == 0 ? juce::String()
+                               : juce::String(gaps) + (gaps == 1 ? " gap" : " gaps") + " - press N",
+                     juce::dontSendNotification);
+    juce::String help = waveformView.isMarkerEditMode()
+                            ? "Double-click: add marker   Drag: move   Right-click: delete   Wheel: zoom"
+                      : waveformView.isOverBeat()
+                            ? "Drag: move   Double-click: bar line on/off   Right-click: delete"
+                            : "Double-click: add beat   Drag: move   Right-click: delete   Wheel: zoom";
+
+    // The gaps matter more than the reminder of the gestures
+    const auto line = juce::Rectangle<int>(kMarginX, helpLabel.getY(), waveformView.getWidth(), helpLabel.getHeight());
+    const int gapW = gaps > 0 ? ReaBeatLookAndFeel::widthOf(gapLabel) : 0;
+    const int room = line.getWidth() - (gapW > 0 ? gapW + kGap : 0);
+    helpLabel.setText(help, juce::dontSendNotification);
+    if (ReaBeatLookAndFeel::widthOf(helpLabel) > room)  // narrow: without the least important one
+        helpLabel.setText(help.replace("   Wheel: zoom", ""), juce::dontSendNotification);
+    const int helpW = ReaBeatLookAndFeel::widthOf(helpLabel);
+    const bool shown = line.getHeight() > 0;
+    gapLabel.setVisible(shown && gapW > 0);
+    gapLabel.setBounds(line.withLeft(line.getRight() - gapW));
+    helpLabel.setVisible(shown && helpW <= room);
+    helpLabel.setBounds(line.withWidth(helpLabel.isVisible() ? helpW : line.getWidth()));
+}
+
+void MainComponent::updateEmptyScreen()
+{
+    juce::String error, text;
+    if (detected_ || detecting_) {}
+    else if (modelState_ == kModelDownloading)
+        text = "One-time download of the detection model (79 MB).";
+    else if (modelState_ == kModelFailed)
+    {
+        // An error that says what to do itself ends with a full stop
+        error = modelProblem_ == ModelProblem::cancelled ? juce::String() : modelError_;
+        if (!OrtRuntime::isUsable())
+            text = "Restart REAPER afterwards.";
+        else if (modelProblem_ == ModelProblem::cancelled)
+            text = "ReaBeat needs its detection model (79 MB). Click Try again to download it.";
+        else if (modelProblem_ == ModelProblem::download)
+            text = juce::String("Click Try again. You can also put ") + ModelManager::kModelFilename
+                 + " into the REAPER UserPlugins folder.";
     }
+    else if (!currentItem_.item)
+        text = "Select an audio item in REAPER, then click Detect Beats.";
+    else if (currentItem_.audioPath.empty())
+        text = "This item has no audio to analyse (MIDI or empty).";
+    else if (detectError_.isNotEmpty())
+        error = detectError_;
     else
+        text = "Click Detect Beats to find the beats in this item.";
+
+    const bool changed = emptyLabel.getText() != text || emptyErrorLabel.getText() != error;
+    emptyErrorLabel.setText(error, juce::dontSendNotification);
+    emptyLabel.setText(text, juce::dontSendNotification);
+    emptyErrorLabel.setVisible(!detected_);
+    emptyLabel.setVisible(!detected_);
+    if (changed && !detected_)
     {
-        setActionMode(actionMode_);
+        resized();
+        repaint();
     }
 }
 
@@ -1972,25 +2161,9 @@ void MainComponent::updateUI()
     else
         timeSigCombo.setSelectedId(meterId_, juce::dontSendNotification);
 
-    int bars = detection_.downbeats.empty() ? 0 : static_cast<int>(detection_.downbeats.size());
-    char bc[64];
-    snprintf(bc, sizeof(bc), "%zu beats | %d bars", detection_.beats.size(), bars);
-    beatCountLabel.setText(bc, juce::dontSendNotification);
-
-    // Color-coded confidence
-    int confPct = static_cast<int>(detection_.confidence * 100);
-    char conf[16];
-    snprintf(conf, sizeof(conf), "%d%%", confPct);
-    confidenceLabel.setText(conf, juce::dontSendNotification);
-
-    juce::Colour confColor = confPct >= 80 ? Colors::confHigh
-                           : confPct >= 50 ? Colors::confMed
-                           : Colors::confLow;
-    confidenceLabel.setColour(juce::Label::textColourId, confColor);
-
-    showResults(true);
-    resized();
-    repaint();
+    updateNumbers();
+    updateBpmHint();
+    updateControls();
 }
 
 void MainComponent::setStatus(const juce::String& msg, juce::Colour colour)
@@ -2034,46 +2207,83 @@ void MainComponent::applyTimeSigSelection(int meterId)
     updateUI();
 }
 
+bool MainComponent::hasReference() const
+{
+    const int idx = matchRefCombo.getSelectedId() - 2;
+    return idx >= 0 && idx < static_cast<int>(matchRefGuids_.size());
+}
+
 void MainComponent::rebuildMatchRefCombo()
 {
+    // Where the detected items are in the project: in that order they are
+    // easy to find, and the track number tells equal file names apart
+    struct Entry { std::string guid; int track; double position; };
+    std::vector<Entry> entries;
+    for (auto& [guid, info] : cacheInfo_)
+        if (guid != currentItem_.guid) entries.push_back({guid, 0, 0});
+    if (!entries.empty())
+    {
+        std::unordered_map<std::string, MediaItem*> items;
+        for (int i = 0, n = CountMediaItems(nullptr); i < n; ++i)
+            if (auto* item = GetMediaItem(nullptr, i))
+                if (auto* take = GetActiveTake(item))
+                    items[ReaperActions::itemKey(item, take)] = item;
+        for (auto& e : entries)
+            if (const auto it = items.find(e.guid); it != items.end())
+            {
+                e.track = static_cast<int>(GetMediaTrackInfo_Value(GetMediaItem_Track(it->second), "IP_TRACKNUMBER"));
+                e.position = GetMediaItemInfo_Value(it->second, "D_POSITION");
+            }
+        // Items that are not in this project (any more) come last
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b)
+        {
+            const auto key = [](const Entry& e)
+            { return std::make_tuple(e.track > 0 ? e.track : INT_MAX, e.position, std::cref(e.guid)); };
+            return key(a) < key(b);
+        });
+    }
+
     matchRefCombo.clear(juce::dontSendNotification);
     matchRefGuids_.clear();
-
-    // First option: project tempo
+    matchRefNames_.clear();
     matchRefCombo.addItem("Project", 1);  // refreshTarget() adds the tempo
 
-    // Cached reference items (skip current item)
-    int id = 2;
-    for (auto& [guid, info] : cacheInfo_)
+    const auto saved = matchRefSelection_.find(currentItem_.guid);
+    int selected = 1;
+    for (auto& e : entries)
     {
-        if (guid == currentItem_.guid) continue;
-
-        // Shorten name for display
-        char tempo[48];
-        snprintf(tempo, sizeof(tempo), " %.1f BPM %d%%", info.tempo,
-                 static_cast<int>(info.confidence * 100));
-        matchRefCombo.addItem(shortened(fromUtf8(info.name), 28) + juce::String(tempo), id);
-        matchRefGuids_.push_back(guid);
-        ++id;
+        const int id = static_cast<int>(matchRefGuids_.size()) + 2;
+        matchRefGuids_.push_back(e.guid);
+        matchRefNames_.push_back((e.track > 0 ? juce::String(e.track) + ": " : juce::String())
+                                 + fromUtf8(cacheInfo_[e.guid].name));
+        matchRefCombo.addItem(matchRefNames_.back(), id);
+        if (saved != matchRefSelection_.end() && saved->second == e.guid) selected = id;
     }
-
-    // Restore saved selection for this item
-    auto selIt = matchRefSelection_.find(currentItem_.guid);
-    if (selIt != matchRefSelection_.end() && !selIt->second.empty())
+    if (entries.empty())
     {
-        // Find the saved reference GUID in the rebuilt list
-        for (int i = 0; i < static_cast<int>(matchRefGuids_.size()); ++i)
-        {
-            if (matchRefGuids_[i] == selIt->second)
-            {
-                matchRefCombo.setSelectedId(i + 2, juce::dontSendNotification);
-                refreshTarget();
-                return;
-            }
-        }
+        constexpr int kNoReferenceId = 1000;
+        matchRefCombo.addItem("Detect another item to use it as reference", kNoReferenceId);
+        matchRefCombo.setItemEnabled(kNoReferenceId, false);
     }
-    matchRefCombo.setSelectedId(1, juce::dontSendNotification);
+    matchRefCombo.setSelectedId(selected, juce::dontSendNotification);
+    updateMatchRefTexts();
     refreshTarget();
+}
+
+void MainComponent::updateMatchRefTexts()
+{
+    for (size_t i = 0; i < matchRefNames_.size(); ++i)
+    {
+        const auto& info = cacheInfo_[matchRefGuids_[i]];
+        const auto tail = " - " + bpmText(info.tempo) + " BPM" + (info.confidence < 0.5f ? ", low confidence" : "");
+        const int room = matchRefCombo.getWidth() - ReaBeatLookAndFeel::comboTextWidth(tail);
+        const auto text = shortenedToWidth(matchRefNames_[i], lookAndFeel_.getComboBoxFont(matchRefCombo), room) + tail;
+        const int id = static_cast<int>(i) + 2;
+        if (matchRefCombo.getItemText(matchRefCombo.indexOfItemId(id)) == text) continue;
+        const bool selected = matchRefCombo.getSelectedId() == id;
+        matchRefCombo.changeItemText(id, text);
+        if (selected) matchRefCombo.setSelectedId(id, juce::dontSendNotification);  // shows the new text
+    }
 }
 
 // --- Model ---
@@ -2083,7 +2293,9 @@ void MainComponent::startModelThread()
     if (modelThread_) return;
     modelState_ = kModelLoading;
     modelError_.clear();
-    setStatus("Loading model...", Colors::textDim);
+    modelProblem_ = ModelProblem::none;
+    cancelRequested_ = false;
+    clearStatus();
     refreshDetectButton();
     modelThread_ = std::make_unique<ModelThread>(*this);
     modelThread_->startThread();
@@ -2094,36 +2306,49 @@ void MainComponent::onModelDownloading(float progress)
     if (modelState_ != kModelLoading && modelState_ != kModelDownloading) return;
     modelState_ = kModelDownloading;
     progressValue = progress;
-    const auto msg = "Downloading model (79 MB): " + juce::String(static_cast<int>(progress * 100)) + "%";
-    progressBar->setVisible(true);
-    progressLabel.setVisible(true);
-    progressLabel.setText(msg, juce::dontSendNotification);
-    setStatus(msg, Colors::warning);
+    if (!progressBar->isVisible())
+    {
+        progressBar->setVisible(true);  // it shows the percentage
+        progressLabel.setVisible(true);
+        progressLabel.setText("Downloading model...", juce::dontSendNotification);
+        resized();
+    }
+    clearStatus();
     refreshDetectButton();
 }
 
-void MainComponent::onModelThreadDone(bool ok, bool downloaded, const juce::String& error)
+void MainComponent::onModelThreadDone(bool ok, bool downloaded, ModelProblem problem, const juce::String& error)
 {
     modelThread_.reset();  // it posted this as its final statement
     progressBar->setVisible(false);
     progressLabel.setVisible(false);
+    cancelRequested_ = false;
 
     modelLoaded_ = ok;
     modelState_ = ok ? kModelReady : kModelFailed;
+    modelProblem_ = problem;
     modelError_ = error;
-    if (ok)
-        setStatus(downloaded ? "Model downloaded - Ready" : "Ready",
-                  downloaded ? Colors::success : Colors::textDim);
-    else
-        setStatus(error, Colors::error);
+    clearStatus();
+    if (ok && downloaded)
+        setStatus("Model downloaded. Ready.", Colors::text);
+    else if (problem == ModelProblem::cancelled)
+        setStatus("Download cancelled", Colors::text);
     refreshDetectButton();
+    updateControls();
 }
 
 void MainComponent::refreshDetectButton()
 {
     const bool hasAudio = !currentItem_.audioPath.empty();
     juce::String text = "Detect Beats", tip;
-    bool enabled = false;
+    bool enabled = false, gold = false;
+
+    if (discardConfirmUntil_ != 0
+        && static_cast<int32_t>(juce::Time::getMillisecondCounter() - discardConfirmUntil_) >= 0)
+    {
+        discardConfirmUntil_ = 0;
+        if (statusLabel.getText() == kDiscardText) clearStatus();
+    }
 
     if (detecting_)
     {
@@ -2136,34 +2361,43 @@ void MainComponent::refreshDetectButton()
     else if (modelState_ == kModelLoading)
     {
         text = "Loading model...";
-        tip = "Loading the neural network";
+        tip = "Loading the detection model";
     }
     else if (modelState_ == kModelDownloading)
     {
-        text = "Downloading...";
-        tip = "First-run download of the 79 MB neural network model";
+        text = "Cancel";
+        tip = "Cancel the download of the detection model";
+        enabled = !cancelRequested_;
     }
     else if (modelState_ == kModelFailed && !OrtRuntime::isUsable())
     {
         // It is loaded once, when REAPER starts, so trying again is pointless
-        tip = modelError_ + ", then restart REAPER";
+        tip = modelError_ + ". Restart REAPER afterwards.";
     }
     else if (modelState_ == kModelFailed)
     {
-        text = "Retry model";
-        tip = modelError_ + ". Click to try again, or place " + ModelManager::kModelFilename
-            + " in " + fromUtf8(ModelManager::getModelDir()) + " or next to the plugin and click.";
+        text = "Try again";
+        tip = emptyLabel.getText();
+        enabled = gold = true;
+    }
+    else if (discardConfirmUntil_ != 0)
+    {
+        text = "Discard edits?";
+        tip = kDiscardText;
         enabled = true;
     }
     else
     {
         tip = hasAudio ? "Run neural beat detection on the selected audio item"
-            : currentItem_.item ? "Selected item has no audio source (MIDI or empty)"
+            : currentItem_.item ? "Selected item has no audio (MIDI or empty)"
                                 : "Select an audio item in REAPER";
         enabled = hasAudio;
+        gold = enabled && !detected_;  // with a result, the next step is Apply
     }
 
+    setGold(detectButton, gold);
     detectButton.setButtonText(text);
     detectButton.setEnabled(enabled);
     if (detectButton.getTooltip() != tip) detectButton.setTooltip(tip);
+    updateEmptyScreen();
 }

@@ -110,6 +110,9 @@ private:
     // Designed client size at 100%
     static constexpr int kBaseW = 500;
     static constexpr int kBaseH = 710;
+    // The user cannot drag it smaller than this
+    static constexpr int kMinW = 380;
+    static constexpr int kMinH = 300;
 
     // Floating window: the client size the user wants, in logical units (at
     // 100%). The real size is this times the scale, limited to the screen; a
@@ -267,9 +270,21 @@ private:
         int w = 0, h = 0;
         if (!s || sscanf(s, "%d %d %d %d", &left, &top, &w, &h) != 4) return false;
         if (w < 50 || h < 50 || w > 10000 || h > 10000) return false;
-        wantedW_ = static_cast<float>(w);
-        wantedH_ = static_cast<float>(h);
+        wantedW_ = static_cast<float>(std::max(w, kMinW));
+        wantedH_ = static_cast<float>(std::max(h, kMinH));
         return true;
+    }
+
+    // Smallest outer size: the minimum client size at this scale plus the frame
+    void limitSize(MINMAXINFO& info) const
+    {
+        RECT client{}, r{};
+        GetClientRect(hwnd_, &client);
+        GetWindowRect(hwnd_, &r);
+        info.ptMinTrackSize.x = juce::roundToInt(kMinW * appliedScale_)
+            + (r.right - r.left) - (client.right - client.left);
+        info.ptMinTrackSize.y = juce::roundToInt(kMinH * appliedScale_)
+            + std::abs(r.bottom - r.top) - std::abs(client.bottom - client.top);
     }
 
     void createWindow()
@@ -401,6 +416,11 @@ private:
         {
             case WM_SIZE:
                 self->resizeJuceToFit();
+                return 0;
+
+            case WM_GETMINMAXINFO:
+                if (self->hwnd_ && !self->isDocked_)
+                    self->limitSize(*reinterpret_cast<MINMAXINFO*>(lParam));
                 return 0;
 
             case WM_CLOSE:

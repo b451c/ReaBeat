@@ -22,13 +22,14 @@ namespace WC {
     static const juce::Colour waveEdge   {0xff585858};
     static const juce::Colour center     {0x14ffffff};
     static const juce::Colour gold       {0xffc8a040};
-    static const juce::Colour goldDim    {0x30c8a040};
-    static const juce::Colour goldMid    {0x60c8a040};
+    static const juce::Colour goldLine   {0xa0c8a040};  // beats and markers with room between them
+    static const juce::Colour goldClose  {0x88c8a040};  // close together, 3:1 on the background
+    static const juce::Colour goldDense  {0x60c8a040};  // so close that they are a pattern, not lines to edit
     static const juce::Colour goldBright {0xb0c8a040};
     static const juce::Colour goldGhost  {0x18c8a040};
     static const juce::Colour ruleDiv    {0xff2a2a2a};
     static const juce::Colour ruleTick   {0xff3a3a3a};
-    static const juce::Colour ruleText   {0xff5a5a5a};
+    static const juce::Colour ruleText   {0xffa0a0a0};
     static const juce::Colour noData     {0xff383838};
     static const juce::Colour playhead   {0xddffffff};
     static const juce::Colour scrollTrack{0xff1e1e1e};
@@ -39,6 +40,17 @@ namespace WC {
 static constexpr float kMatchSec = 0.025f;
 // Lines closer together than this merge into a solid block: draw fewer
 static constexpr int kMinLinePx = 3;
+// Closer than this, lines are drawn dimmer so that the waveform stays visible
+static constexpr float kDenseLinePx = 12.0f, kVeryDenseLinePx = 6.0f;
+static constexpr float kDenseBarPx = 10.0f, kVeryDenseBarPx = 5.0f;
+
+static juce::Colour lineColour(float spacing)
+{
+    return spacing >= kDenseLinePx ? WC::goldLine : spacing >= kVeryDenseLinePx ? WC::goldClose : WC::goldDense;
+}
+
+static juce::Font smallFont() { return juce::FontOptions(11.0f); }
+static juce::Font switchFont() { return juce::FontOptions(11.0f, juce::Font::bold); }
 
 // Index of an element within kMatchSec of t in a sorted vector, or -1
 static int findMatch(const std::vector<float>& sorted, float t)
@@ -61,7 +73,7 @@ WaveformView::WaveformView()
 void WaveformView::setData(const std::vector<float>& peaks,
                             const std::vector<float>& beats,
                             const std::vector<float>& downbeats,
-                            float duration, int meterId)
+                            float duration, int meterId, bool edited)
 {
     meterId_ = meterId;
     peaks_ = peaks;
@@ -80,7 +92,7 @@ void WaveformView::setData(const std::vector<float>& peaks,
     dragIsDownbeat_ = false;
     potentialDragIdx_ = -1;
     didDrag_ = false;
-    beatsEdited_ = false;
+    beatsEdited_ = edited;
     updateTimer();
     markerEditMode_ = false;
     hoveredMarkerIdx_ = -1;
@@ -88,6 +100,7 @@ void WaveformView::setData(const std::vector<float>& peaks,
     dragStretchPairIdx_ = -1;
     undoStack_.clear();
     redoStack_.clear();
+    if (onHelpChanged) onHelpChanged();
     repaint();
 }
 
@@ -251,6 +264,32 @@ void WaveformView::notifyBeatsEdited()
     beatsEdited_ = true;
     gapsDirty_ = true;
     if (onBeatsEdited) onBeatsEdited(beats_, downbeats_);
+    if (onHelpChanged) onHelpChanged();
+}
+
+juce::Rectangle<int> WaveformView::switchPart(bool markers) const
+{
+    if (!hasSwitch()) return {};
+    const auto font = switchFont();
+    const int beatsW = juce::GlyphArrangement::getStringWidthInt(font, "BEATS") + 14;
+    const int markersW = juce::GlyphArrangement::getStringWidthInt(font, "MARKERS") + 14;
+    const juce::Rectangle<int> all(getWidth() - 6 - beatsW - markersW, 5, beatsW + markersW, 18);
+    return markers ? all.withTrimmedLeft(beatsW) : all.withWidth(beatsW);
+}
+
+juce::String WaveformView::getTooltip()
+{
+    return overSwitch_ ? "BEATS: edit the detected beats, then Apply again. "
+                         "MARKERS: edit the stretch markers in REAPER directly."
+                       : juce::String();
+}
+
+void WaveformView::setHoveredBeat(int idx)
+{
+    if (idx == hoveredBeatIdx_) return;
+    hoveredBeatIdx_ = idx;
+    if (onHelpChanged) onHelpChanged();
+    repaint();
 }
 
 int WaveformView::findNearestReaperMarker(float x, float maxDistPx) const
@@ -287,6 +326,7 @@ void WaveformView::setMarkerEditMode(bool enabled)
     dragMarkerIdx_ = -1;
     dragStretchPairIdx_ = -1;
     potentialDragIdx_ = -1;
+    if (onHelpChanged) onHelpChanged();
     repaint();
 }
 
@@ -460,7 +500,7 @@ double WaveformView::timelineToSrcTime(double timeline) const
 
 void WaveformView::pushUndoState()
 {
-    undoStack_.push_back({beats_, downbeats_, meterId_});
+    undoStack_.push_back({beats_, downbeats_, meterId_, beatsEdited_});
     if (static_cast<int>(undoStack_.size()) > kMaxUndo)
         undoStack_.erase(undoStack_.begin());
     redoStack_.clear();
@@ -469,18 +509,20 @@ void WaveformView::pushUndoState()
 void WaveformView::restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to)
 {
     if (from.empty()) return;
-    to.push_back({beats_, downbeats_, meterId_});
+    to.push_back({beats_, downbeats_, meterId_, beatsEdited_});
     auto snap = std::move(from.back());
     from.pop_back();
     beats_ = std::move(snap.beats);
     downbeats_ = std::move(snap.downbeats);
     hoveredBeatIdx_ = -1;
+    const bool edited = snap.edited;
     if (meterId_ != snap.meterId)
     {
         meterId_ = snap.meterId;
         if (onMeterRestored) onMeterRestored(meterId_);
     }
     notifyBeatsEdited();
+    beatsEdited_ = edited;
     repaint();
 }
 
@@ -510,7 +552,7 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
     // N = scroll to next gap
     if (letter == 'N' && !key.getModifiers().isCommandDown())
     {
-        scrollToNextGap();
+        if (!scrollToNextGap() && onNoGaps) onNoGaps();
         return true;
     }
 
@@ -650,7 +692,7 @@ void WaveformView::paint(juce::Graphics& g)
             int nStart = std::max(0, static_cast<int>(std::ceil((tStart - gridFirstBeat_) / beatInterval)));
             int nEnd = static_cast<int>(std::floor((tEnd - gridFirstBeat_) / beatInterval));
 
-            g.setColour(juce::Colour(0x10409dc8));  // very dim teal
+            g.setColour(juce::Colour(0x50409dc8));  // teal
             const double spacingPx = beatInterval / viewDuration_ * w;
             const int step = std::max(1, static_cast<int>(std::ceil(kMinLinePx / spacingPx)));
             for (int n = nStart; n <= nEnd; n += step)
@@ -669,8 +711,7 @@ void WaveformView::paint(juce::Graphics& g)
 
     // ---- Gap highlighting (missing beats) ----
     // Highlight intervals > 1.35x median as potential problems
-    const bool hasGaps = !markerEditMode_ && !gaps().endBeats.empty();
-    if (hasGaps)
+    if (!markerEditMode_ && !gaps().endBeats.empty())
     {
         const float median = gaps().median;
 
@@ -779,7 +820,7 @@ void WaveformView::paint(juce::Graphics& g)
             }
             else
             {
-                g.setColour(WC::goldDim);
+                g.setColour(lineColour(avgBeatSpacing));
                 g.drawVerticalLine(ix, 6.0f, waveH - 6.0f);
             }
         }
@@ -792,9 +833,13 @@ void WaveformView::paint(juce::Graphics& g)
                                      static_cast<float>(viewStart_ + viewDuration_ + 0.01));
     int visibleDb = static_cast<int>(std::distance(dbVisStart, dbVisEnd));
     float avgDbSpacing = visibleDb > 1 ? w / static_cast<float>(visibleDb) : w;
-    bool showBarNums = avgDbSpacing >= 16.0f;
+    // Bars close together would hide the waveform: thin lines, then every 4th
+    const bool denseBars = avgDbSpacing < kDenseBarPx;
+    const size_t barStep = avgDbSpacing < kVeryDenseBarPx ? 4 : 1;
+    const int barNumW = juce::GlyphArrangement::getStringWidthInt(smallFont(), juce::String(downbeats_.size()));
+    const bool showBarNums = avgDbSpacing >= static_cast<float>(barNumW + 7);
 
-    g.setFont(juce::FontOptions(9.0f));
+    g.setFont(smallFont());
 
     int lastDownbeatX = -kMinLinePx;
     for (auto dit = dbVisStart; dit != dbVisEnd; ++dit)
@@ -811,7 +856,7 @@ void WaveformView::paint(juce::Graphics& g)
 
         if (!hovered && !dragged)
         {
-            if (ix - lastDownbeatX < kMinLinePx) continue;
+            if (di % barStep != 0 || ix - lastDownbeatX < kMinLinePx) continue;
             lastDownbeatX = ix;
         }
 
@@ -833,16 +878,16 @@ void WaveformView::paint(juce::Graphics& g)
         }
         else
         {
-            g.setColour(WC::goldBright);
-            g.drawVerticalLine(ix,     1.0f, waveH - 1.0f);
-            g.drawVerticalLine(ix + 1, 1.0f, waveH - 1.0f);
+            g.setColour(denseBars ? WC::goldDense : WC::goldBright);
+            g.drawVerticalLine(ix, 1.0f, waveH - 1.0f);
+            if (!denseBars) g.drawVerticalLine(ix + 1, 1.0f, waveH - 1.0f);
         }
 
         if (showBarNums)
         {
-            g.setColour(juce::Colour(0x88c8a040));
+            g.setColour(WC::gold);
             g.drawText(juce::String(static_cast<int>(di + 1)),
-                       ix + 3, 1, 24, 11,
+                       ix + 4, 1, barNumW + 2, 13,
                        juce::Justification::centredLeft, false);
         }
     }
@@ -858,6 +903,8 @@ void WaveformView::paint(juce::Graphics& g)
         auto rmVisEnd = std::upper_bound(reaperMarkers_.begin(), reaperMarkers_.end(),
                                          static_cast<float>(viewStart_ + viewDuration_ + 0.01));
 
+        const auto visible = static_cast<float>(std::distance(rmVisStart, rmVisEnd));
+        const auto colour = lineColour(visible > 1 ? w / visible : w);
         int lastMarkerX = -kMinLinePx;
         for (auto it = rmVisStart; it != rmVisEnd; ++it)
         {
@@ -892,7 +939,7 @@ void WaveformView::paint(juce::Graphics& g)
                 }
                 else
                 {
-                    g.setColour(WC::goldDim);
+                    g.setColour(colour);
                     g.drawVerticalLine(ix, 6.0f, waveH - 6.0f);
                 }
             }
@@ -916,43 +963,30 @@ void WaveformView::paint(juce::Graphics& g)
     // ---- Stretch ratios between markers (marker mode) ----
     if (markerEditMode_ && stretchPairs_.size() >= 2)
     {
-        g.setFont(juce::FontOptions(9.0f));
+        g.setFont(smallFont());
+        const float labelW = juce::GlyphArrangement::getStringWidth(smallFont(), "0.00x") + 8.0f;
         for (size_t i = 0; i + 1 < stretchPairs_.size(); ++i)
         {
-            double srcGap = stretchPairs_[i + 1].src - stretchPairs_[i].src;
-            double dstGap = stretchPairs_[i + 1].dst - stretchPairs_[i].dst;
-            if (srcGap < 0.001) continue;
-
-            float ratio = static_cast<float>(dstGap / srcGap);
+            // The number REAPER itself shows between two stretch markers: the
+            // playback rate there, below 1 = stretched (longer, slower)
+            const double srcGap = stretchPairs_[i + 1].src - stretchPairs_[i].src;
+            const double dstGap = stretchPairs_[i + 1].dst - stretchPairs_[i].dst;
+            if (srcGap < 0.001 || dstGap < 0.001) continue;
+            const float rate = static_cast<float>(srcGap / dstGap);
 
             // src positions are already in display (source) time
-            float t1 = static_cast<float>(stretchPairs_[i].src);
-            float t2 = static_cast<float>(stretchPairs_[i + 1].src);
-            float x1 = timeToX(t1);
-            float x2 = timeToX(t2);
+            const float x1 = timeToX(stretchPairs_[i].src);
+            const float x2 = timeToX(stretchPairs_[i + 1].src);
+            if (x2 < 0 || x1 > w || x2 - x1 < std::max(40.0f, labelW)) continue;
 
-            // Skip if not visible or too narrow for text
-            if (x2 < 0 || x1 > w || (x2 - x1) < 28.0f) continue;
+            const juce::Rectangle<float> box((x1 + x2 - labelW) * 0.5f, waveH - 4.0f - 14.0f, labelW, 14.0f);
+            g.setColour(juce::Colour(0xa0000000));
+            g.fillRoundedRectangle(box, 3.0f);
 
-            // Color code: green=ok, gold=moderate, red=problem
-            juce::Colour col;
-            if (ratio >= 0.93f && ratio <= 1.07f)
-                col = juce::Colour(0x995cb85c);  // green
-            else if (ratio >= 0.7f && ratio <= 1.3f)
-                col = juce::Colour(0x99c8a040);  // gold
-            else
-                col = juce::Colour(0xbbd94848);  // red
-
-            char ratioStr[16];
-            snprintf(ratioStr, sizeof(ratioStr), "%.2fx", ratio);
-
-            float midX = (x1 + x2) * 0.5f;
-            float textW = 32.0f;
-            float textY = waveH * 0.75f;
-            g.setColour(col);
-            g.drawText(ratioStr, static_cast<int>(midX - textW * 0.5f),
-                       static_cast<int>(textY), static_cast<int>(textW), 12,
-                       juce::Justification::centred, false);
+            // Green = inaudible, gold = moderate, red = check it
+            g.setColour(rate >= 0.93f && rate <= 1.07f ? juce::Colour(0xff5cb85c)
+                        : rate >= 0.7f && rate <= 1.3f ? WC::gold : juce::Colour(0xfff07070));
+            g.drawText(juce::String(rate, 2) + "x", box, juce::Justification::centred, false);
         }
     }
 
@@ -986,14 +1020,14 @@ void WaveformView::paint(juce::Graphics& g)
     float interval = nice[0];
     for (float n : nice) { interval = n; if (n >= targetSec) break; }
 
-    g.setFont(juce::FontOptions(9.0f));
+    g.setFont(smallFont());
     float tStart = std::floor(static_cast<float>(viewStart_) / interval) * interval;
     float tEnd = static_cast<float>(viewStart_ + viewDuration_);
 
     for (float t = tStart; t <= tEnd; t += interval)
     {
         float x = timeToX(t);
-        if (x < 0 || x >= w - 10) continue;
+        if (x < 0 || x >= w) continue;
 
         g.setColour(WC::ruleTick);
         g.drawVerticalLine(static_cast<int>(x), rulerY + 1.0f, rulerY + 4.0f);
@@ -1009,9 +1043,11 @@ void WaveformView::paint(juce::Graphics& g)
             else       snprintf(label, sizeof(label), "%ds", s);
         }
 
+        const int labelW = juce::GlyphArrangement::getStringWidthInt(smallFont(), label) + 1;
+        if (x + 3.0f + static_cast<float>(labelW) > w) continue;
         g.setColour(WC::ruleText);
-        g.drawText(label, static_cast<int>(x + 2), static_cast<int>(rulerY + 2),
-                   42, 12, juce::Justification::centredLeft, false);
+        g.drawText(label, static_cast<int>(x + 3), static_cast<int>(rulerY + 2),
+                   labelW, 13, juce::Justification::centredLeft, false);
     }
 
     // ---- Scroll position (when zoomed) ----
@@ -1067,46 +1103,26 @@ void WaveformView::paint(juce::Graphics& g)
         g.drawVerticalLine(static_cast<int>(cursorX_), 0.0f, waveH);
     }
 
-    // ---- Mode indicator badge (top-right corner) ----
+    // ---- BEATS | MARKERS switch (top-right corner) ----
+    if (hasSwitch())
     {
-        juce::String modeText = markerEditMode_ ? "MARKERS" : "BEATS";
-        auto badgeCol = markerEditMode_ ? WC::gold
-                                        : juce::Colour(0xaa909090);
-        g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
-        juce::GlyphArrangement ga;
-        ga.addLineOfText(g.getCurrentFont(), modeText, 0, 0);
-        float tw = ga.getBoundingBox(0, -1, false).getWidth();
-        float bx = w - tw - 16.0f;
-        float by = 5.0f;
-        float bw = tw + 12.0f;
-        float bh = 16.0f;
-        g.setColour(juce::Colour(0xa0000000));
-        g.fillRoundedRectangle(bx, by, bw, bh, 4.0f);
-        if (markerEditMode_)
+        const auto all = switchArea().toFloat();
+        g.setFont(switchFont());
+        for (const bool markers : {false, true})
         {
-            g.setColour(WC::gold.withAlpha(0.3f));
-            g.drawRoundedRectangle(bx, by, bw, bh, 4.0f, 1.0f);
+            const auto part = switchPart(markers);
+            const bool active = markers == markerEditMode_;
+            {
+                juce::Graphics::ScopedSaveState clip(g);
+                g.reduceClipRegion(part);
+                g.setColour(active ? WC::gold : juce::Colour(0xff2a2a2a));
+                g.fillRoundedRectangle(all, 4.0f);
+            }
+            g.setColour(juce::Colour(active ? 0xff1e1e1e : 0xffa8a8a8));
+            g.drawText(markers ? "MARKERS" : "BEATS", part, juce::Justification::centred, false);
         }
-        g.setColour(badgeCol);
-        g.drawText(modeText, static_cast<int>(bx), static_cast<int>(by),
-                   static_cast<int>(bw), static_cast<int>(bh),
-                   juce::Justification::centred, false);
-
-        // Hint about N shortcut: only show when there are gaps to jump to.
-        if (hasGaps && !markerEditMode_)
-        {
-            juce::String hint = "Press N for next gap";
-            g.setFont(juce::FontOptions(10.0f));
-            juce::GlyphArrangement gah;
-            gah.addLineOfText(g.getCurrentFont(), hint, 0, 0);
-            float hw = gah.getBoundingBox(0, -1, false).getWidth();
-            float hx = w - hw - 16.0f;
-            float hy = by + bh + 4.0f;
-            g.setColour(juce::Colour(0xa0808080));
-            g.drawText(hint, static_cast<int>(hx), static_cast<int>(hy),
-                       static_cast<int>(hw + 4.0f), 14,
-                       juce::Justification::centredRight, false);
-        }
+        g.setColour(juce::Colour(0xff6a6a6a));
+        g.drawRoundedRectangle(all.reduced(0.5f), 4.0f, 1.0f);
     }
 
     // ---- Gold border in marker edit mode ----
@@ -1128,6 +1144,15 @@ void WaveformView::mouseDown(const juce::MouseEvent& e)
     // A second button press during an active drag (right-click while
     // left-dragging) would mutate the vectors under the drag indices
     if (dragBeatIdx_ >= 0 || dragMarkerIdx_ >= 0) return;
+
+    // The switch comes first: a click on it never seeks or edits
+    onSwitch_ = switchArea().contains(e.getPosition());
+    if (onSwitch_)
+    {
+        const bool markers = switchPart(true).contains(e.getPosition());
+        if (e.mods.isLeftButtonDown() && markers != markerEditMode_) setMarkerEditMode(markers);
+        return;
+    }
 
     bool isZoomed = viewDuration_ < duration_ - 0.01;
 
@@ -1236,8 +1261,18 @@ void WaveformView::mouseMove(const juce::MouseEvent& e)
 {
     if (!hasData_) return;
 
-    // Track cursor position for crosshair line
     if (cursorX_ >= 0) repaintColumn(cursorX_);
+    overSwitch_ = switchArea().contains(e.getPosition());
+    if (overSwitch_)
+    {
+        cursorX_ = -1;
+        setHoveredBeat(-1);
+        if (hoveredMarkerIdx_ >= 0) { hoveredMarkerIdx_ = -1; repaint(); }
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        return;
+    }
+
+    // Track cursor position for crosshair line
     cursorX_ = static_cast<float>(e.x);
     repaintColumn(cursorX_);
 
@@ -1248,11 +1283,7 @@ void WaveformView::mouseMove(const juce::MouseEvent& e)
 
     if (e.y >= static_cast<int>(waveH))
     {
-        if (hoveredBeatIdx_ >= 0)
-        {
-            hoveredBeatIdx_ = -1;
-            repaint();
-        }
+        setHoveredBeat(-1);
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
         return;
     }
@@ -1263,27 +1294,23 @@ void WaveformView::mouseMove(const juce::MouseEvent& e)
         if (newHover != hoveredMarkerIdx_)
         {
             hoveredMarkerIdx_ = newHover;
-            setMouseCursor(newHover >= 0
-                ? juce::MouseCursor::LeftRightResizeCursor
-                : juce::MouseCursor::PointingHandCursor);
             repaint();
         }
+        setMouseCursor(newHover >= 0 ? juce::MouseCursor::LeftRightResizeCursor
+                                     : juce::MouseCursor::PointingHandCursor);
         return;
     }
 
     int newHover = beatsCulled_ ? -1 : findNearestBeat(static_cast<float>(e.x), kBeatHitPx);
-    if (newHover != hoveredBeatIdx_)
-    {
-        hoveredBeatIdx_ = newHover;
-        setMouseCursor(newHover >= 0
-            ? juce::MouseCursor::LeftRightResizeCursor
-            : juce::MouseCursor::PointingHandCursor);
-        repaint();
-    }
+    setHoveredBeat(newHover);
+    setMouseCursor(newHover >= 0 ? juce::MouseCursor::LeftRightResizeCursor
+                                 : juce::MouseCursor::PointingHandCursor);
 }
 
 void WaveformView::mouseDrag(const juce::MouseEvent& e)
 {
+    if (onSwitch_) return;
+
     // --- View navigation gestures (middle-mouse pan / scroll thumb) ---
     if (middlePanning_)
     {
@@ -1427,6 +1454,12 @@ void WaveformView::mouseDrag(const juce::MouseEvent& e)
 
 void WaveformView::mouseUp(const juce::MouseEvent& e)
 {
+    if (onSwitch_)
+    {
+        onSwitch_ = false;
+        return;
+    }
+
     // View-navigation gestures end here - no seek, no beat interaction
     // (mouseDownX_ was never set for them, a seek would use a stale value)
     if (middlePanning_ || scrollbarDragging_)
@@ -1514,7 +1547,7 @@ void WaveformView::mouseDoubleClick(const juce::MouseEvent& e)
     // Only the left button edits here. A fast right-click pair is two
     // deletions (handled in mouseDown) and must not add a beat or a stretch
     // marker on top; a middle-button pair belongs to panning.
-    if (!e.mods.isLeftButtonDown()) return;
+    if (!e.mods.isLeftButtonDown() || switchArea().contains(e.getPosition())) return;
 
     // Ruler/scrollbar zone is a guaranteed-safe seek area - rapid clicks
     // there must never insert a beat or a real REAPER stretch marker
@@ -1599,8 +1632,9 @@ void WaveformView::mouseDoubleClick(const juce::MouseEvent& e)
 
 void WaveformView::mouseExit(const juce::MouseEvent&)
 {
-    hoveredBeatIdx_ = -1;
+    setHoveredBeat(-1);
     hoveredMarkerIdx_ = -1;
+    overSwitch_ = false;
     cursorX_ = -1;
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
     repaint();
@@ -1651,7 +1685,7 @@ void WaveformView::mouseWheelMove(const juce::MouseEvent& e,
     if (viewStart_ + viewDuration_ > duration_)
         viewStart_ = static_cast<double>(duration_) - viewDuration_;
 
-    hoveredBeatIdx_ = -1;
+    setHoveredBeat(-1);
     followPlayhead_ = false;  // user navigating - stop auto-scroll
     repaint();
 }

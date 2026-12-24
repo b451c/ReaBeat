@@ -2,7 +2,9 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "ActionRunner.h"
 #include "BeatDetector.h"
+#include "ReaBeatLookAndFeel.h"
 #include "WaveformView.h"
+#include <optional>
 #include <unordered_map>
 
 // Main UI component for ReaBeat native extension.
@@ -50,6 +52,8 @@ public:
 private:
     friend struct UiTestAccess;  // TestUiHooks.cpp
 
+    ReaBeatLookAndFeel lookAndFeel_;  // before every component that uses it
+
     // --- UI Components ---
 
     juce::Image icon_;  // a member: a static image would outlive JUCE's shutdown
@@ -61,25 +65,32 @@ private:
         Panel() { setInterceptsMouseClicks(false, true); }
         void paint(juce::Graphics& g) override { if (onPaint) onPaint(g); }
     };
-    // Header and footer (Apply, status) belong to the window itself. Between
-    // them: the results (waveform, BPM row), then the actions, which scroll
-    // when the window is too low. In a very low window the results move into
-    // the scrolled part as well.
-    Panel resultsPanel_, actionsPanel_, scrollBody_;
+    // Header, Apply and status belong to the window itself. Between them: the
+    // waveform with its help line, the BPM rows, and the actions with their
+    // options, which scroll when the window is too low. In a very low window
+    // the waveform and the BPM rows move into the scrolled part as well.
+    Panel headerPanel_, wavePanel_, bpmPanel_, actionsPanel_, scrollBody_;
     juce::Viewport viewport_;
 
     // Header
     juce::Label titleLabel;
     juce::Label versionLabel;
-    juce::TextButton metronomeBtn{"Met"};
+    juce::TextButton optionsButton{"Options"};
     juce::TextButton supportButton{"Support"};
 
     // Source info
     juce::Label sourceLabel;
     juce::TextButton detectButton{"Detect Beats"};
 
-    // Waveform with beat markers
+    // Waveform with beat markers, and what the mouse and N do in it
     WaveformView waveformView;
+    juce::Label helpLabel;
+    juce::Label gapLabel;
+
+    // Empty screen, below the logo: what is wrong (red), what to do next
+    juce::Label emptyErrorLabel;
+    juce::Label emptyLabel;
+    int splashY_ = 0;               // top of the logo, 0 = no room for it
 
     // Progress
     std::unique_ptr<juce::ProgressBar> progressBar;
@@ -91,14 +102,14 @@ private:
     juce::TextButton bpmHalfBtn{"/2"};
     juce::TextEditor bpmEditor;
     juce::TextButton bpmDoubleBtn{"x2"};
-    juce::Label bpmOriginalLabel;   // "(was X)" after editing
-    juce::TextButton setSessionTempoBtn{"Set session"};
+    juce::Label bpmHintLabel;       // detected / file name / quarter-note BPM
+    juce::TextButton setSessionTempoBtn{"Set project tempo"};
+    juce::TextButton metronomeBtn{"Metronome"};
     juce::ComboBox timeSigCombo;    // Auto / 2/4 / 3/4 / 4/4 / 6/8 / 9/8 / 12/8
     juce::Label beatCountLabel;
     juce::Label confidenceLabel;
 
-    // Action mode (painted as radio circles in paint())
-    juce::Label actionLabel;
+    // Actions
     juce::ToggleButton matchTempoRadio{"Match Tempo"};
     juce::ToggleButton tempoMapRadio{"Insert Tempo Map"};
     juce::ToggleButton stretchRadio{"Insert Stretch Markers"};
@@ -110,27 +121,30 @@ private:
     juce::Label targetBpmLabel;     // "Target BPM:"
     juce::TextEditor targetBpmEditor;
     juce::ToggleButton alignCheckbox{"Align first downbeat to bar"};
+    juce::Label refNoteLabel;       // side effects of matching to an item
 
     // Tempo Map options
+    juce::Label tempoModeLabel;
     juce::ComboBox tempoMapModeCombo;
 
     // Stretch Markers options
+    juce::Label markerModeLabel;
     juce::ComboBox markerModeCombo;
     juce::Label quantizeLabel;
     juce::ComboBox quantizeCombo;
     juce::Label strengthLabel;
     juce::Slider strengthSlider;
+    juce::Label stretchQualityLabel;
     juce::ComboBox stretchQualityCombo;
 
-    // Click track: no options, only a hint
-    juce::Label clickTrackHint;
+    // What Apply will do
+    juce::Label hintLabel;
 
     // Apply
     juce::TextButton applyButton{"Apply"};
 
     // Status
     juce::Label statusLabel;
-    juce::ToggleButton tooltipCheckbox{"Tooltips"};
     std::unique_ptr<juce::TooltipWindow> tooltipWindow_;
 
     // --- State ---
@@ -179,8 +193,8 @@ private:
     bool beatFlashing_ = false;
     bool beatFlashDownbeat_ = false;
     uint32_t beatFlashTime_ = 0;
-    int bpmRowY_ = 0;  // y position of the BPM row in resultsPanel_, set in resized()
-    void repaintBeatDot() { resultsPanel_.repaint(2, bpmRowY_ + 6, 14, 14); }
+    bool playing_ = false;
+    void repaintBeatDot() { bpmPanel_.repaint(0, 0, kMarginX, 24); }
 
     std::unordered_map<std::string, DetectionResult> cache_;
     int lastStretchMarkerCount_ = -1; // poll for REAPER stretch marker changes
@@ -195,11 +209,29 @@ private:
         std::vector<float> autoDownbeats;
         int autoTimeSigNum = 4, autoTimeSigDenom = 4;
         bool markerMode = false;       // stretch markers were being edited
+        bool edited = false;           // beats changed by hand
     };
     std::unordered_map<std::string, CachedItemInfo> cacheInfo_;
     std::vector<std::string> matchRefGuids_;
     std::unordered_map<std::string, std::string> matchRefSelection_; // itemGUID -> refGUID
+    std::vector<juce::String> matchRefNames_;  // "2: file.wav", in full
     void rebuildMatchRefCombo();
+    void updateMatchRefTexts();        // entries, shortened to the list's width
+    bool hasReference() const;         // "Match to:" is an item, not the project
+
+    // An edited result that a new detection replaced, or, after undo brought
+    // it back, that new detection (redo). Cmd+Z / Cmd+Shift+Z swap them.
+    struct ReplacedResult
+    {
+        std::string guid;
+        DetectionResult result;
+        CachedItemInfo info;
+        std::string applyUndoPoint;
+        bool redo = false;
+    };
+    std::optional<ReplacedResult> replaced_, beingReplaced_;
+    bool swapReplacedResult(bool redo);
+    uint32_t discardConfirmUntil_ = 0;  // the button asks "Discard edits?" until then
 
     class DetectionThread;
     std::unique_ptr<DetectionThread> detectionThread_;
@@ -213,6 +245,10 @@ private:
     enum ModelState { kModelLoading, kModelDownloading, kModelReady, kModelFailed };
     ModelState modelState_ = kModelLoading;
     juce::String modelError_;
+    // What the user can do about it: download again, or it was their own Cancel
+    enum class ModelProblem { none, download, cancelled, other };
+    ModelProblem modelProblem_ = ModelProblem::none;
+    juce::String detectError_;      // why the current item has no result
     bool modelLoaded_ = false;      // same as modelState_ == kModelReady
     // Undo point of the last Apply as REAPER names it. In beat mode Cmd+Z
     // undoes the Apply only while it still is REAPER's newest undo point.
@@ -226,6 +262,7 @@ private:
     //
     // Every part of the window is a list of rows. Order, heights and positions
     // of the controls are written there and nowhere else.
+    static constexpr int kMarginX = 16, kMarginY = 10;
     struct Cell
     {
         juce::Component* component;
@@ -234,23 +271,37 @@ private:
     };
     struct Row { int height; std::vector<Cell> cells; };
     using Rows = std::vector<Row>;
-    Rows headerRows();
-    Rows resultRows(bool withBpmHint);
-    Rows actionRows(ActionMode mode, bool withStrength);
+    Rows headerRows(bool oneRow);
+    Rows bpmRows(int width, bool withNumbers);
+    Rows actionGridRows(int width);
+    Rows optionRows(ActionMode mode, int width, bool withHint);
     static int heightOf(const Rows& rows);
     static void place(const Rows& rows, juce::Rectangle<int> area);
-    void layoutStatus(int y, int rightInset);
+    void layoutEmptyScreen(juce::Rectangle<int> area);
+    // BPM, actions, Apply and status below top; the waveform too unless it has
+    // a column of its own
+    bool layoutColumn(juce::Rectangle<int> area, bool withWaveform, int scrolledHeaderH = 0);
+    void placeWaveform(juce::Rectangle<int> panel, bool withHelp);
+    void moveInto(juce::Component& parent, Panel& panel);
     // Scrolls just enough to show a control (or a span of the scrolled part)
     void reveal(const juce::Component& c);
     void reveal(int top, int bottom);
-    int footerLineY_ = 0;           // edge of the scrolled part, 0 = not scrolling
+    void revealSelectedAction();
+    int optionsY_ = 0;              // top of the options in actionsPanel_
+    juce::Rectangle<int> footerLine_;  // edge of the scrolled part, empty = not scrolling
 
     // --- Methods ---
 
     void updateSelectedItem();
     bool currentItemValid() const;
-    void setBpm(double bpm);           // state + field + "(was X)" hint
+    void setBpm(double bpm);           // state + field + hint
     void updateBpmHint();
+    void finishTyping(juce::TextEditor& field);  // show the number as all others are
+    void updateNumbers();              // beats, bars, confidence
+    void updateHelpLine();
+    void updateSourceLabel();
+    void updateEmptyScreen();
+    void clearStatus();                // nothing to report about the current item
     void updateGrid();                 // grid overlay in the waveform
     // Session tempo that "Match to: Project" aims at - the one place that says
     // which tempo that is; label, target field and Apply all follow it
@@ -280,20 +331,20 @@ private:
     // Show cache_[current item] as it was left (BPM, meter, marker mode)
     bool showCachedResult();
     bool undoLastApply(bool redo);
-    void showResults(bool show);
+    // Visibility and texts that follow from detected_, the action and its options
+    void updateControls();
     void setActionMode(ActionMode mode);
+    void showOptionsMenu(juce::Component& target);
+    void setTooltipsEnabled(bool enabled);
     void setStatus(const juce::String& msg, juce::Colour colour);
     void startModelThread();
     void onModelDownloading(float progress);
-    void onModelThreadDone(bool ok, bool downloaded, const juce::String& error);
-    // Text, enabled state and tooltip of the Detect / Cancel / Retry button,
-    // derived from the state above - the only place that sets them for good
+    void onModelThreadDone(bool ok, bool downloaded, ModelProblem problem, const juce::String& error);
+    // Text, colour, enabled state and tooltip of the Detect / Cancel / Try again
+    // button, derived from the state above - the only place that sets them
     void refreshDetectButton();
 
     void paintBeatDot(juce::Graphics& g);
-
-    // Custom radio button painting
-    void paintRadioButton(juce::Graphics& g, juce::ToggleButton& btn);
 
     // Colors
     struct Colors
@@ -301,15 +352,15 @@ private:
         static inline juce::Colour bg{0xff1e1e1e};
         static inline juce::Colour accent{0xffc8a040};
         static inline juce::Colour text{0xffe8e8e8};
-        static inline juce::Colour textDim{0xff808080};
+        static inline juce::Colour textDim{0xffa8a8a8};
         static inline juce::Colour success{0xff5cb85c};
-        static inline juce::Colour error{0xffd94848};
+        static inline juce::Colour error{0xfff07070};
         static inline juce::Colour warning{0xffe8a838};
-        static inline juce::Colour inputBg{0xff2a2a2a};
+        static inline juce::Colour onAccent{0xff1e1e1e};
         static inline juce::Colour buttonBg{0xff3a3a3a};
         static inline juce::Colour confHigh{0xff5cb85c};
         static inline juce::Colour confMed{0xffc8a040};
-        static inline juce::Colour confLow{0xffd94848};
+        static inline juce::Colour confLow{0xfff07070};
     };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)

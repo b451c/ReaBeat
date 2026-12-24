@@ -123,7 +123,7 @@ namespace
         }
         catch (const std::bad_alloc&)
         {
-            error = "Out of memory. The item may be too long for available RAM - try splitting it.";
+            error = "Not enough memory for an item this long. Split it and detect the parts.";
         }
         catch (const std::exception& e)
         {
@@ -264,11 +264,11 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
     const auto isFinite = [](float v) { return std::isfinite(v); };
     if (!std::all_of(beatLogits.begin(), beatLogits.end(), isFinite)
         || !std::all_of(downbeatLogits.begin(), downbeatLogits.end(), isFinite))
-        throw DetectionError("Neural network output contains NaN/Inf values");
+        throw DetectionError("Detection failed (internal error: invalid output)");
 
     const auto neural = Postprocessor(kFps).process(std::move(beatLogits), downbeatLogits);
     if (neural.beatTimes.size() < 2)
-        throw DetectionError("Not enough beats detected");
+        throw DetectionError("No steady beat found in this item");
 
     // One pulse for the whole piece, then fill gaps in quiet sections and drop
     // isolated false positives
@@ -322,7 +322,7 @@ DetectionResult BeatDetector::run(AudioIntake& intake, const Callbacks& callback
 
     result.peaks = intake.takePeaks();
 
-    callbacks.report("Computing spectrogram...", 0.1f);
+    callbacks.report("Analysing audio...", 0.1f);
     MelFrames spectrogram;
     {
         const auto audio22k = intake.takeAudio22k();
@@ -330,19 +330,19 @@ DetectionResult BeatDetector::run(AudioIntake& intake, const Callbacks& callback
         callbacks.throwIfCancelled();
     }  // the 22050 Hz audio is not needed any more: free it before inference
     if (spectrogram.empty())
-        throw DetectionError("Failed to compute spectrogram");
+        throw DetectionError("Detection failed (internal error: spectrogram)");
 
 #if REABEAT_HAS_ONNX
-    callbacks.report("Running neural network...", 0.2f);
+    callbacks.report("Finding beats...", 0.2f);
     auto [beatLogits, downbeatLogits] = InferenceProcessor(*session_).process(spectrogram,
         [&](float fraction)
         {
             // Between chunks, never inside Ort::Run: ~30 s of audio granularity
             callbacks.throwIfCancelled();
-            callbacks.report("Running neural network...", 0.2f + fraction * 0.6f);
+            callbacks.report("Finding beats...", 0.2f + fraction * 0.6f);
         });
 
-    callbacks.report("Computing tempo...", 0.85f);
+    callbacks.report("Working out the tempo...", 0.85f);
     analyseLogits(std::move(beatLogits), downbeatLogits, result);
     return result;
 #else

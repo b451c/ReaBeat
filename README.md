@@ -28,7 +28,7 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 - **Time signature** - detected from downbeat spacing, plus a manual override dropdown (Auto / 2/4 / 3/4 / 4/4 / 6/8 / 9/8 / 12/8) that recomputes bars - use it when compound meters get detected as 4/4
 - **Cancellable** - the Detect button turns into Cancel while detection runs
 - **BPM from filename** - parses "120bpm" patterns, shows hint if different from detected
-- **Per-item cache** - switch items without re-detecting, shows "(cached)"
+- **Per-item cache** - switch items without re-detecting; the status shows "Earlier result"
 
 ### Four Action Modes
 - **Match Tempo** - adjust playrate to target BPM (pitch preserved). Match to project tempo or to another detected item for multi-track sync.
@@ -45,12 +45,12 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 
 ### Interactive Waveform Editor
 - **Beat editing** - drag, add (double-click), delete (right-click), toggle downbeat
-- **Marker editing** - after Apply, edit individual stretch markers directly in REAPER
-- **Gap highlighting** - red tint over missing-beat regions with teal suggestion lines at the strongest transients; an on-canvas hint shows the **N** shortcut to jump to the next gap
+- **Marker editing** - after Apply, edit individual stretch markers directly in REAPER; the **BEATS | MARKERS** switch in the corner goes back to the beats
+- **Gap highlighting** - red tint over missing-beat regions with teal suggestion lines at the strongest transients; the line under the waveform counts them, **N** jumps to the next one
 - **Seek** - click waveform to set REAPER cursor (accounts for stretch markers)
 - **Zoom/scroll** - mouse wheel zoom, shift+scroll / trackpad swipe / middle-mouse drag to pan, clickable+draggable scroll thumb at the bottom edge
 - **Playhead tracking** - auto-follow during playback
-- **UI scale** - 100/125/150/200% (click the ReaBeat title), persisted across sessions
+- **UI scale** - 100/125/150/200% (Options menu), persisted across sessions
 
 ### Multi-Track Sync
 - Select reference item from "Match to:" dropdown

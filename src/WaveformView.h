@@ -20,7 +20,8 @@
 //   Right-click beat    = delete beat
 
 class WaveformView : public juce::Component,
-                     public juce::Timer
+                     public juce::Timer,
+                     public juce::TooltipClient
 {
 public:
     WaveformView();
@@ -29,7 +30,8 @@ public:
                  const std::vector<float>& beats,
                  const std::vector<float>& downbeats,
                  float duration,
-                 int meterId = 1);
+                 int meterId = 1,
+                 bool edited = false);  // the beats were changed by hand before
     // New bars for the same beats (time signature changed). Keeps zoom, mode
     // and undo history; the change itself can be undone. meterId is the
     // owner's name for the meter and comes back through onMeterRestored.
@@ -67,6 +69,17 @@ public:
 
     // Navigate to next gap >1.35x median (N key). Returns false if no gaps.
     bool scrollToNextGap();
+    std::function<void()> onNoGaps;  // N was pressed, but there is none
+    int numGaps() const { return static_cast<int>(gaps().endBeats.size()); }
+
+    // Callback: mode, mouse or gaps changed, i.e. what the help line says
+    std::function<void()> onHelpChanged;
+    bool isOverBeat() const { return hoveredBeatIdx_ >= 0; }
+
+    // The beats differ from what the detection (or setMeter) gave
+    bool isEdited() const { return beatsEdited_; }
+    // Is there a step left in the edit history shown now?
+    bool canRestore(bool redo) const { return markerEditMode_ || !(redo ? redoStack_ : undoStack_).empty(); }
 
     // Flash at position (visual feedback after marker add/delete)
     void triggerFlash(float position);
@@ -77,7 +90,8 @@ public:
     // Snap time to nearest RMS peak within +/-windowSec
     float snapToPeak(float time, float windowSec = 0.030f) const;
 
-    // Marker edit mode: after Apply, edits go directly to REAPER markers
+    // Marker edit mode: after Apply, edits go directly to REAPER markers. The
+    // BEATS | MARKERS switch in the corner changes it as well.
     void setMarkerEditMode(bool enabled);
     bool isMarkerEditMode() const { return markerEditMode_; }
     bool isDraggingMarker() const { return dragMarkerIdx_ >= 0; }
@@ -99,6 +113,7 @@ public:
     void mouseDoubleClick(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override;
     void mouseExit(const juce::MouseEvent& e) override;
+    juce::String getTooltip() override;
     bool keyPressed(const juce::KeyPress& key) override;
     void timerCallback() override;
 
@@ -169,8 +184,16 @@ private:
     float navStartX_ = 0;
     double navStartViewStart_ = 0;
 
+    // BEATS | MARKERS switch, there when the take has stretch markers
+    bool hasSwitch() const { return hasData_ && (markerEditMode_ || !stretchPairs_.empty()); }
+    juce::Rectangle<int> switchPart(bool markers) const;  // empty without a switch
+    juce::Rectangle<int> switchArea() const { return switchPart(false).getUnion(switchPart(true)); }
+    bool overSwitch_ = false;     // the mouse is over it
+    bool onSwitch_ = false;       // the pressed button went down on it
+    void setHoveredBeat(int idx);
+
     // Undo/redo for beat edits
-    struct BeatSnapshot { std::vector<float> beats, downbeats; int meterId; };
+    struct BeatSnapshot { std::vector<float> beats, downbeats; int meterId; bool edited; };
     int meterId_ = 1;
     void restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to);
     std::vector<BeatSnapshot> undoStack_;

@@ -34,19 +34,23 @@ local function everything(tag, take)
       check(name .. ": Apply and status in view", wholeInView(s, "apply") and wholeInView(s, "statusRect"),
             "apply " .. s.apply .. " status " .. s.statusRect .. " in " .. s.client)
       -- As left by the click on the action: its first option is in view
-      local first = U.OPTIONS[m[1]][1] or "hint"
+      -- (MIDI Click Track has none, and its hint gives way in a low window)
+      local first, last = U.OPTIONS[m[1]][1] or m[1], U.OPTIONS[m[1]][#U.OPTIONS[m[1]]] or m[1]
       check(name .. ": first option in view after the click", wholeInView(s, first), tostring(s[first]) .. " view " .. s.viewport)
-      local last = U.OPTIONS[m[1]][#U.OPTIONS[m[1]]] or "hint"
       local span = rect(s[last]).y + rect(s[last]).h - rect(s[m[1]]).y
       if span <= rect(s.viewport).h then
         check(name .. ": all options in view after the click", wholeInView(s, last), tostring(s[last]) .. " view " .. s.viewport)
       end
-      U.checkNoOverlap(name, s)
+      U.checkLayout(name, s)
       U.snapshot(tag:gsub("%W+", "-") .. "-" .. m[1])
 
       local bad = {}
       for _, list in ipairs({ U.ALWAYS, U.OPTIONS[m[1]] }) do
-        for _, id in ipairs(list) do bad[#bad + 1] = reachable(id) end
+        for _, id in ipairs(list) do
+          -- Below 200 px the header is one row: no title, no Support button
+          local gone = nums(s.content)[2] < 200 and (id == "title" or id == "support")
+          if not gone then bad[#bad + 1] = reachable(id) end
+        end
       end
       check(name .. ": every control reachable, all corners", #bad == 0, table.concat(bad, "; "))
     end
@@ -100,6 +104,8 @@ U.run(function()
   for _, c in ipairs({ { 500, 420, 100 }, { 500, 300, 100 }, { 500, 200, 100 }, { 380, 300, 100 }, { 500, 200, 150 } }) do
     reaper.ReaBeat_Test_UiSetScale(c[3]); sleep(0.3)
     reaper.ReaBeat_Test_UiResize(c[1] * c[3] // 100, c[2] * c[3] // 100); sleep(0.3)
+    s = state()  -- Windows itself keeps the window at its minimum size, 380 x 300
+    if nums(s.content)[2] > c[2] + 1 then U.log("NOTE  " .. c[2] .. " px wanted, the system gives " .. s.content) end
     everything(string.format("%dx%d at %d%%", c[1], c[2], c[3]), take)
   end
 
