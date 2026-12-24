@@ -130,6 +130,10 @@ def main():
     for p in a.extra_plugin:
         shutil.copy(p, plugins)
     shutil.copy(a.script, os.path.join(prof, "Scripts", "__startup.lua"))
+    # macOS: a plug-in cache from an earlier run (profile/reaper-vstplugins*.ini) saves scanning the machine's VST3 folder
+    cache = os.environ.get("REABEAT_E2E_VSTCACHE")
+    if cache and sys.platform == "darwin":
+        shutil.copy(cache, prof)
     novst = os.path.join(out, "novst")  # do not scan the plugins of this machine
     os.makedirs(novst)
     with open(os.path.join(prof, "reaper.ini"), "w") as f:
