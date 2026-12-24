@@ -389,16 +389,29 @@ MainComponent::MainComponent()
         applyUndoPoint_.clear();  // the edit is newer than the last Apply
         applyRedoPoint_.clear();
         if (replaced_ && replaced_->redo) replaced_.reset();
-        recountBars();  // an undone step may come from another BPM
+        recountBars();  // a restored step may come from another BPM
         updateBpmHint();
         updateNumbers();
         setStatus(juce::String(static_cast<int>(beats.size())) + " beats, edited", Colors::text);
     };
 
-    waveformView.onMeterRestored = [this](int key)
+    waveformView.onStepRestored = [this](const std::vector<float>& beats, const std::vector<float>& downbeats,
+                                         int key, double bpm)
     {
+        if (key == meterKey()) return;
+        const bool wasByHand = detection_.downbeats != barsForMeter();
+        detection_.beats = beats;
+        detection_.downbeats = downbeats;
         setMeterFields(key / 1000);
+        const bool fits = detection_.timeSigNum == key % 1000;
         detection_.timeSigNum = key % 1000;  // as the restored bars were counted
+        // Bar lines set by hand cannot be counted again: their BPM comes back
+        // too, and redo takes both away
+        if (!fits && bpm > 0 && (wasByHand || detection_.downbeats != barsForMeter()))
+        {
+            setBpm(bpm);
+            barsCounted();
+        }
         updateUI();
     };
     waveformView.onUndoRequested = [this](bool redo)
@@ -1438,6 +1451,7 @@ bool MainComponent::showCachedResult()
     autoTimeSigDenom_ = info.autoTimeSigDenom;
     setBpm(info.tempo > 0 ? info.tempo : detection_.tempo);  // before the meter, which depends on it
     setMeterFields(info.meterId);
+    barsCounted();
 
     auto* item = static_cast<MediaItem*>(currentItem_.item);
     auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
@@ -1714,6 +1728,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 
     // Waveform with beat overlay + grid BPM for overlay
     waveformView.setData(result.peaks, result.beats, result.downbeats, result.duration, meterKey());
+    barsCounted();
 
     targetTyped_ = false;
 
@@ -2246,7 +2261,7 @@ void MainComponent::updateMeterText()
         timeSigCombo.setSelectedId(meterId_, juce::dontSendNotification);
 }
 
-void MainComponent::barsForMeter()
+std::vector<float> MainComponent::barsForMeter() const
 {
     // Beats may have been moved or deleted since the bars were noted
     std::vector<float> bars;
@@ -2255,20 +2270,43 @@ void MainComponent::barsForMeter()
              it != detection_.beats.end() && *it <= d + 0.025f; ++it)
             if (bars.empty() || *it > bars.back()) { bars.push_back(*it); break; }
 
-    detection_.downbeats = MeterOverride::downbeats(detection_.beats, bars, {autoTimeSigNum_, autoTimeSigDenom_},
-                                                    {detection_.timeSigNum, detection_.timeSigDenom});
+    return MeterOverride::downbeats(detection_.beats, bars, {autoTimeSigNum_, autoTimeSigDenom_},
+                                    {detection_.timeSigNum, detection_.timeSigDenom});
+}
+
+void MainComponent::barsCounted()
+{
+    barsBpm_ = bpm_;
+    waveformView.setBarsBpm(bpm_);
 }
 
 void MainComponent::recountBars()
 {
-    if (!detected_ || meterId_ == 1) return;
+    if (!detected_) return;
     const int before = detection_.timeSigNum;
+    const bool byHand = meterId_ > 1 && detection_.downbeats != barsForMeter();
     setMeterFields(meterId_);
-    if (detection_.timeSigNum == before) return;
-    barsForMeter();
-    waveformView.setMeter(detection_.downbeats, meterKey(), false);
+    if (detection_.timeSigNum == before) { barsCounted(); return; }
+    if (byHand && juce::exactlyEqual(bpm_, barsBpm_))
+    {
+        detection_.timeSigNum = before;  // the beats were edited, not the BPM
+        return;
+    }
+    detection_.downbeats = barsForMeter();
+    if (byHand)
+    {
+        applyUndoPoint_.clear();  // newer than the last Apply
+        applyRedoPoint_.clear();
+    }
+    waveformView.setMeter(detection_.downbeats, meterKey(), byHand);
+    barsCounted();
     saveCurrentItemState();
     updateUI();
+    // Among the stretch markers undo is REAPER's own
+    if (byHand)
+        setStatus(waveformView.isMarkerEditMode()
+                      ? "Bars counted again for this BPM. Click BEATS, then undo, to get your bar lines back."
+                      : "Bars counted again for this BPM. Undo brings your bar lines back.", Colors::text);
 }
 
 void MainComponent::applyTimeSigSelection(int meterId)
@@ -2277,10 +2315,11 @@ void MainComponent::applyTimeSigSelection(int meterId)
     if (meterId != meterId_)
     {
         setMeterFields(meterId);
-        barsForMeter();
+        detection_.downbeats = barsForMeter();
         applyUndoPoint_.clear();
         applyRedoPoint_.clear();
         waveformView.setMeter(detection_.downbeats, meterKey());
+        barsCounted();
         saveCurrentItemState();
     }
     updateUI();

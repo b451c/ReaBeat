@@ -35,7 +35,7 @@ public:
     // New bars for the same beats (time signature changed). Keeps zoom, mode
     // and undo history; the change itself can be undone if it is a step of its
     // own. meterId is the owner's name for the meter and comes back through
-    // onMeterRestored.
+    // onStepRestored.
     void setMeter(const std::vector<float>& downbeats, int meterId, bool undoStep = true);
 
     void setItemInfo(double itemPos, double takeOffset, double playrate);
@@ -55,7 +55,9 @@ public:
     std::function<void(const std::vector<float>&, const std::vector<float>&)> onBeatsEdited;
 
     // Undo/redo brought back beats of another meter; onBeatsEdited follows
-    std::function<void(int)> onMeterRestored;
+    // Undo and redo, before onBeatsEdited: beats, downbeats, meterId and the
+    // BPM (setBarsBpm) the restored bars were counted at
+    std::function<void(const std::vector<float>&, const std::vector<float>&, int, double)> onStepRestored;
     // Cmd+Z / Cmd+Shift+Z, asked before the edit history. True = the owner
     // undid (redid) something newer than the edits made here.
     std::function<bool(bool redo)> onUndoRequested;
@@ -87,6 +89,7 @@ public:
 
     // BPM for grid overlay in marker mode (set after detection)
     void setGridBpm(float bpm, float firstBeat);
+    void setBarsBpm(double bpm) { barsBpm_ = bpm; }  // kept in every undo step
 
     // Snap time to nearest RMS peak within +/-windowSec
     float snapToPeak(float time, float windowSec = 0.030f) const;
@@ -194,7 +197,8 @@ private:
     void setHoveredBeat(int idx);
 
     // Undo/redo for beat edits
-    struct BeatSnapshot { std::vector<float> beats, downbeats; int meterId; bool edited; };
+    struct BeatSnapshot { std::vector<float> beats, downbeats; int meterId; double bpm; bool edited; };
+    double barsBpm_ = 0.0;
     int meterId_ = 1;
     void restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to);
     std::vector<BeatSnapshot> undoStack_;
