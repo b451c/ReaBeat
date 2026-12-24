@@ -5,7 +5,7 @@ Two scripts build the offline packages of a release. Python 3.8+, no other modul
 Run them after CI has published the release, from the repository root. Work in directories outside the checkout:
 
 ```bash
-V=2.0.4; OUT=/tmp/reabeat-$V
+V=2.1.0; OUT=/tmp/reabeat-$V
 gh release download v$V --repo b451c/ReaBeat -D $OUT/assets
 gh release download v2.0.0-model --repo b451c/ReaBeat -p beat_this_final0.onnx -D $OUT/model
 

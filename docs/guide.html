@@ -151,7 +151,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <nav class="sidebar" id="sidebar">
   <div class="sidebar-header">
     <div class="sidebar-logo">ReaBeat</div>
-    <div class="sidebar-version">v2.0 User Guide</div>
+    <div class="sidebar-version">v2.1 User Guide</div>
   </div>
 
   <div class="nav-group">
@@ -212,9 +212,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <!-- Hero -->
 <h1>Rea<span>Beat</span> Guide</h1>
-<p class="subtitle">Neural beat detection and tempo mapping for REAPER &mdash; v2.0</p>
+<p class="subtitle">Neural beat detection and tempo mapping for REAPER &mdash; v2.1</p>
 
-<p>ReaBeat is a native C++ extension that brings state-of-the-art neural beat detection directly into REAPER. Select an audio item, click Detect, and ReaBeat identifies every beat and downbeat using the beat-this model (CPJKU, ISMIR 2024). Edit beats visually in an interactive waveform, then apply one of four actions: match tempo, insert a tempo map, add stretch markers, or create a MIDI click track.</p>
+<p>ReaBeat is a native C++ extension that brings state-of-the-art neural beat detection directly into REAPER. Select an audio item, click Detect Beats, and ReaBeat identifies every beat and downbeat using the beat-this model (CPJKU, ISMIR 2024). Edit beats visually in an interactive waveform, then apply one of four actions: match tempo, insert a tempo map, add stretch markers, or create a MIDI click track.</p>
 
 <p>No Python. No server. The plugin and the ONNX Runtime library sit in your UserPlugins folder, the neural network model (79 MB) is downloaded once, and everything runs on your computer.</p>
 
@@ -314,9 +314,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <!-- First Run -->
 <h2 id="first-run">First Run</h2>
 
-<p>The first time its window opens, ReaBeat downloads the neural network model (approximately 79 MB) to <code>~/.reabeat/models/</code>. The <strong>Detect Beats</strong> button is inactive until the download completes. This is a one-time download. Subsequent launches use the cached model file.</p>
+<p>The first time its window opens, ReaBeat downloads the neural network model (approximately 79 MB) to <code>~/.reabeat/models/</code>. Until it completes, the <strong>Detect Beats</strong> button reads <strong>Cancel</strong> and stops the download; after a failed download it reads <strong>Try again</strong>. This is a one-time download. Subsequent launches use the cached model file.</p>
 
-<p>The model is <strong>beat_this_final0.onnx</strong> from CPJKU (ISMIR 2024), which achieves state-of-the-art F1 scores for beat and downbeat detection. It runs locally on your machine using ONNX Runtime &mdash; no internet connection needed after the initial download.</p>
+<p>The model is <strong>beat_this_final0.onnx</strong> from CPJKU (ISMIR 2024), which has some of the best published F1 scores for beat and downbeat detection. It runs locally on your machine using ONNX Runtime &mdash; no internet connection needed after the initial download.</p>
 
 <div class="tip">
   <strong>Speed</strong>
@@ -333,7 +333,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li>Optionally, assign a keyboard shortcut or a toolbar button to this action</li>
 </ol>
 
-<p>Since version 2.0.4 the same entry is in the <strong>Extensions</strong> menu. Run it again to hide the window.</p>
+<p>Since version 2.1.0 the same entry is in the <strong>Extensions</strong> menu. Run it again to hide the window.</p>
 
 <p>The window is resizable and can be docked: click <strong>Options</strong> (or the <strong>ReaBeat</strong> title) and choose <strong>Dock window</strong> or <strong>Undock window</strong>. The same menu holds the <strong>UI scale</strong> (100-200%), <strong>Show tooltips</strong> and a link to this guide. ReaBeat remembers these settings and the action and options you used last. In a wide, low docker the waveform stands left of the controls.</p>
 
@@ -348,7 +348,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <div class="workflow">
   <div class="workflow-step"><p>Select a media item on the REAPER timeline. ReaBeat automatically follows your selection.</p></div>
-  <div class="workflow-step"><p>Click the <strong>Detect</strong> button. ReaBeat loads the audio, computes a mel spectrogram, runs neural inference, and post-processes the results.</p></div>
+  <div class="workflow-step"><p>Click the <strong>Detect Beats</strong> button. ReaBeat loads the audio, computes a mel spectrogram, runs neural inference, and post-processes the results.</p></div>
   <div class="workflow-step"><p>The waveform view populates with detected beats (gold lines) and downbeats (taller gold lines with bar numbers). The detected BPM and time signature appear in the header.</p></div>
 </div>
 
@@ -357,16 +357,16 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <ul>
   <li><strong>Mel spectrogram</strong> &mdash; audio resampled to 22050 Hz, 128-band mel filterbank</li>
   <li><strong>Neural inference</strong> &mdash; ONNX model processes overlapping chunks of audio</li>
-  <li><strong>Peak detection</strong> &mdash; separate processing for beat and downbeat heads</li>
+  <li><strong>Peak detection</strong> &mdash; separate processing for beat and downbeat heads, positions interpolated between the model's 20 ms frames</li>
+  <li><strong>One beat level</strong> &mdash; passages read in double time or 3 against 2 are brought in line with the rest</li>
   <li><strong>Gap filling</strong> &mdash; missing beats interpolated using sub-threshold model hints</li>
-  <li><strong>Onset refinement</strong> &mdash; each beat snapped to the nearest audio transient within +/-30ms</li>
-  <li><strong>Tempo estimation</strong> &mdash; phase-aware regression for accurate BPM</li>
+  <li><strong>Tempo estimation</strong> &mdash; the even grid that most beats are on gives the BPM</li>
   <li><strong>Downbeat cleaning</strong> &mdash; neural downbeats validated and gaps filled</li>
 </ul>
 
 <div class="note">
   <strong>Multi-item cache</strong>
-  Detection results are cached per item GUID. Switch to a different item, detect it, then switch back &mdash; your previous results are still there. The status line then says "Earlier result".
+  Detection results are cached per item and take until you close REAPER (at most 50). Switch to a different item, detect it, then switch back &mdash; your previous results are still there. The status line then says "Earlier result".
 </div>
 
 <h2 id="waveform">Waveform Display</h2>
@@ -400,7 +400,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <p>If the filename contains a BPM value that differs more than 5% from the detected tempo, a hint displays "file name: X BPM" to flag the discrepancy.</p>
 
-<p>Click the BPM value to type in a custom tempo. This only affects the Match Tempo rate calculation &mdash; beat and downbeat positions are absolute seconds and are never recalculated from the tempo. After editing, "detected: X BPM" shows the original value. In 6/8, 9/8 and 12/8 the hint shows the tempo in quarter notes, which is what REAPER uses.</p>
+<p>Click the BPM value to type in a custom tempo (20 to 960). Match Tempo, Insert Tempo Map, Straight quantize and "Set project tempo" use it &mdash; beat and downbeat positions are absolute seconds and are never recalculated from the tempo. After editing, "detected: X BPM" shows the original value. In 6/8, 9/8 and 12/8 the hint shows the tempo in quarter notes, which is what REAPER uses.</p>
 
 <hr>
 
@@ -410,7 +410,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <p>After detection, the waveform enters <strong>beat editing mode</strong>. Every beat and downbeat is displayed as a gold vertical line. You can move, add, delete, and promote/demote beats before applying an action. All edits modify the internal detection data &mdash; nothing touches REAPER until you click Apply.</p>
 
-<p>An internal undo stack (up to 50 states) lets you freely experiment with beat positions. Use <kbd>Cmd</kbd>+<kbd>Z</kbd> to undo and <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> to redo. This undo system is separate from REAPER's.</p>
+<p>An internal undo stack (up to 50 states) lets you freely experiment with beat positions. Use <kbd>Cmd</kbd>+<kbd>Z</kbd> to undo and <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> to redo. This undo system is separate from REAPER's. Right after an Apply, <kbd>Cmd</kbd>+<kbd>Z</kbd> undoes that Apply first.</p>
 
 <p>Detecting again replaces your edits, so the button asks <strong>Discard edits?</strong> first; click it a second time to go on. <kbd>Cmd</kbd>+<kbd>Z</kbd> right after the new detection brings the edited beats back.</p>
 
@@ -460,10 +460,10 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <!-- Action Modes -->
 <h2 id="match-tempo">Match Tempo</h2>
 
-<p>Adjusts the item's playrate so it plays back at a target BPM. Pitch is preserved using REAPER's elastique pitch shifting. The original audio file is not modified.</p>
+<p>Adjusts the item's playrate so it plays back at a target BPM. Pitch is preserved (REAPER's "Preserve pitch" option of the item is switched on). The original audio file is not modified.</p>
 
 <h3>Match to Project</h3>
-<p>The simplest workflow. ReaBeat reads your project tempo and calculates the playrate needed to match it. Click Apply and the item's playrate changes. The item plays at the project BPM while maintaining its original pitch.</p>
+<p>The simplest workflow. ReaBeat reads the project tempo at the item's position and calculates the playrate needed to match it. To use another tempo, type it into <strong>Target BPM</strong>. Click Apply and the item's playrate changes. The item plays at the project BPM while maintaining its original pitch.</p>
 
 <h3>Match to Reference</h3>
 <p>The <strong>"Match to:"</strong> dropdown lists the project tempo plus all other detected items in the session. Select a reference item, and Apply triggers a full synchronization pipeline: tempo map from the reference, playrate adjustment, downbeat alignment, and stretch markers on both tracks.</p>
@@ -475,12 +475,12 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><strong>[/2] button</strong> &mdash; halve the displayed BPM (useful when detection doubles the tempo)</li>
   <li><strong>[x2] button</strong> &mdash; double the displayed BPM (useful when detection halves the tempo)</li>
   <li><strong>"Set project tempo" button</strong> &mdash; sets the REAPER project tempo to this BPM (not in a project with a tempo map: use Insert Tempo Map there)</li>
-  <li><strong>Align first downbeat</strong> &mdash; shifts the item so the first detected downbeat lands on a bar line</li>
+  <li><strong>"Align first downbeat to bar"</strong> &mdash; shifts the item so the first detected downbeat lands on a bar line</li>
 </ul>
 
 <div class="tip">
   <strong>Octave correction</strong>
-  The [/2] and [x2] buttons change only the displayed tempo for rate calculation. Beat and downbeat positions are absolute seconds and are never affected. Internally, detected BPM is constrained to 78-185 BPM (optimized for modern music including 140 BPM trap, while filtering 200+ BPM artifacts).
+  The [/2] and [x2] buttons change the tempo that the actions use. Beat and downbeat positions are absolute seconds and are never affected. Internally, detected BPM is constrained to 78-185 BPM (optimized for modern music including 140 BPM trap, while filtering 200+ BPM artifacts).
 </div>
 
 <h2 id="tempo-map">Insert Tempo Map</h2>
@@ -498,12 +498,12 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   </tbody>
 </table>
 
-<!-- v2.0.4: confirm wording -->
-<p>The grid starts on the first downbeat you can hear in the item. The variable modes follow every tempo change between bars or beats. The [/2] and [x2] buttons decide whether the map is written in the detected, half or double tempo.</p>
+<p>The constant grid is placed where most beats are, so the first beat may be slightly beside a line. The variable modes follow every tempo change between bars or beats. The [/2] and [x2] buttons decide whether the map is written in the detected, half or double tempo.</p>
+
+<p>A variable map follows the detected beats literally: a single uneven interval shows as a tempo jump. Use <strong>Constant</strong> for steady material, or correct the beat in the waveform first.</p>
 
 <div class="note">
   <strong>Non-destructive</strong>
-  <!-- v2.0.4: confirm wording -->
   Insert Tempo Map only changes REAPER's tempo envelope. Neither the analysed item nor any other audio item in the project is moved or stretched. You can undo the entire operation with <kbd>Cmd</kbd>+<kbd>Z</kbd>.
 </div>
 
@@ -523,7 +523,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <thead><tr><th>Mode</th><th>Behavior</th><th>Use case</th></tr></thead>
   <tbody>
     <tr><td>Off</td><td>Markers placed at exact detected positions. No time warping.</td><td>Visual reference only</td></tr>
-    <tr><td>Straight</td><td>Mathematical grid from detected BPM. Each beat spaced at exactly 60/BPM seconds.</td><td>Modern produced music, regular beat grid</td></tr>
+    <tr><td>Straight</td><td>Mathematical grid from detected BPM. Beats are evenly spaced at the BPM shown; a passage at a clearly different tempo keeps its speed.</td><td>Modern produced music, regular beat grid</td></tr>
     <tr><td>Bars</td><td>Downbeat subdivision with variable bar lengths. Each bar is divided into equal beats independently.</td><td>Live recordings, variable tempo material</td></tr>
     <tr><td>Project grid</td><td>Beat n of the item goes to beat n of REAPER's project grid. A passage at another tempo keeps its speed, and the beats behind it are back on the grid. In some songs the bar is still a beat or two out after such a passage; for those, use the tempo map by bars (Insert Tempo Map, Variable - bars) instead.</td><td>Multi-track sync, matching to session grid</td></tr>
   </tbody>
@@ -548,10 +548,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <div class="warning">
   <strong>False-positive filtering</strong>
-  Before creating stretch markers, ReaBeat automatically removes beats that are less than half a beat interval apart. This prevents erroneous double-beat detections from creating extreme stretch ratios.
+  Before creating stretch markers, ReaBeat automatically removes beats that are less than half a beat interval apart (not with Off). This prevents erroneous double-beat detections from creating extreme stretch ratios.
 </div>
 
-<!-- v2.0.4: confirm wording -->
 <h2 id="click-track">MIDI Click Track</h2>
 
 <p>Creates a new track named <strong>ReaBeat click</strong> below the item's track, with one MIDI note on every detected beat. Downbeats use a different note and are louder (notes 76 and 77, the wood blocks of a General MIDI drum kit).</p>
@@ -624,8 +623,8 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <h3>Step-by-step workflow</h3>
 
 <div class="workflow">
-  <div class="workflow-step"><p><strong>Detect the reference track.</strong> Select the item you want to use as the timing reference (typically the most rhythmically stable recording &mdash; drums, click track, etc.). Click Detect.</p></div>
-  <div class="workflow-step"><p><strong>Detect the slave track.</strong> Select the item you want to synchronize to the reference. Click Detect. Both items now have cached detection results.</p></div>
+  <div class="workflow-step"><p><strong>Detect the reference track.</strong> Select the item you want to use as the timing reference (typically the most rhythmically stable recording &mdash; drums, click track, etc.). Click Detect Beats.</p></div>
+  <div class="workflow-step"><p><strong>Detect the slave track.</strong> Select the item you want to synchronize to the reference. Click Detect Beats. Both items now have cached detection results.</p></div>
   <div class="workflow-step"><p><strong>Select the reference.</strong> In the "Match to:" dropdown, select the reference item. It appears by name alongside the project tempo option.</p></div>
   <div class="workflow-step"><p><strong>Click Apply.</strong> ReaBeat executes the full synchronization pipeline automatically.</p></div>
 </div>
@@ -636,11 +635,11 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <ol>
   <li><strong>Find the reference item</strong> by its GUID in the project</li>
-  <li><strong>Insert a tempo map</strong> from the reference (REAPER's grid aligns to the reference's first downbeat and BPM)</li>
-  <li><strong>Stretch markers on the reference</strong> with Project grid quantize (regularizes the reference to its own grid)</li>
+  <li><strong>Insert a constant tempo map</strong> from the reference (REAPER's grid aligns to the reference's first downbeat and BPM)</li>
   <li><strong>Match the slave's playrate</strong> to the reference BPM (pitch preserved)</li>
   <li><strong>Align the slave's downbeat</strong> (shift so the first downbeat matches the reference's first downbeat)</li>
-  <li><strong>Stretch markers on the slave</strong> with Project grid quantize (snaps to the same REAPER grid)</li>
+  <li><strong>Stretch markers on the reference</strong> with Project grid quantize (regularizes the reference to its own grid)</li>
+  <li><strong>Stretch markers on the slave</strong> with Project grid quantize (the same REAPER grid)</li>
 </ol>
 
 <div class="warning">
@@ -679,6 +678,8 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <!-- Keyboard Shortcuts -->
 <h2 id="shortcuts">Keyboard Shortcuts</h2>
+
+<p>On Windows and Linux use <kbd>Ctrl</kbd> instead of <kbd>Cmd</kbd>.</p>
 
 <table>
   <thead><tr><th>Shortcut</th><th>Action</th><th>Mode</th></tr></thead>
@@ -732,7 +733,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <div class="card">
   <div class="card-title">Match to project tempo</div>
-  <p>If your session is at 120 BPM and you have a loop recorded at 124 BPM, select <strong>Match Tempo</strong> with "Match to: Project (120 BPM)" and click Apply. The item's playrate changes to slow it down to 120 BPM with pitch preserved.</p>
+  <p>If your session is at 120 BPM and you have a loop recorded at 124 BPM, select <strong>Match Tempo</strong> with "Match to: Project (120.0 BPM)" and click Apply. The item's playrate changes to slow it down to 120 BPM with pitch preserved.</p>
 </div>
 
 <div class="card">
@@ -778,7 +779,10 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>A confidence below 70% usually means the audio has weak rhythmic content (ambient, spoken word, rubato classical). Detection results may be unreliable. Try editing beats manually in beat mode before applying.</p>
 
 <h3>Wrong BPM (double or half)</h3>
-<p>This is normal for certain genres. Use the <strong>[/2]</strong> or <strong>[x2]</strong> buttons to correct octave errors. The BPM value only affects tempo matching and rate calculations &mdash; beat positions remain unchanged.</p>
+<p>This is normal for certain genres. Use the <strong>[/2]</strong> or <strong>[x2]</strong> buttons to correct octave errors. The actions then use the corrected BPM &mdash; beat positions remain unchanged.</p>
+
+<h3>Wrong time signature</h3>
+<p>Auto finds simple meters only, and it can be wrong: 6/8 is never detected, and a 3/4 dance can come out as 2/4. Pick the right one from the list next to the BPM; the bars are recomputed. A recording with nothing but a click, or without a recognisable meter, gets 4/4 bars counted from its first beat.</p>
 
 <h3>No beats detected</h3>
 <p>Ensure the selected item contains audio (not an empty item or MIDI). Check that the model file exists at <code>~/.reabeat/models/beat_this_final0.onnx</code>. If it is missing or damaged, delete the models folder and restart REAPER; ReaBeat downloads it again when its window opens.</p>
@@ -791,6 +795,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <h3>Red stretch ratios after applying</h3>
 <p>Red ratio labels (outside 0.70x - 1.30x) indicate heavy time-stretching that will likely produce audible artifacts. This usually means a false detection or missing beat. In marker edit mode, right-click the problematic marker to delete it, or double-click nearby to add a missing marker that distributes the stretching more evenly.</p>
+
+<h3>Stretch markers made with version 2.0.3</h3>
+<p>On items trimmed at the start, 2.0.3 wrote stretch markers in the wrong place, and saved projects keep them. Select the item, detect the beats and Apply again.</p>
 
 <h3>Metronome not aligned</h3>
 <p>After inserting a tempo map, toggle the REAPER metronome with the <strong>Metronome</strong> button next to the BPM (gold when active). If the click does not align, try the Variable - bars sub-mode for more precise grid matching.</p>

@@ -220,7 +220,15 @@ int WaveformView::findNearestBeat(float x, float maxDistPx) const
         float d = std::abs(bx - x);
         if (d < best) { best = d; nearest = i; }
     }
-    return nearest;
+    if (nearest < 0) return nearest;
+
+    // In a gap (red) the middle belongs to the missing beat, however narrow the
+    // gap is on the screen: there a beat is caught only within a quarter of it
+    const int other = nearest + (x < timeToX(beats_[nearest]) ? -1 : 1);
+    if (other < 0 || other >= static_cast<int>(beats_.size())) return nearest;
+    const auto& ends = gaps().endBeats;
+    if (std::find(ends.begin(), ends.end(), std::max(nearest, other)) == ends.end()) return nearest;
+    return best <= std::abs(timeToX(beats_[other]) - timeToX(beats_[nearest])) / 4 ? nearest : -1;
 }
 
 bool WaveformView::isBeatDownbeat(int beatIdx) const
