@@ -673,6 +673,7 @@ MainComponent::MainComponent()
         }
     };
     keepFocusHere(*this);
+    addMouseListener(&clickListener_, true);
 
     juce::ToggleButton* const radios[] = {&matchTempoRadio, &tempoMapRadio, &stretchRadio, &clickTrackRadio};
     actionMode_ = static_cast<ActionMode>(loadPref("action", kMatchTempo, kMatchTempo, kClickTrack));
@@ -1227,15 +1228,26 @@ void MainComponent::setHostVisible(bool visible)
     }
 }
 
-void MainComponent::giveKeysTo(juce::Component* clicked)
+std::unique_ptr<juce::ComponentTraverser> MainComponent::createKeyboardFocusTraverser()
+{
+    // JUCE looks for a component to focus near the one clicked, and in a panel
+    // it finds the text field. With no default it goes on to the window.
+    struct Traverser : juce::KeyboardFocusTraverser
+    {
+        juce::Component* getDefaultComponent(juce::Component*) override { return nullptr; }
+    };
+    return std::make_unique<Traverser>();
+}
+
+void MainComponent::giveKeysTo(juce::Component* clicked, bool late)
 {
     while (clicked && !(clicked->getWantsKeyboardFocus() && clicked->isEnabled()))
         clicked = clicked->getParentComponent();
     if (!clicked || clicked->hasKeyboardFocus(false) || !(clicked == this || isParentOf(clicked))
         || clicked->isCurrentlyBlockedByAnotherModalComponent()) return;
-    // Apply sends the user back to a field with an unusable number
+    // By then Apply may have sent the user back to a field with an unusable number
     for (auto* field : {&bpmEditor, &targetBpmEditor})
-        if (clicked == this && field->hasKeyboardFocus(true) && !isUsableBpmText(field->getText())) return;
+        if (late && clicked == this && field->hasKeyboardFocus(true) && !isUsableBpmText(field->getText())) return;
     clicked->grabKeyboardFocus();
 }
 

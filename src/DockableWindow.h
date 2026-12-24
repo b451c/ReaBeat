@@ -108,7 +108,7 @@ public:
             focused = focused || juce::ComponentPeer::getPeer(i)->isFocused();
         if (!focused) peer->grabFocus();
 
-        content_->giveKeysTo(mouse.getComponentUnderMouse());
+        content_->giveKeysTo(mouse.getComponentUnderMouse(), true);
     }
 #endif
     bool isDocked() const { return isDocked_; }

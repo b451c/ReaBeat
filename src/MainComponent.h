@@ -39,7 +39,11 @@ public:
 
     // Polling and playhead timers run only while the window is on screen
     void setHostVisible(bool visible);
-    void giveKeysTo(juce::Component* clicked);  // see DockableWindow::keepFocusAfterClick
+    // A click gives the keyboard to the text field or waveform under the mouse,
+    // or else to the window, whose shortcuts then work. late: called again some
+    // time after the click, see DockableWindow::keepFocusAfterClick
+    void giveKeysTo(juce::Component* clicked, bool late);
+    std::unique_ptr<juce::ComponentTraverser> createKeyboardFocusTraverser() override;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -58,6 +62,25 @@ private:
     // --- UI Components ---
 
     juce::Image icon_;  // a member: a static image would outlive JUCE's shutdown
+
+    // The parts of a BPM. Anything else, such as a Space, changes nothing: an
+    // edit would replace the exact BPM by the rounded one in the field.
+    struct BpmField : juce::TextEditor
+    {
+        void insertTextAtCaret(const juce::String& text) override
+        {
+            if (text.isEmpty() || text.containsAnyOf("0123456789.,")) juce::TextEditor::insertTextAtCaret(text);
+        }
+    };
+
+    // Hears every mouse button press in the window
+    struct ClickListener : juce::MouseListener
+    {
+        explicit ClickListener(MainComponent& mc) : owner(mc) {}
+        void mouseDown(const juce::MouseEvent& e) override { owner.giveKeysTo(e.originalComponent, false); }
+        MainComponent& owner;
+    };
+    ClickListener clickListener_{*this};
 
     // Transparent container; clicks on its background go to the parent
     struct Panel : juce::Component
@@ -101,7 +124,7 @@ private:
     // Results
     juce::Label bpmLabel;
     juce::TextButton bpmHalfBtn{"/2"};
-    juce::TextEditor bpmEditor;
+    BpmField bpmEditor;
     juce::TextButton bpmDoubleBtn{"x2"};
     juce::Label bpmHintLabel;       // detected / file name / quarter-note BPM
     juce::TextButton setSessionTempoBtn{"Set project tempo"};
@@ -120,7 +143,7 @@ private:
     juce::Label matchRefLabel;      // "Match to:"
     juce::ComboBox matchRefCombo;   // Reference item dropdown
     juce::Label targetBpmLabel;     // "Target BPM:"
-    juce::TextEditor targetBpmEditor;
+    BpmField targetBpmEditor;
     juce::ToggleButton alignCheckbox{"Align first downbeat to bar"};
     juce::Label refNoteLabel;       // side effects of matching to an item
 
