@@ -1,0 +1,223 @@
+-- Acceptance run on real songs: detect, apply every action to a fresh item, and
+-- measure the result from what REAPER holds (stretch markers, tempo markers,
+-- MIDI notes), never from the beat list alone. Started by run_macos.sh here.
+--
+-- Rates are playback rates between two stretch markers (source / item time, 1 = unchanged).
+-- Shifts are seconds between where a marker is and where it was without stretching.
+-- raw/NNN.txt holds the plain lists, one per line: name, then the values.
+local r = reaper
+local dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])")
+local T = dofile(dir .. "../lib.lua")
+local out = os.getenv("REABEAT_BATCH") .. "/"
+local EDGE = 10        -- seconds at both ends that count as intro / ending
+local ON_GRID = 0.030  -- seconds
+
+local function open(name) return assert(io.open(out .. name, "w")) end
+local csv = { tracks = open("tracks.csv"), stretch = open("stretch.csv"), tempo = open("tempo.csv"), click = open("click.csv") }
+local status = open("status.txt")
+csv.tracks:write("track,file,length,detect_seconds,beats,downbeats,bpm,meter,confidence\n")
+csv.stretch:write("track,action,markers,share_outside_0.93_1.07,share_outside_0.7_1.3,longest_outside_0.93_1.07,",
+  "longest_outside_0.7_1.3,slowest,fastest,worst_10s_rate,worst_10s_at,largest_shift,largest_shift_at,last_shift\n")
+csv.tempo:write("track,action,markers,jumps_15,jumps_30,jumps_30_body,largest_jump,largest_jump_at,",
+  "downbeats_on_bars,beats_on_grid,item_moved,jumps_30_at\n")
+csv.click:write("track,action,notes,beats,notes_on_beats,beats_with_note,worst_ms\n")
+
+local function row(file, ...)
+  local t = { ... }
+  for i, v in ipairs(t) do
+    t[i] = type(v) == "number" and (v % 1 == 0 and string.format("%d", v) or string.format("%.4f", v))
+      or '"' .. tostring(v):gsub('"', "'") .. '"'
+  end
+  file:write(table.concat(t, ","), "\n"); file:flush()
+end
+
+local function numbers(text)
+  local t = {}
+  for v in text:gmatch("[^,]+") do t[#t + 1] = tonumber(v) end
+  return t
+end
+
+-- Distance from x to the nearest value of a sorted list
+local function nearest(list, x)
+  local lo, hi = 1, #list
+  while lo < hi do
+    local mid = (lo + hi) // 2
+    if list[mid] < x then lo = mid + 1 else hi = mid end
+  end
+  return math.min(math.abs((list[lo] or 1e9) - x), math.abs((list[lo - 1] or 1e9) - x))
+end
+
+local function share(list, fn)
+  local n = 0
+  for _, v in ipairs(list) do if fn(v) then n = n + 1 end end
+  return #list > 0 and n / #list or 0
+end
+
+-- A new project with the song at 0. ids: item and take GUID of the detected item,
+-- so that the stored detection result belongs to this item as well.
+local function fresh(file, ids)
+  T.open({ items = {}, timebase = 1 })
+  r.SetMediaTrackInfo_Value(r.GetMasterTrack(0), "B_MUTE", 1)
+  r.InsertTrackAtIndex(0, false)
+  local item = r.AddMediaItemToTrack(r.GetTrack(0, 0))
+  local take = r.AddTakeToMediaItem(item)
+  local source = r.PCM_Source_CreateFromFile(file)
+  assert(source, "REAPER cannot open the file")
+  r.SetMediaItemTake_Source(take, source)
+  r.SetMediaItemInfo_Value(item, "D_LENGTH", (r.GetMediaSourceLength(source)))
+  if ids then
+    r.GetSetMediaItemInfo_String(item, "GUID", ids[1], true)
+    r.GetSetMediaItemTakeInfo_String(take, "GUID", ids[2], true)
+  end
+  return item, { T.guid(item), select(2, r.GetSetMediaItemTakeInfo_String(take, "GUID", "", false)) }
+end
+
+local function measure_stretch(id, action, item, raw)
+  local m, x = T.stretch(item), T.info(item)
+  local time, wide, wild, run_wide, run_wild, long_wide, long_wild = 0, 0, 0, 0, 0, 0, 0
+  local slow, fast, worst, worst_at, shift, shift_at = 1, 1, 1, 0, 0, 0
+  raw:write(action, ".pos"); for _, v in ipairs(m) do raw:write(string.format(" %.6f", v.pos)) end
+  raw:write("\n", action, ".src"); for _, v in ipairs(m) do raw:write(string.format(" %.6f", v.src)) end
+  raw:write("\n")
+  local j = 1
+  for i, v in ipairs(m) do
+    local s = v.pos - (v.src - x.offs)
+    if math.abs(s) > math.abs(shift) then shift, shift_at = s, v.src end
+    if i > 1 then
+      local len = v.pos - m[i - 1].pos
+      local rate = (v.src - m[i - 1].src) / math.max(len, 1e-9)
+      slow, fast = math.min(slow, rate), math.max(fast, rate)
+      if rate < 0.93 or rate > 1.07 then wide = wide + len; run_wide = run_wide + len else run_wide = 0 end
+      if rate < 0.7 or rate > 1.3 then wild = wild + len; run_wild = run_wild + len else run_wild = 0 end
+      long_wide, long_wild = math.max(long_wide, run_wide), math.max(long_wild, run_wild)
+    end
+    while j < i and v.src - m[j + 1].src >= 10 do j = j + 1 end
+    if v.src - m[j].src >= 10 then
+      local rate = (v.src - m[j].src) / math.max(v.pos - m[j].pos, 1e-9)
+      if math.abs(math.log(rate)) > math.abs(math.log(worst)) then worst, worst_at = rate, m[j].src end
+    end
+  end
+  row(csv.stretch, id, action, #m, wide / x.len, wild / x.len, long_wide, long_wild, slow, fast, worst, worst_at,
+    shift, shift_at, #m > 0 and m[#m].pos - (m[#m].src - x.offs) or 0)
+end
+
+local function measure_tempo(id, action, item, beats, downbeats, raw)
+  local x, m = T.info(item), {}
+  local first = x.pos + (beats[1] - x.offs) / x.rate
+  for _, v in ipairs(T.tempo_markers()) do
+    -- Not part of the map: the project's old tempo before the first beat and behind the item
+    local old = v.t < x.pos + 1e-6 and first > x.pos + 0.05 and v.bpm == 120
+    if not old and v.t > x.pos - 1e-6 and v.t < x.pos + x.len - 1e-3 then m[#m + 1] = v end
+  end
+  raw:write(action, ".time"); for _, v in ipairs(m) do raw:write(string.format(" %.6f", v.t)) end
+  raw:write("\n", action, ".bpm"); for _, v in ipairs(m) do raw:write(string.format(" %.4f", v.bpm)) end
+  raw:write("\n")
+  local j15, j30, body, worst, worst_at, where = 0, 0, 0, 1, 0, {}
+  for i = 2, #m do
+    local jump = math.max(m[i].bpm / m[i - 1].bpm, m[i - 1].bpm / m[i].bpm)
+    if jump > 1.15 then j15 = j15 + 1 end
+    if jump > 1.30 then
+      j30 = j30 + 1
+      where[#where + 1] = string.format("%.1f", m[i].t)
+      if m[i].t > x.pos + EDGE and m[i].t < x.pos + x.len - EDGE then body = body + 1 end
+    end
+    if jump > worst then worst, worst_at = jump, m[i].t end
+  end
+  local function heard(t) return x.pos + (t - x.offs) / x.rate end
+  local function on_beat(t)
+    local num, den = r.TimeMap_GetTimeSigAtTime(0, t)
+    local _, bar = r.TimeMap2_timeToBeats(0, t + 1e-5)
+    local start = r.TimeMap2_beatsToTime(0, 0, bar)
+    local count = (r.TimeMap2_timeToQN(0, t) - r.TimeMap2_timeToQN(0, start)) * den / 4
+    -- beats of an x/8 meter are dotted quarters: any multiple of an eighth will do
+    local line = r.TimeMap2_QNToTime(0, r.TimeMap2_timeToQN(0, start) + math.floor(count + 0.5) * 4 / den)
+    return math.abs(line - t) <= ON_GRID
+  end
+  row(csv.tempo, id, action, #m, j15, j30, body, worst, worst_at,
+    share(downbeats, function(d) return T.bar_distance(heard(d)) <= ON_GRID end),
+    share(beats, function(b) return on_beat(heard(b)) end),
+    math.max(math.abs(x.pos), math.abs(x.rate - 1)), table.concat(where, " "))
+end
+
+local function measure_click(id, action, item, beats, raw)
+  local track = r.GetTrack(0, 1)
+  local notes, audible = {}, {}
+  for i = 0, track and r.CountTrackMediaItems(track) - 1 or -1 do
+    local take = r.GetActiveTake(r.GetTrackMediaItem(track, i))
+    if take and r.TakeIsMIDI(take) then
+      for n = 0, select(2, r.MIDI_CountEvts(take)) - 1 do
+        local _, _, _, ppq = r.MIDI_GetNote(take, n)
+        notes[#notes + 1] = r.MIDI_GetProjTimeFromPPQPos(take, ppq)
+      end
+    end
+  end
+  table.sort(notes)
+  for i, b in ipairs(beats) do audible[i] = T.heard(item, b) end
+  raw:write(action, ".notes"); for _, v in ipairs(notes) do raw:write(string.format(" %.6f", v)) end; raw:write("\n")
+  local worst = 0
+  for _, n in ipairs(notes) do worst = math.max(worst, nearest(audible, n)) end
+  row(csv.click, id, action, #notes, #beats,
+    share(notes, function(n) return nearest(audible, n) <= ON_GRID end),
+    share(audible, function(b) return nearest(notes, b) <= ON_GRID end), worst * 1000)
+end
+
+local function song(id, file, title)
+  local item, ids = fresh(file)
+  local start = r.time_precise()
+  local n, b, d, bpm, num, den, confidence = r.ReaBeat_Test_Detect(item, "", "")
+  local seconds = r.time_precise() - start
+  status:write(string.format("%s detect -> %d  (%s)  %s\n", id, n, T.status(), title)); status:flush()
+  if not T.check(id .. " detected", n > 0, n > 0 and string.format("%d beats, %.1f s", n, seconds) or b) then return end
+  local beats, downbeats = numbers(b), numbers(d)
+  row(csv.tracks, id, title, T.info(item).len, seconds, #beats, #downbeats, bpm, num .. "/" .. den, confidence)
+  local raw = open("raw/" .. id .. ".txt")
+  raw:write("beats ", b:gsub(",", " "), "\ndownbeats ", d:gsub(",", " "), "\n")
+
+  local function apply(it, action, spec)
+    local from = r.time_precise()
+    local count = r.ReaBeat_Test_Apply(it, spec)
+    status:write(string.format("%s %s -> %d  (%s)  %.2f s\n", id, action, count, T.status(), r.time_precise() - from)); status:flush()
+    return T.check(id .. " " .. action, count > 0, T.status())
+  end
+  for _, mode in ipairs({ "straight", "bars" }) do
+    local it = fresh(file, ids)
+    if apply(it, mode, "action=stretch;quantize=" .. mode) then measure_stretch(id, mode, it, raw) end
+  end
+  local it = fresh(file, ids)
+  if apply(it, "map-constant", "action=tempomap;tempomode=constant") then
+    measure_tempo(id, "map-constant", it, beats, downbeats, raw)
+    if apply(it, "grid", "action=stretch;quantize=grid") then measure_stretch(id, "grid", it, raw) end
+  end
+  for _, mode in ipairs({ "beats", "bars" }) do
+    it = fresh(file, ids)
+    if apply(it, "map-" .. mode, "action=tempomap;tempomode=" .. mode) then
+      measure_tempo(id, "map-" .. mode, it, beats, downbeats, raw)
+      if mode == "bars" and apply(it, "click", "action=click") then measure_click(id, "click", it, beats, raw) end
+    end
+  end
+  raw:close()
+end
+
+local files, titles = {}, {}
+for line in io.lines(out .. "files.txt") do
+  if line ~= "" then
+    files[#files + 1] = string.format("%smedia/%03d.%s", out, #files, line:match("[^.]*$"))
+    titles[#titles + 1] = line:match("[^/\\]*$")
+  end
+end
+
+local k = 0
+local function step()
+  k = k + 1
+  if r.ReaBeat_Test_Detect and k <= #files then
+    local ok, err = xpcall(song, debug.traceback, string.format("%03d", k - 1), files[k], titles[k])
+    if not ok then T.check(titles[k] .. " ran to the end", false, tostring(err)) end
+    return r.defer(step)
+  end
+  T.check("test hook registered", r.ReaBeat_Test_Detect ~= nil, "REABEAT_TEST_API=1")
+  T.finish()
+  for _, f in pairs(csv) do f:close() end
+  status:close()
+  r.Main_openProject("noprompt:" .. dir .. "../empty.rpp"); r.Main_OnCommand(40004, 0)
+end
+r.defer(step)
