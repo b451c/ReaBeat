@@ -33,9 +33,10 @@ public:
                  int meterId = 1,
                  bool edited = false);  // the beats were changed by hand before
     // New bars for the same beats (time signature changed). Keeps zoom, mode
-    // and undo history; the change itself can be undone. meterId is the
-    // owner's name for the meter and comes back through onMeterRestored.
-    void setMeter(const std::vector<float>& downbeats, int meterId);
+    // and undo history; the change itself can be undone if it is a step of its
+    // own. meterId is the owner's name for the meter and comes back through
+    // onMeterRestored.
+    void setMeter(const std::vector<float>& downbeats, int meterId, bool undoStep = true);
 
     void setItemInfo(double itemPos, double takeOffset, double playrate);
     // Set REAPER stretch markers for display + seek correction.

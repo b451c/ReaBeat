@@ -294,6 +294,87 @@ local function remembered()
         and saved("stretchmode") == "2" and saved("tempomode") == "2", state().choices)
 end
 
+-- The meter in the window is the one the tempo map gets, at every BPM. Made-up
+-- beats, two per second (120 BPM), so that the relation to the BPM is known.
+local function meterLabel()
+  local item = U.addItem()
+  U.selectOnly(item)
+  if not check("meter: detection", detect(), state().status) then return end
+  local function result(perBar, bpm)
+    local beats, bars = {}, {}
+    for i = 0, 43 do
+      beats[#beats + 1] = 1 + i / 2
+      if i % perBar == 0 then bars[#bars + 1] = 1 + i / 2 end
+    end
+    reaper.ReaBeat_Test_UiSetResult(table.concat(beats, ","), table.concat(bars, ","), bpm, perBar, 4)
+    sleep(0.3)
+  end
+  local function shown() return (state().meterText:gsub(" $", "")) end
+  local function barLength() local d = nums(state().firstDownbeats); return d[2] - d[1] end
+  -- The signature Apply writes at the first beat (1 s); a marker before it
+  -- only keeps the tempo the project had
+  local function written(mode)
+    setMode("tempomap", "1"); combo("tempomode", mode)
+    undoPoint("Before the map")
+    clickOn("apply"); sleep(0.3)
+    local sig, all = "none", ""
+    for i = 0, reaper.CountTempoTimeSigMarkers(0) - 1 do
+      local _, time, _, _, bpm, num, denom = reaper.GetTempoTimeSigMarker(0, i)
+      if near(time, 1, 0.01) then sig = num .. "/" .. denom end
+      if i < 4 then all = all .. string.format(" %.2f:%.1f:%d/%d", time, bpm, num, denom) end
+    end
+    local status = state().status
+    for i = reaper.CountTempoTimeSigMarkers(0) - 1, 0, -1 do reaper.DeleteTempoTimeSigMarker(0, i) end
+    return sig, status, all
+  end
+  local function expect(name, text, bar, map)
+    check("meter " .. name .. ": shows " .. text, shown() == text, shown() .. ", hint: " .. state().bpmHintText)
+    check("meter " .. name .. ": bars of " .. bar .. " s", near(barLength(), bar, 0.01), barLength())
+    for mode, label in ipairs({ "constant", "bars" }) do
+      local sig, _, all = written(mode)
+      check("meter " .. name .. ": Apply writes it (" .. label .. ")", sig == (map or text), sig .. " in" .. all)
+    end
+  end
+
+  result(6, 60);  expect("6 per bar at half the rate", "3/4", 3)
+  result(4, 240); expect("4 per bar at double", "4/4", 2)
+  result(4, 120); expect("4 per bar", "4/4", 2)
+  clickOn("half"); expect("Auto after /2", "2/4", 2)
+  combo("meter", 4); expect("4/4 picked after /2", "4/4", 4)
+  check("meter: no warning when it is written as picked", not state().bpmHintText:find("written as"), state().bpmHintText)
+
+  U.selectOnly(nil); U.selectOnly(item)
+  check("meter: BPM and pick are back after a switch", state().bpmText == "60.0" and state().meterId == "4", state().bpmText)
+  expect("restored", "4/4", 4)
+  clickOn("double"); expect("picked, then x2", "4/4", 2)
+  typeBpm("bpm", "60"); expect("picked, then 60 typed", "4/4", 4)
+
+  result(4, 120); clickOn("half"); combo("meter", 4)
+  keys(UNDO)
+  check("meter: undo takes the pick back, not the BPM", state().meterId == "1" and state().bpmText == "60.0", state().bpmText)
+  check("meter: the detected bars are back", shown() == "2/4" and near(barLength(), 2, 0.01), shown() .. " " .. barLength())
+  keys(REDO); expect("redone", "4/4", 4)
+
+  -- Bars of an undone step were counted at another BPM
+  result(4, 120); combo("meter", 3); combo("meter", 4); clickOn("half"); keys(UNDO)
+  expect("3/4 back after /2", "3/4", 3)
+
+  -- 4 against 3: three slower beats have no whole number of detected ones
+  result(4, 120); combo("meter", 3); typeBpm("bpm", "160")
+  check("meter: the window says what is written instead", state().bpmHintText == "written as 4/4 at this BPM", state().bpmHintText)
+  expect("3/4 at 4:3", "3/4", 1.5, "4/4")
+  U.snapshot("meter-written-as")
+  typeBpm("bpm", "120")
+  check("meter: the hint goes with the reason", state().bpmHintText == "", state().bpmHintText)
+
+  result(4, 120); typeBpm("bpm", "143")
+  local _, status = written(1)
+  check("meter: a BPM that fits nothing", status == "Grid set to 143.0 BPM, but the item's bars do not fit it. Check the BPM.", status)
+  reaper.ReaBeat_Test_UiStatus(status); sleep(0.2)
+  U.checkLayout("meter: BPM that fits nothing", state())
+  U.snapshot("meter-no-fit")
+end
+
 U.run(function()
   U.log("REAPER " .. reaper.GetAppVersion())
   local b = U.addItem()
@@ -308,5 +389,6 @@ U.run(function()
   cancelKeepsWork()
   markerModePerItem(a, b)
   target(a, b)
+  meterLabel()
   remembered()
 end)

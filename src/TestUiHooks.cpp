@@ -243,6 +243,25 @@ struct UiTestAccess
         return nullptr;
     }
 
+    static bool setResult(MC& mc, const char* beats, const char* downbeats, double bpm, int num, int denom)
+    {
+        if (!mc.detected_) return false;  // needs the peaks of a real detection
+        auto parse = [](const char* csv)
+        {
+            std::vector<float> v;
+            for (auto& s : juce::StringArray::fromTokens(csv, ",", "")) v.push_back(s.getFloatValue());
+            return v;
+        };
+        auto result = mc.detection_;
+        result.beats = parse(beats);
+        result.downbeats = parse(downbeats);
+        result.tempo = static_cast<decltype(result.tempo)>(bpm);
+        result.timeSigNum = num;
+        result.timeSigDenom = denom;
+        mc.onDetectionComplete(result, mc.currentItem_.guid, mc.currentItem_.name);
+        return true;
+    }
+
     static void status(MC& mc, const juce::String& text) { mc.setStatus(text, MC::Colors::warning); }
 
     // Menus and combo lists: separate desktop windows, reported also when the
@@ -681,6 +700,13 @@ int uiSnapshot(const char* pngPath, double* zoomInOptional)
 
 // --- ReaScript glue -------------------------------------------------------
 
+// Shows beats as if the selected item had just been detected
+int uiSetResult(const char* beatsCsv, const char* downbeatsCsv, double bpm, int num, int denom)
+{
+    auto* mc = UiTestAccess::content();
+    return mc && beatsCsv && downbeatsCsv && UiTestAccess::setResult(*mc, beatsCsv, downbeatsCsv, bpm, num, denom) ? 1 : 0;
+}
+
 int toInt(void* p) { return static_cast<int>(reinterpret_cast<intptr_t>(p)); }
 void* fromInt(int v) { return reinterpret_cast<void*>(static_cast<intptr_t>(v)); }
 
@@ -694,6 +720,11 @@ void* vaCombo(void** a, int n)    { return fromInt(n >= 2 ? uiCombo((const char*
 void* vaStatus(void** a, int n)   { return fromInt(n >= 1 ? uiStatus((const char*)a[0]) : 0); }
 void* vaType(void** a, int n)     { return fromInt(n >= 1 ? uiType(static_cast<const char*>(a[0])) : 0); }
 void* vaWheel(void** a, int n)    { return fromInt(n >= 3 && a[2] ? uiWheel(toInt(a[0]), toInt(a[1]), *static_cast<double*>(a[2])) : 0); }
+void* vaSetResult(void** a, int n)
+{
+    return fromInt(n >= 5 && a[2] ? uiSetResult(static_cast<const char*>(a[0]), static_cast<const char*>(a[1]),
+                                                *static_cast<double*>(a[2]), toInt(a[3]), toInt(a[4])) : 0);
+}
 void* vaSnapshot(void** a, int n)
 {
     return fromInt(n >= 1 ? uiSnapshot(static_cast<const char*>(a[0]), n >= 2 ? static_cast<double*>(a[1]) : nullptr) : 0);
@@ -739,6 +770,10 @@ void registerUiTestHooks(reaper_plugin_info_t* rec)
         {"API_ReaBeat_Test_UiSnapshot", (void*)uiSnapshot, "APIvararg_ReaBeat_Test_UiSnapshot", (void*)vaSnapshot,
          "APIdef_ReaBeat_Test_UiSnapshot",
          "int\0const char*,double*\0pngPath,zoomInOptional\0Test only: render the window content to a PNG file. zoom 2 = Retina size."},
+        {"API_ReaBeat_Test_UiSetResult", (void*)uiSetResult, "APIvararg_ReaBeat_Test_UiSetResult", (void*)vaSetResult,
+         "APIdef_ReaBeat_Test_UiSetResult",
+         "int\0const char*,const char*,double,int,int\0beatsCsv,downbeatsCsv,bpm,timeSigNum,timeSigDenom\0"
+         "Test only: show these beats as the detection result of the selected item."},
         {"API_ReaBeat_Test_UiWheel", (void*)uiWheel, "APIvararg_ReaBeat_Test_UiWheel", (void*)vaWheel,
          "APIdef_ReaBeat_Test_UiWheel",
          "int\0int,int,double\0x,y,delta\0Test only: mouse wheel at physical client pixels (positive = up)."},
