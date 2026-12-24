@@ -175,6 +175,29 @@ struct UiTestAccess
         return rect(r.toFloat() * scale + painted(mc, mc.waveformView).getPosition());
     }
 
+#if JUCE_MAC
+    static void* send(void* obj, const char* sel)
+    { return obj ? reinterpret_cast<void* (*)(void*, SEL)>(objc_msgSend)(obj, sel_registerName(sel)) : nullptr; }
+    static double number(void* obj, const char* sel)
+    { return obj ? reinterpret_cast<double (*)(void*, SEL)>(objc_msgSend)(obj, sel_registerName(sel)) : 0.0; }
+#endif
+
+    // The display the window is on: "x,y,w,h" (y down) in the units of "popups",
+    // and pixels per point as the window and the layer JUCE draws to have them
+    static void display(juce::StringPairArray& s, HWND hwnd, juce::ComponentPeer& peer)
+    {
+        // The bounds of an embedded peer are relative to its parent window
+        const auto centre = peer.localToGlobal(peer.getBounds().withZeroOrigin().getCentre().toFloat()).roundToInt();
+        if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForPoint(centre))
+            s.set("display", rect(d->totalArea.toFloat() * platformScale(peer)));
+#if JUCE_MAC
+        s.set("backing", juce::String(number(send(hwnd, "window"), "backingScaleFactor"), 2));
+        s.set("layerScale", juce::String(number(send(peer.getNativeHandle(), "layer"), "contentsScale"), 2));
+#else
+        juce::ignoreUnused(hwnd);
+#endif
+    }
+
     // Smallest client size the window accepts, as the system sees it
     static juce::String minSize(HWND hwnd)
     {
@@ -183,8 +206,6 @@ struct UiTestAccess
         GetWindowRect(hwnd, &o);
         long w = 0, h = 0;
 #if JUCE_MAC
-        auto send = [](void* obj, const char* sel)
-        { return reinterpret_cast<void* (*)(void*, SEL)>(objc_msgSend)(obj, sel_registerName(sel)); };
         if (void* window = send(hwnd, "window"))
         {
             // As a drag of the window's edge does: AppKit asks for minSize
@@ -242,6 +263,7 @@ struct UiTestAccess
             s.set("peer", juce::String(juce::roundToInt(b.getWidth())) + ","
                         + juce::String(juce::roundToInt(b.getHeight())));
             s.set("focused", peer->isFocused() ? "1" : "0");
+            display(s, win.getHwnd(), *peer);
         }
 
         // Full rect of every control, also when it is (partly) scrolled out of
