@@ -525,7 +525,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
     <tr><td>Off</td><td>Markers placed at exact detected positions. No time warping.</td><td>Visual reference only</td></tr>
     <tr><td>Straight</td><td>Mathematical grid from detected BPM. Beats are evenly spaced at the BPM shown; a passage at a clearly different tempo keeps its speed.</td><td>Modern produced music, regular beat grid</td></tr>
     <tr><td>Bars</td><td>Downbeat subdivision with variable bar lengths. Each bar is divided into equal beats independently.</td><td>Live recordings, variable tempo material</td></tr>
-    <tr><td>Project grid</td><td>Downbeat subdivision + snap to REAPER's project grid via TimeMap2.</td><td>Multi-track sync, matching to session grid</td></tr>
+    <tr><td>Project grid</td><td>Beat n of the item goes to beat n of REAPER's project grid. A passage at another tempo keeps its speed, and the beats behind it are back on the grid. In some songs the bar is still a beat or two out after such a passage; for those, use the tempo map by bars (Insert Tempo Map, Variable - bars) instead.</td><td>Multi-track sync, matching to session grid</td></tr>
   </tbody>
 </table>
 

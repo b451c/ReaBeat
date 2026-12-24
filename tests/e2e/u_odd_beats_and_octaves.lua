@@ -50,7 +50,8 @@ return function(T)
     local first, last, len = b[42], b[82], b[#b] + 1
     for _, tempo in ipairs({ 100, 108 }) do
       local item = open({ tempo = tempo }, len); T.set(item, b, d, 100); T.apply(item, "action=stretch;quantize=grid")
-      T.near(tag .. tempo .. " BPM project: the run keeps the speed of the item", rate(item, first, last) * 100 / tempo, 1, 0.02)
+      -- up to 1.5 beats are spent on bringing the bars behind it back onto bar lines
+      T.near(tag .. tempo .. " BPM project: the run keeps the speed of the item", rate(item, first, last) * 100 / tempo, 1, 1.5 / (T.qn(T.heard(item, last)) - T.qn(T.heard(item, first))))
       T.near(tag .. tempo .. " BPM project: beats behind it on the grid", T.max_dev(b, function(t, i) return i > 82 and off_beat(T.heard(item, t)) or 0 end), 0, 0.001)
     end
     -- the grid made from the item itself: nothing moves
