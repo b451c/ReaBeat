@@ -72,7 +72,17 @@ PostprocessResult Postprocessor::process(std::vector<float> beatLogits,
 {
     PostprocessResult result;
 
+    // Two peaks closer than any beat are one attack seen twice: the stronger one stays
+    std::vector<double> peaks;
+    auto strength = [&](double frame) { return beatLogits[static_cast<size_t>(std::lround(frame))]; };
     for (double frame : findPeaks(beatLogits))
+    {
+        if (peaks.empty() || frame - peaks.back() > kClosestBeats * fps_)
+            peaks.push_back(frame);
+        else if (strength(frame) > strength(peaks.back()))
+            peaks.back() = frame;
+    }
+    for (double frame : peaks)
         result.beatTimes.push_back(static_cast<float>(frame / fps_));
 
     // Move each downbeat to its nearest beat. The downbeat takes the beat's

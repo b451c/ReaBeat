@@ -7,6 +7,7 @@
 #include "BeatInterpolator.h"
 #include "BeatConsistency.h"
 #include "MetricalLevel.h"
+#include "PulseBridge.h"
 #include "IntervalStats.h"
 #include "Resampler.h"
 
@@ -271,7 +272,8 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
 
     // One pulse for the whole piece, then fill gaps in quiet sections and drop
     // isolated false positives
-    const auto level = MetricalLevel::normalise(neural.beatTimes, neural.downbeatTimes, neural.beatLogits, kFps);
+    auto level = MetricalLevel::normalise(neural.beatTimes, neural.downbeatTimes, neural.beatLogits, kFps);
+    PulseBridge::apply(level, neural.beatLogits, kFps);
     result.beats = BeatConsistency::removeOutliers(
         BeatInterpolator::interpolate(level.beats, neural.beatLogits, kFps, level.interval));
 

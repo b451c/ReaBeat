@@ -6,6 +6,7 @@
 // adjacent peaks, snap downbeats to beats), with beat and downbeat logits
 // pooled separately, plus sub-frame peak positions: a parabola through the
 // peak logit and its neighbours places the beat between the 20 ms frames.
+// Unlike upstream, beats closer than 0.11 s are reduced to the stronger one.
 
 struct PostprocessResult
 {
@@ -36,4 +37,5 @@ private:
 
     static constexpr int kMaxPoolKernel = 7;
     static constexpr int kDedupWidth = 1;
+    static constexpr double kClosestBeats = 0.11;  // seconds (550 BPM)
 };

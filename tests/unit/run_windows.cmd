@@ -20,7 +20,7 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || goto done
 :compile
 set "DIR=%CD:\=/%/tests/unit"
 set FLAGS=/nologo /std:c++20 /O2 /W3 /EHsc /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX "/DUNIT_TEST_DIR=\"%DIR%\"" /Isrc /Itests\unit /Ivendor /Ivendor\reaper-sdk\sdk /Ivendor\WDL /Ivendor\WDL\WDL "/Fo%OUT%\\"
-set CORE=src\BeatConsistency.cpp src\BeatDetector.cpp src\BeatInterpolator.cpp src\DownbeatCleaner.cpp src\FilenameParser.cpp src\MelSpectrogram.cpp src\MeterOverride.cpp src\MetricalLevel.cpp src\Postprocessor.cpp src\Resampler.cpp src\TempoEstimator.cpp src\TimeSigDetector.cpp
+set CORE=src\BeatConsistency.cpp src\BeatDetector.cpp src\BeatInterpolator.cpp src\DownbeatCleaner.cpp src\FilenameParser.cpp src\MelSpectrogram.cpp src\MeterOverride.cpp src\MetricalLevel.cpp src\Postprocessor.cpp src\PulseBridge.cpp src\Resampler.cpp src\TempoEstimator.cpp src\TimeSigDetector.cpp
 cl %FLAGS% /DREABEAT_HAS_ONNX=0 tests\unit\main.cpp tests\unit\reaper_api.cpp tests\unit\test_audio.cpp tests\unit\test_beats.cpp tests\unit\test_level.cpp tests\unit\test_metadata.cpp %CORE% "/Fe%OUT%\unit.exe" || goto done
 "%OUT%\unit.exe" || goto done
 

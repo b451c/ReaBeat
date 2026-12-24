@@ -33,6 +33,21 @@ TEST(plateau, "Postprocessor: two equal frames give their midpoint")
         CHECK_NEAR(r.beatTimes[0], 50.5 / 50.0, 0.0001);
 }
 
+// v2.0.3: one attack could give two beats 0.08 s apart.
+TEST(doublePeak, "Postprocessor: of two peaks 0.08 s apart the stronger one stays")
+{
+    auto logits = logitsWithPeaks({1.0f, 2.0f, 3.0f, 3.16f}, 4.0, 2.0f);
+    const auto stronger = logitsWithPeaks({1.08f, 1.92f}, 4.0, 3.0f);
+    for (size_t i = 0; i < logits.size(); ++i)
+        logits[i] = std::max(logits[i], stronger[i]);
+    const auto r = Postprocessor(50.0f).process(logits, logitsWithPeaks({1.0f}, 4.0));
+    const std::vector<float> expected = {1.08f, 1.92f, 3.0f, 3.16f};
+    CHECK(r.beatTimes.size() == expected.size());
+    for (size_t i = 0; i < std::min(expected.size(), r.beatTimes.size()); ++i)
+        CHECK_NEAR(r.beatTimes[i], expected[i], 0.002);
+    CHECK(r.downbeatTimes.size() == 1 && r.downbeatTimes[0] == r.beatTimes[0]);
+}
+
 TEST(downbeatsOnBeats, "Postprocessor: downbeats are exactly equal to beats")
 {
     const std::vector<float> beats = {1.004f, 1.507f, 1.993f, 2.5f, 3.011f};
