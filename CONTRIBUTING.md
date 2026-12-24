@@ -61,8 +61,8 @@ Open an issue with the `enhancement` label. Describe the use case, not just the 
 2. Run the Build workflow by hand from `main`. It does everything except publishing.
 3. Push the tag. Wait until the release has all 12 files.
 4. In a local checkout, add the version block to `index.xml`. Do not push it yet.
-5. Build the offline packages from the published files and upload them: [tools/README.md](tools/README.md).
-6. In a clean REAPER profile test a new install, an update from the previous version through ReaPack, and the `.ReaperPkg`.
+5. Build the offline packages from the published files: [tools/README.md](tools/README.md).
+6. In a clean REAPER profile test a new install, an update from the previous version through ReaPack, and the `.ReaperPkg`. Then upload the packages.
 7. Push `index.xml` to `main` last. ReaPack users get the version from that moment on.
 8. Install and update once more through the public ReaPack repository, then announce the release.
 

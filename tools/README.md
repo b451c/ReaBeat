@@ -16,8 +16,10 @@ archive() { python3 tools/make_reapack_archive.py index.xml $V all $OUT/assets -
   --extra "ReaBeat toolbar icons" "$@"; }
 
 # REAPER 7.86+ without and with the model; ReaPack
-pkg && pkg --model $OUT/model/beat_this_final0.onnx && archive &&
-  gh release upload v$V --repo b451c/ReaBeat $OUT/dist/*
+pkg && pkg --model $OUT/model/beat_this_final0.onnx && archive
+
+# After the packages in $OUT/dist passed the install tests (published files are never replaced):
+gh release upload v$V --repo b451c/ReaBeat $OUT/dist/*
 ```
 
 The scripts write nothing when a file is missing or is not a binary, when a binary is listed for the wrong platform, when the plugin is not of version `$V` (its window title contains the version), or when two platforms would install different files under one name. The same input gives the same package.
