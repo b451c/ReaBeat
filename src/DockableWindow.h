@@ -163,9 +163,16 @@ private:
             destroyWindow();
             return;
         }
+#if defined(__linux__) || defined(__FreeBSD__)
+        // SWELL destroys the GTK window when it is hidden and makes a new one to
+        // show it. The bridge notices that only by the new pointer: when memory
+        // gave the same address again, the window came back empty and dead.
+        destroyWindow();
+#else
         saveFloatingBounds();
         ShowWindow(hwnd_, SW_HIDE);
         content_->setHostVisible(false);
+#endif
     }
 
     // Removes the native window; the content and its state stay
