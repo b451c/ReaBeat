@@ -29,7 +29,7 @@ A full review of the actions, the detection pipeline, the window and the packagi
 - **Sync** keeps the tempo markers of other songs, uses the corrected BPM of the reference and works in 6/8, 9/8 and 12/8.
 - **Items at the project start jumped one bar to the right** in Sync and Match Tempo.
 - **Match Tempo and "Set project tempo" in x/8 meters** used the wrong note value.
-- **"Match to: Project"** uses the tempo at the item's position, not the one at the project start.
+- **"Match to: Project"** uses the project tempo under the item (where the tempo changes: the one most of the item lies on), not the one at the project start. An item that already sits on its own tempo map keeps its speed.
 - **A constant tempo map hung on the first downbeat alone** - when that one beat was slightly early or late, every bar line was off by the same amount. The grid is now placed where most beats are.
 - **Bar length was wrong when the BPM shown is half or double the beat rate** - the time signature written now always puts the detected downbeats on bar lines (for example 3/4 at 100 instead of 6/4 at 100), also after /2 and x2.
 

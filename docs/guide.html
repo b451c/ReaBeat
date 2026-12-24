@@ -463,7 +463,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>Adjusts the item's playrate so it plays back at a target BPM. Pitch is preserved (REAPER's "Preserve pitch" option of the item is switched on). The original audio file is not modified.</p>
 
 <h3>Match to Project</h3>
-<p>The simplest workflow. ReaBeat reads the project tempo at the item's position and calculates the playrate needed to match it. To use another tempo, type it into <strong>Target BPM</strong>. Click Apply and the item's playrate changes. The item plays at the project BPM while maintaining its original pitch.</p>
+<p>The simplest workflow. ReaBeat reads the project tempo under the item (if the tempo changes there, the one most of the item lies on) and calculates the playrate needed to match it. To use another tempo, type it into <strong>Target BPM</strong>. Click Apply and the item's playrate changes. The item plays at the project BPM while maintaining its original pitch.</p>
 
 <h3>Match to Reference</h3>
 <p>The <strong>"Match to:"</strong> dropdown lists the project tempo plus all other detected items in the session. Select a reference item, and Apply triggers a full synchronization pipeline: tempo map from the reference, playrate adjustment, downbeat alignment, and stretch markers on both tracks.</p>
