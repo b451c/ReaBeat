@@ -22,7 +22,7 @@ csv.stretch:write("track,action,markers,share_outside_0.93_1.07,share_outside_0.
 csv.tempo:write("track,action,markers,jumps_15,jumps_30,jumps_30_body,largest_jump,largest_jump_at,",
   "downbeats_on_bars,beats_on_grid,item_moved,jumps_30_at,signature,signature_share\n")
 csv.click:write("track,action,notes,beats,notes_on_beats,beats_with_note,worst_ms\n")
-csv.match:write("track,action,rate,item_moved,start_moved,length_change\n")
+csv.match:write("track,action,rate,item_moved,start_moved,length_change,first_downbeat_off_bar,nearest_bar,bar_in_status\n")
 
 -- How every plain success text of ActionRunner.cpp begins; some have details behind it. Anything
 -- else - a warning, an error, the remark that only one pass of a loop was done - fails the check.
@@ -72,7 +72,7 @@ end
 
 -- A new project with the song at 0. ids: item and take GUID of the detected item,
 -- so that the stored detection result belongs to this item as well.
-local function fresh(file, ids, tempo)
+local function fresh(file, ids, tempo, pos)
   T.open({ items = {}, timebase = 1, tempo = tempo })
   r.SetMediaTrackInfo_Value(r.GetMasterTrack(0), "B_MUTE", 1)
   r.InsertTrackAtIndex(0, false)
@@ -82,6 +82,7 @@ local function fresh(file, ids, tempo)
   assert(source, "REAPER cannot open the file")
   r.SetMediaItemTake_Source(take, source)
   r.SetMediaItemInfo_Value(item, "D_LENGTH", (r.GetMediaSourceLength(source)))
+  r.SetMediaItemInfo_Value(item, "D_POSITION", pos or 0)
   if ids then
     r.GetSetMediaItemInfo_String(item, "GUID", ids[1], true)
     r.GetSetMediaItemTakeInfo_String(take, "GUID", ids[2], true)
@@ -231,11 +232,28 @@ local function song(id, file, title)
     T.check(id .. " " .. action, nothing_to_do or count > 0 and plain_success(T.status()), T.status())
     return nothing_to_do or count > 0
   end
-  local function match(it, action, align)
+  -- Where the first downbeat is: signed distance to the nearest bar line, number of that bar
+  local function first_bar(it)
+    if not downbeats[1] then return 0, 0 end
+    local t = T.heard(it, downbeats[1])
+    local _, m = r.TimeMap2_timeToBeats(0, t)
+    local a, b = r.TimeMap2_beatsToTime(0, 0, m), r.TimeMap2_beatsToTime(0, 0, m + 1)
+    if t - a <= b - t then return t - a, m + 1 end
+    return t - b, m + 2
+  end
+  local function match(it, action, align, more)
     local was = T.info(it)
-    if not apply(it, action, "action=match;align=" .. align) then return end
-    local x = T.info(it)
-    row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len)
+    if not apply(it, action, "action=match;align=" .. align .. (more or "")) then return end
+    local x, text = T.info(it), T.status()
+    local off, bar = first_bar(it)
+    local tail = text:match("^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)(.*)$")
+    local said = tail and tonumber(tail:match("^, first downbeat on bar (%-?%d+)$"))
+    row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len, string.format("%.6f", off), bar, said or "")
+    if tail then
+      -- 30 ms is what the plugin calls on the bar; the exact distance is in match.csv
+      T.check(id .. " " .. action .. ": the bar in the status", tail == "" or (align == 1 and said == bar and math.abs(off) < ON_GRID),
+        string.format("first downbeat %.1f ms from bar %d, status '%s'", off * 1000, bar, text))
+    end
     return x, was
   end
   local function prepared(what, ...)
@@ -265,10 +283,11 @@ local function song(id, file, title)
       match(it, "match-after-grid-on-" .. suffix, align)
     end
   end
-  -- In a project at another tempo the item is aligned, but its start is never cut
-  local function match_at(tempo)
-    local name = "match-at-" .. tempo .. "-align"
-    local x, was = match(fresh(file, ids, tempo), name, 1)
+  -- In a project at another tempo the item is aligned, but its start is never cut.
+  -- typed: the BPM to play at, given by the user instead of the project's
+  local function match_at(tempo, pos, typed)
+    local name = "match-" .. (typed and "typed" or "at-" .. tempo) .. (pos and "-from-" .. pos or "") .. "-align"
+    local x, was = match(fresh(file, ids, tempo, pos), name, 1, typed and string.format(";target=%.6f", typed))
     if not x then return end
     T.check(id .. " " .. name .. ": not before the project start", x.pos >= 0, string.format("%.6f", x.pos))
     T.near(id .. " " .. name .. ": start in the source", x.offs, was.offs, 1e-9)
@@ -295,6 +314,7 @@ local function song(id, file, title)
     match_after(mode)
   end
   match_at(120); match_at(100)
+  match_at(120, 0, bpm * 1.05); match_at(120, 7.3, bpm * 1.05)
   raw:close()
 end
 
