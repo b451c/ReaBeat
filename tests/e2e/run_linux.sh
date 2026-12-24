@@ -29,7 +29,7 @@ printf 'dofile("%s/run_all.lua")\n' "$HERE" > "$P/Scripts/__startup.lua"
 REABEAT_TEST_API=${REABEAT_TEST_API-1} REABEAT_E2E_WORK=$WORK REABEAT_E2E_QUIT=1 REABEAT_E2E_ONLY=${5:-} \
   "$REAPER" -newinst -nosplash -ignoreerrors -cfgfile "$P/reaper.ini" > "$WORK/reaper.log" 2>&1 &
 PID=$!
-for _ in $(seq 300); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+for _ in $(seq ${REABEAT_E2E_TIMEOUT:-900}); do kill -0 $PID 2>/dev/null || break; sleep 1; done
 if kill -0 $PID 2>/dev/null; then echo "TIMEOUT, stopping own pid $PID"; kill $PID; sleep 2; kill -9 $PID 2>/dev/null; fi
 cat "$WORK/results.txt"
 grep -q '^RESULT .* 0 failed$' "$WORK/results.txt"

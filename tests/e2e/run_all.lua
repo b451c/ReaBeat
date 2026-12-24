@@ -24,8 +24,8 @@ local function main()
   else
     for _, name in ipairs({ "a_trimmed_item", "b_tempo_map_phase", "c_hand_played", "d_timebase_beats", "e_pickup_and_odd_bars",
         "f_half_tempo_straight", "g_click_track", "h_undo", "i_sync", "j_quantize_match_checks", "k_detect",
-        "l_count_based_grid", "l_other_tempo", "m_grid_behind_item", "n_whole_item_on_grid", "o_match_and_session",
-        "p_other_objects_stay", "q_meters_loops_trims", "r_long_material", "s_starts_at_zero", "y_ort_missing", "z_ort_clash" }) do
+        "l_count_based_grid", "m_grid_behind_item", "n_whole_item_on_grid", "o_match_and_session",
+        "p_other_objects_stay", "q_meters_loops_trims", "r_long_material", "s_starts_at_zero", "t_other_tempo", "y_ort_missing", "z_ort_clash" }) do
       if wanted(name:sub(1, 1)) then
         T.log("--- " .. name)
         local ok, err = xpcall(function() dofile(dir .. name .. ".lua")(T) end, debug.traceback)

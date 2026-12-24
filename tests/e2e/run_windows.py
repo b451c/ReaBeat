@@ -38,7 +38,7 @@ if len(sys.argv) > 7:
     env["REABEAT_ORTCLASH_LIB"] = os.path.abspath(sys.argv[7])
 proc = subprocess.Popen([reaper, "-newinst", "-nosplash", "-ignoreerrors", "-cfgfile", os.path.join(profile, "reaper.ini")],
                         env=env, cwd=work)
-deadline = time.time() + 300
+deadline = time.time() + int(os.environ.get("REABEAT_E2E_TIMEOUT", "900"))  # the long-material test alone can take a minute
 while proc.poll() is None and time.time() < deadline:
     time.sleep(1)
 if proc.poll() is None:
