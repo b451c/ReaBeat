@@ -10,6 +10,9 @@
 
 namespace OrtRuntime
 {
+    // Loads the library now instead of on the first isUsable() call. Optional.
+    void preload();
+
     // Loads the library on the first call (thread-safe). True when ORT calls
     // are safe; must be checked before the first one.
     bool isUsable();

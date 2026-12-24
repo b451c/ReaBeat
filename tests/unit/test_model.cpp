@@ -2,6 +2,7 @@
 #include "check.h"
 #include "signal.h"
 #include "BeatDetector.h"
+#include "OrtRuntime.h"
 
 #include <cstdlib>
 #include <limits>
@@ -10,6 +11,7 @@ static BeatDetector& detector()
 {
     // Never destroyed: a static session would outlive ONNX Runtime's own statics
     static auto* d = new BeatDetector;
+    OrtRuntime::preload();  // takes the library from the folder of the test
     static const bool loaded = d->loadModel(std::getenv("REABEAT_MODEL"));
     CHECK(loaded);
     return *d;

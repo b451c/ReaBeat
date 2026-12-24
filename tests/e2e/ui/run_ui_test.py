@@ -4,8 +4,8 @@
   run_ui_test.py --reaper REAPER_BINARY --plugin PLUGIN --ort ORT_LIB --model MODEL.onnx --out DIR
                  [--script reabeat_ui_e2e.lua] [--set key=value ...] [--timeout 600]
 
-On macOS REAPER_BINARY is REAPER.app/Contents/MacOS/REAPER; ORT_LIB keeps its
-file name there, because the plugin links to that name.
+On macOS REAPER_BINARY is REAPER.app/Contents/MacOS/REAPER. ORT_LIB may have
+any file name; it is installed under the name the plugin looks for.
 
 DIR receives results.txt, the window snapshots and their state lines. The
 profile (its own reaper.ini and UserPlugins) lives in DIR/profile and is

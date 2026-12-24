@@ -159,3 +159,8 @@ bool OrtRuntime::isUsable()
 {
     return error()[0] == '\0';
 }
+
+void OrtRuntime::preload()
+{
+    error();
+}
