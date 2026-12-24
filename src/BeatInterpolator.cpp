@@ -24,7 +24,8 @@ std::vector<float> BeatInterpolator::interpolate(
     const std::vector<float>& beats,
     const std::vector<float>& beatLogits,
     float fps,
-    float usualInterval)
+    float usualInterval,
+    float tolerance)
 {
     if (beats.size() < 3)
         return beats;
@@ -43,7 +44,7 @@ std::vector<float> BeatInterpolator::interpolate(
         const float gap = intervals[i - 1];
         const float ratio = gap / expectedInterval(intervals, i - 1, globalMedian);
 
-        if (ratio <= kGapThreshold)
+        if (ratio <= kGapThreshold || std::abs(ratio - std::round(ratio)) > tolerance)
         {
             // Normal gap - keep beat as-is
             result.push_back(beats[i]);
