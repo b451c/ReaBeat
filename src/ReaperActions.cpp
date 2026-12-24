@@ -1078,24 +1078,14 @@ int writeTempoMap(std::vector<TempoPoint>& points, double beatQuarters, double r
     return static_cast<int>(points.size()) - 1;
 }
 
-// Signature for a bar of `quarters`: that of a normal bar if it is a whole number of
-// those, else its own.
-void setBarSignature(TempoPoint& p, double quarters, double normalQuarters, const Meter::Signature& normal)
-{
-    const double bars = quarters / normalQuarters;
-    const auto own = Meter::signatureFor(quarters, normal.denom);
-    const bool isNormal = own.num == 0 || (bars > 0.5 && std::abs(bars - std::round(bars)) < 1e-6);
-    p.num = isNormal ? normal.num : own.num;
-    p.denom = isNormal ? normal.denom : own.denom;
-}
-
 // Bars of the item in the project. factor: grid beats per detected beat. The user may
-// see half or twice the beat rate, but a bar still ends at the next downbeat: four
-// beats at half the BPM are a bar of 2/4.
+// see half or twice the beat rate, but every downbeat stays on a bar line: four beats
+// at half the BPM are a bar of 2/4, at twice the BPM two bars of 4/4.
 struct Bar
 {
-    double quarters = 4;
     Meter::Signature signature{4, 4};
+    double quarters = 4;    // one bar of that signature
+    double detected = 4;    // from downbeat to downbeat: one or more of them
     double factor = 1;
     bool fits = true;       // false: the BPM has nothing to do with the beats
 };
@@ -1103,14 +1093,22 @@ struct Bar
 Bar barOf(const BeatData& data, double bpm)
 {
     Bar bar;
-    const double written = Meter::quartersPerBar(data.timeSigNum, data.timeSigDenom);
     const double factor = Meter::barFactor(bpm, data.beats, data.timeSigNum, data.timeSigDenom);
     bar.fits = factor > 0;
     bar.factor = bar.fits ? factor : 1.0;
-    bar.quarters = written * bar.factor;
-    bar.signature = bar.factor != 1.0 ? Meter::signatureFor(bar.quarters, data.timeSigDenom)
-                                      : Meter::Signature{data.timeSigNum, data.timeSigDenom};
+    bar.signature = Meter::writtenSignature(data.timeSigNum, data.timeSigDenom, bar.factor);
+    bar.quarters = Meter::quartersPerBar(bar.signature.num, bar.signature.denom);
+    bar.detected = Meter::quartersPerBar(data.timeSigNum, data.timeSigDenom) * bar.factor;
     return bar;
+}
+
+// Signature for one bar of `quarters`: the normal one if it is a whole number of normal
+// bars, else its own.
+void setBarSignature(TempoPoint& p, double quarters, const Bar& normal)
+{
+    const auto s = Meter::writtenSignature(normal.signature.num, normal.signature.denom, quarters / normal.quarters);
+    p.num = s.num;
+    p.denom = s.denom;
 }
 
 // A constant grid placed where most beats are, not on one of them.
@@ -1224,7 +1222,7 @@ std::vector<TempoPoint> constantTempoPoints(double downbeat, double pickup, doub
     if (rest > 1e-6)
     {
         TempoPoint p{downbeat - pickup * quarter, rest};
-        setBarSignature(p, rest, barQuarters, bar.signature);
+        setBarSignature(p, rest, bar);
         points.push_back(p);
     }
     points.push_back({downbeat - wholeBars * quarter, barQuarters, bar.signature.num, bar.signature.denom});
@@ -1250,7 +1248,7 @@ std::vector<TempoPoint> variableTempoPoints(const std::vector<Beat>& beats, cons
         TempoPoint p{time, beatsToNext * perBeat};
         if (sigBeats >= 0)
         {
-            setBarSignature(p, sigBeats > 0 ? sigBeats * perBeat : bar.quarters, bar.quarters, bar.signature);
+            setBarSignature(p, sigBeats > 0 ? sigBeats * perBeat : bar.quarters, bar);
             // The same meter goes on, unless the last bar was cut short
             const double bars = curNum > 0 ? sinceBar * curDenom / 4.0 / curNum : 0.5;
             if (p.num == curNum && p.denom == curDenom && std::abs(bars - std::round(bars)) < 1e-6)
@@ -1817,7 +1815,7 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
     const Bar bar = barOf(ref, ref.tempo);
     const double quarterBpm = Meter::toQuarterBpm(effectiveBpm, ref.timeSigDenom);
     const double beatLen = 60.0 / effectiveBpm;
-    const double barLen = bar.quarters * 60.0 / quarterBpm;
+    const double barLen = bar.detected * 60.0 / quarterBpm;
 
     // Grid beats before the common downbeat and from it to the end, in displayed beats
     const double octave = Meter::octaveFactor(bpm, data.beats);

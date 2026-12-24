@@ -118,7 +118,7 @@ return function(T)
 
   -- (4) every downbeat on a bar line at the tempo written. { beats per bar, denominator, beat length
   -- in quarters at the item's tempo, factor, signature }
-  for _, c in ipairs({ { 4, 4, 4, 0.5, "2/4" }, { 4, 4, 4, 2, "8/4" }, { 3, 4, 3, 0.5, "3/8" }, { 6, 4, 6, 0.5, "3/4" }, { 5, 4, 5, 0.5, "5/8" }, { 4, 4, 4, 0.25, "1/4" },
+  for _, c in ipairs({ { 4, 4, 4, 0.5, "2/4" }, { 4, 4, 4, 2, "4/4" }, { 2, 4, 2, 2, "2/4" }, { 3, 4, 3, 2, "3/4" }, { 6, 8, 2, 2, "6/8" }, { 3, 4, 3, 0.5, "3/8" }, { 6, 4, 6, 0.5, "3/4" }, { 5, 4, 5, 0.5, "5/8" }, { 4, 4, 4, 0.25, "1/4" },
       { 6, 8, 2, 1, "6/8" }, { 9, 8, 3, 1, "9/8" }, { 12, 8, 4, 1, "12/8" }, { 6, 8, 2, 0.5, "3/8" }, { 12, 8, 4, 0.5, "6/8" }, { 4, 4, 4, 1, "4/4" }, { 3, 4, 3, 4 / 3, "4/4" } }) do
     local num, den, per, factor, sig = table.unpack(c)
     local b, d = T.beats(0.9, 0.5, 10 * per + 2, per, 1)
@@ -145,6 +145,37 @@ return function(T)
       local take, wrong = r.GetActiveTake(r.GetTrackMediaItem(r.GetTrack(0, 1), 0)), 0
       for i = 1, #b do local _, _, _, _, _, _, pitch = r.MIDI_GetNote(take, i - 1); if (pitch == 76) ~= ((i - 2) % per == 0 and i > 1) then wrong = wrong + 1 end end
       T.check(tag .. "click: accents on the downbeats", wrong == 0, wrong .. " wrong")
+    end
+  end
+  -- a real song whose BPM comes out of detection at twice the beat rate (8 of 53 did): the
+  -- grid keeps its 4/4, two bars from downbeat to downbeat. Gaps between beats in ms.
+  do
+    local g = {
+      788, 770, 759, 791, 771, 776, 776, 769, 761, 791, 762, 804, 763, 769, 769, 780, 779, 763, 778, 781, 770, 771, 779, 
+      780, 761, 781, 776, 776, 766, 765, 776, 769, 792, 778, 773, 768, 787, 771, 743, 797, 779, 770, 772, 778, 780, 763, 
+      779, 778, 779, 764, 766, 780, 781, 770, 769, 784, 776, 767, 762, 781, 782, 760, 781, 773, 782, 765, 779, 776, 769, 
+      775, 779, 774, 775, 775, 776, 777, 732, 810, 764, 785, 772, 781, 769, 786, 767, 774, 766, 779, 779, 768, 773, 780, 
+      780, 773, 774, 759, 793, 780, 762, 778, 779, 762, 779, 764, 793, 763, 764, 777, 781, 762, 777, 780, 781, 761, 780, 
+      765, 790, 763, 779, 779, 770, 774, 771, 770, 777, 764, 781, 784, 771, 770, 789, 761, 780, 767, 784, 769, 779, 780, 
+      770, 775, 776, 767, 772, 783, 761, 777, 780, 776, 779, 764, 780, 765, 784, 773, 766, 791, 770, 769, 769, 787, 769, 
+      769, 766, 774, 784, 757, 787, 763, 780, 777, 775, 777, 771, 761, 794, 764, 780, 769, 771, 779, 773, 771, 783, 771, 
+      770, 785, 766, 781, 769, 772, 779, 750, 795, 776, 775, 781, 774, 770, 778, 776, 783, 761, 767, 781, 772, 778, 767, 
+      794, 762, 761, 780, 779, 772, 769, 779, 779, 780, 765, 779, 778, 777, 764, 776, 780, 779, 765, 776, 763, 779, 780, 
+      760, 780, 780, 763, 777, 779, 779, 762, 780, 778, 773, 770, 780, 777, 780, 762, 778, 765, 779, 777, 766, 775, 779, 
+      763, 779, 780, 779, 761, 779, 754 }
+    local b, d, t = { 0.0 }, {}, 0.0
+    for i, ms in ipairs(g) do t = t + ms / 1000; b[i + 1] = t end
+    -- a downbeat on every fourth beat from beat 4, one bar of 2 before beat 122
+    for i = 4, 120, 4 do d[#d + 1] = b[i] end
+    for i = 122, #b, 4 do d[#d + 1] = b[i] end
+    for _, mode in ipairs({ "constant", "bars", "beats" }) do
+      local item = open({}, b[#b] + 1); T.set(item, b, d, 155.0008, 4, 4); T.apply(item, "action=tempomap;tempomode=" .. mode)
+      local tag, other, on = "u song at twice its beat rate, map " .. mode .. ": ", {}, 0
+      for _, x in ipairs(b) do local at = T.grid(x + 0.1); if x >= d[1] and at.sig ~= "4/4" then other[#other + 1] = at.sig end end
+      T.check(tag .. "4/4 from the first downbeat on", #other == 0, #other .. " beats in " .. tostring(other[1]))
+      for _, x in ipairs(d) do if T.bar_distance(x) <= 0.03 then on = on + 1 end end
+      T.check(tag .. "downbeats on bar lines", on >= #d - (mode == "constant" and 1 or 0), on .. " of " .. #d)
+      T.near(tag .. "tempo at twice the beat rate", T.grid(b[100] + 0.01).bpm, 155.0008, mode == "beats" and 8 or 2)
     end
   end
   -- a BPM that has nothing to do with the beats is written as asked, with a note

@@ -26,7 +26,7 @@ for name in BeatConsistency BeatDetector BeatInterpolator DownbeatCleaner Filena
 done
 
 "$CXX" "${flags[@]}" -DREABEAT_HAS_ONNX=0 \
-    "$here"/{main,reaper_api}.cpp "$here"/test_{audio,beats,level,metadata}.cpp "${core[@]}" -o "$out/unit"
+    "$here"/{main,reaper_api}.cpp "$here"/test_{audio,beats,level,metadata,meter}.cpp "${core[@]}" -o "$out/unit"
 "$out/unit" "$@"
 
 ort="${ORT_DIR:-$vendor/onnxruntime}"
