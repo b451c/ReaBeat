@@ -2,7 +2,7 @@
 
 Tracking deferred fixes and feature requests by user/source. Anything actionable lives here so it doesn't fall out of memory between sessions.
 
-Updated: 2026-12-23
+Updated: 2026-12-24
 
 ## Done in v2.0.3 (released 2026-07-31, see CHANGELOG)
 
@@ -80,6 +80,30 @@ Currently we skip refinement past 10 minutes (saves the 3.8 GB magnitudes matrix
 - `OnsetRefinement.cpp` - rewrite `detectOnsets` to keep only `kAdaptiveWindow` (7) frames + previous magnitudes for diff
 - Removes the matrix allocation entirely
 - Should restore sample-level precision on long files
+
+---
+
+### Variable-beats tempo map: level out single odd intervals
+**Source:** batch run over 53 songs, 2026-12-24
+**Effort:** ~1 day
+**Risk:** MEDIUM (the grid leaves the beat for a moment)
+
+The network sometimes moves its pulse by half a beat: one interval of about 1.5 or 0.7 beats, then the old tempo again. "Variable - beats" writes it as two tempo jumps. Of 106 jumps over 30 % (first and last 10 s excluded, 18 songs) 73 are such pairs.
+
+- Follow a change over 30 % only when at least four intervals in a row agree; otherwise spread the odd one over the five beats around it, both ends fixed
+- Rough simulation: 37 of the 106 jumps left; inside those five beats the grid is up to about 0.2 s off the beat
+- The simulation did not keep the ends fixed where such places overlap (rubato, unreliable detection): test those first
+
+### Bar length from the downbeat output's autocorrelation
+**Source:** same run
+**Effort:** ~1 day
+**Risk:** MEDIUM (changes bars and time signature)
+
+`TimeSigDetector` counts beats between detected downbeats and takes the most common number. More robust: the shortest lag whose autocorrelation of the downbeat probability, sampled on the beats, reaches 75 % of the best lag (at least 0.25).
+
+- Changes 6 of 53 songs: three from 2/4 to 4/4, one from 3/4 to 4/4, one from 2 to 6 and one from 3 to 6 beats per bar; not checked by ear
+- `DownbeatCleaner` then has to thin out downbeats to match
+- Do not add a plain "prefer 4/4" rule instead: one song (4/4 at 128 BPM, tapped as three beats at 96) has right bar lines only with 3
 
 ---
 
