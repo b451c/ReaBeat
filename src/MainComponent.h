@@ -331,8 +331,12 @@ private:
     // meterId_ and the meter of detection_, which counts detected beats: 4/4
     // picked at half the beat rate is 8. Needs bpm_ and the beats.
     void setMeterFields(int meterId);
-    void barsForMeter();     // downbeats of detection_ for its meter
-    void recountBars();      // the BPM changed: a picked meter stays what it is
+    std::vector<float> barsForMeter() const;  // the downbeats the meter of detection_ gives
+    // After a BPM change: a picked meter stays what it is. Bar lines set by
+    // hand are only replaced by a BPM change, and then undo brings them back.
+    void recountBars();
+    void barsCounted();      // the bars belong to the BPM shown
+    double barsBpm_ = 0.0;
     void updateMeterText();  // the list next to the BPM
     // How a meter in detected beats is written into the project at the BPM shown
     juce::String writtenMeter(int num, int denom) const;

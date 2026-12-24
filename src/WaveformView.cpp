@@ -508,7 +508,7 @@ double WaveformView::timelineToSrcTime(double timeline) const
 
 void WaveformView::pushUndoState()
 {
-    undoStack_.push_back({beats_, downbeats_, meterId_, beatsEdited_});
+    undoStack_.push_back({beats_, downbeats_, meterId_, barsBpm_, beatsEdited_});
     if (static_cast<int>(undoStack_.size()) > kMaxUndo)
         undoStack_.erase(undoStack_.begin());
     redoStack_.clear();
@@ -517,18 +517,15 @@ void WaveformView::pushUndoState()
 void WaveformView::restoreFrom(std::vector<BeatSnapshot>& from, std::vector<BeatSnapshot>& to)
 {
     if (from.empty()) return;
-    to.push_back({beats_, downbeats_, meterId_, beatsEdited_});
+    to.push_back({beats_, downbeats_, meterId_, barsBpm_, beatsEdited_});
     auto snap = std::move(from.back());
     from.pop_back();
     beats_ = std::move(snap.beats);
     downbeats_ = std::move(snap.downbeats);
     hoveredBeatIdx_ = -1;
     const bool edited = snap.edited;
-    if (meterId_ != snap.meterId)
-    {
-        meterId_ = snap.meterId;
-        if (onMeterRestored) onMeterRestored(meterId_);
-    }
+    meterId_ = snap.meterId;
+    if (onStepRestored) onStepRestored(beats_, downbeats_, meterId_, snap.bpm);
     notifyBeatsEdited();
     beatsEdited_ = edited;
     repaint();

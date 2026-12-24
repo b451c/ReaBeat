@@ -359,6 +359,55 @@ local function meterLabel()
   result(4, 120); combo("meter", 3); combo("meter", 4); clickOn("half"); keys(UNDO)
   expect("3/4 back after /2", "3/4", 3)
 
+  -- Bar lines set by hand cannot be counted again: undo brings them back, with
+  -- the BPM they belong to. Without any, the recount is no step (see above).
+  local function byHand(name, change, bpm)
+    result(4, 120); combo("meter", 3)
+    clickWave(1.5, 1, 2)  -- the second beat becomes a bar line
+    local s0 = state()
+    check("by hand, " .. name .. ": bar line set", near(barLength(), 0.5, 0.01), s0.firstDownbeats)
+    change()
+    local s = state()
+    check("by hand, " .. name .. ": counted again", s.bpmText == bpm and near(barLength(), 3, 0.01), s.bpmText .. " " .. s.firstDownbeats)
+    check("by hand, " .. name .. ": the window says so", s.status:find("Undo brings your bar lines back", 1, true) ~= nil, s.status)
+    keys(UNDO)
+    s = state()
+    check("by hand, " .. name .. ": undo brings bars and BPM back", s.firstDownbeats == s0.firstDownbeats and s.downbeats == s0.downbeats
+          and s.bpmExact == s0.bpmExact and s.meterText == "3/4", s.bpmText .. " " .. s.firstDownbeats)
+    return s0
+  end
+  local s0 = byHand("/2", function() clickOn("half") end, "60.0")
+  keys(REDO)
+  check("by hand: redo counts again", state().bpmText == "60.0" and near(barLength(), 3, 0.01), state().firstDownbeats)
+  keys(UNDO)
+  check("by hand: undo again", state().bpmText == "120.0" and state().firstDownbeats == s0.firstDownbeats, state().firstDownbeats)
+  keys(UNDO)
+  check("by hand: the next undo takes the bar line itself", near(barLength(), 1.5, 0.01) and state().meterId == "3", state().firstDownbeats)
+  byHand("typed", function() typeBpm("bpm", "60") end, "60.0")
+
+  -- While the stretch markers are shown, undo belongs to REAPER
+  result(4, 120); combo("meter", 3); clickWave(1.5, 1, 2); s0 = state()
+  setMode("stretch", "2"); combo("quantize", 3); undoPoint("Before the markers"); clickOn("apply"); sleep(1)
+  local take = reaper.GetActiveTake(item)
+  local markers = reaper.GetTakeNumStretchMarkers(take)
+  clickOn("half")
+  check("by hand, MARKERS: the window says where undo works", state().markerMode == "1"
+        and state().status:find("Click BEATS, then undo", 1, true) ~= nil, state().status)
+  local beatsPart = rect(state().switchBeats)
+  click(beatsPart.x + beatsPart.w / 2, beatsPart.y + beatsPart.h / 2); sleep(0.3); keys(UNDO)
+  check("by hand, MARKERS: back after BEATS and undo, the markers stay", state().firstDownbeats == s0.firstDownbeats
+        and state().bpmText == "120.0" and markers > 0 and reaper.GetTakeNumStretchMarkers(take) == markers,
+        state().bpmText .. " " .. state().firstDownbeats .. ", " .. markers .. " markers")
+  reaper.DeleteTakeStretchMarkers(take, 0, markers); sleep(1.5)
+
+  -- The same bar line, replaced by another pick first
+  result(4, 120); combo("meter", 3); clickWave(1.5, 1, 2); s0 = state()
+  clickOn("double")
+  check("by hand: x2 keeps the bars, their count is the same", state().firstDownbeats == s0.firstDownbeats, state().firstDownbeats)
+  clickOn("half"); combo("meter", 4); clickOn("half"); keys(UNDO)
+  check("by hand: undo of a pick at another BPM brings them back", state().firstDownbeats == s0.firstDownbeats
+        and state().bpmText == "120.0" and state().meterText == "3/4", state().bpmText .. " " .. state().firstDownbeats)
+
   -- 4 against 3: three slower beats have no whole number of detected ones
   result(4, 120); combo("meter", 3); typeBpm("bpm", "160")
   check("meter: the window says what is written instead", state().bpmHintText == "written as 4/4 at this BPM", state().bpmHintText)
