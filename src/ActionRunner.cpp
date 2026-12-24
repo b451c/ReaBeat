@@ -130,7 +130,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             params.strength = options.strength;
             params.downbeatsOnly = options.downbeatsOnly;
             // Before the markers move any beat to another part of the project's tempo map
-            const double gridBpm = ReaperActions::typicalProjectBpm(take, item, data);
+            const double gridBpm = ReaperActions::projectBpmForItem(take, item, data);
             result.count = ReaperActions::insertStretchMarkers(take, item, data, params);
             if (result.count <= 0)
                 return fail(Level::kError, "Could not insert stretch markers in this item");
