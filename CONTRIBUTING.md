@@ -23,7 +23,7 @@ cmake --build .
 
 The build directory then holds the plugin and the ONNX Runtime library under the name the plugin looks for. Copy both to REAPER's UserPlugins folder and restart REAPER.
 
-Tests: `tests/unit/run.sh` (no REAPER needed) and `tests/e2e/run_linux.sh`, `run_macos.sh`, `run_windows.py` (an own REAPER instance with an own profile; the usage is at the top of each file).
+Tests: `tests/unit/run.sh` (no REAPER needed) and `tests/e2e/run_linux.sh`, `run_macos.sh`, `run_windows.py` (an own REAPER instance with an own profile; the usage is at the top of each file). `tests/e2e/batch/run_macos.sh` (macOS only) runs a folder of your own songs through REAPER and measures the result of every action.
 
 The plugin never links ONNX Runtime. `src/OrtRuntime.cpp` loads the copy next to the plugin by full path, because other extensions may bring their own version into the same REAPER. Every ONNX Runtime call must come after `OrtRuntime::isUsable()` returned true; nothing that calls it may be initialised statically.
 
