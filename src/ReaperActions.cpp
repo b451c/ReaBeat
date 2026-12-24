@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 namespace
 {
@@ -196,46 +197,6 @@ void countSteps(std::vector<Beat>& beats)
     }
 }
 
-// Grid beats from every beat to the next one, for conforming to a grid. The network
-// analyses 30 s at a time and may tap a stretch in double or half time. That is a
-// change of the metrical level, not of the tempo: such beats are half or two grid
-// beats apart. Any other change of the spacing is a tempo change: one beat, one step.
-std::vector<double> gridSteps(const std::vector<Beat>& beats, double interval)
-{
-    std::vector<double> steps(beats.empty() ? 0 : beats.size() - 1);
-    double beat = interval;         // length of a grid beat, follows the tempo
-    size_t runStart = 0;
-    double runSteps = 0;            // > 0: inside a run at another level
-    auto endRun = [&](size_t end)
-    {
-        // Behind the run the beats are on whole grid beats again. A remainder is
-        // spread over the run
-        const double whole = std::max(1.0, std::round(runSteps));
-        for (size_t i = runStart; i < end && runSteps > 0; ++i)
-            steps[i] *= whole / runSteps;
-        runSteps = 0;
-    };
-    for (size_t i = 0; i < steps.size(); ++i)
-    {
-        const double unit = (beats[i + 1].src - beats[i].src) / beats[i].steps;
-        const double octaves = beat > 0 ? std::log2(unit / beat) : 0.0;
-        const double level = std::round(octaves);
-        const double factor = std::abs(octaves - level) < 0.2 ? std::exp2(level) : 1.0;
-        steps[i] = beats[i].steps * factor;
-        beat = unit / factor;
-        if (factor == 1.0)
-            endRun(i);
-        else
-        {
-            if (runSteps == 0)
-                runStart = i;
-            runSteps += steps[i];
-        }
-    }
-    endRun(steps.size());
-    return steps;
-}
-
 int stepsBetween(const std::vector<Beat>& beats, size_t from, size_t to)
 {
     int n = 0;
@@ -371,12 +332,23 @@ double nearestBarLine(double pos)
 class GridLines
 {
 public:
-    GridLines(double anchor, double beatLen)
+    // times: where beats of that spacing play. The project tempo and meter are taken there:
+    // at the anchor they may be those of a single odd beat, or of an intro tapped 3 against 2.
+    GridLines(double anchor, double beatLen, const std::vector<double>& times)
     {
         const int m = measureAt(anchor + 1e-6);
         int num = 4, denom = 4;
         double bpm = 120;
-        TimeMap_GetTimeSigAtTime(nullptr, anchor + 1e-6, &num, &denom, &bpm);
+        TimeMap_GetTimeSigAtTime(nullptr, (times.empty() ? anchor : times[times.size() / 2]) + 1e-6,
+                                 &num, &denom, &bpm);
+        std::vector<double> tempos;
+        for (double t : times)
+        {
+            TimeMap_GetTimeSigAtTime(nullptr, t + 1e-6, nullptr, nullptr, &bpm);
+            tempos.push_back(bpm);
+        }
+        if (!tempos.empty())
+            bpm = lowerMedian(tempos);
 
         // In compound meters the beat is usually the dotted quarter
         double bestError = 1e9;
@@ -395,6 +367,8 @@ public:
             }
         }
 
+        typicalLength_ = lineQuarters_ * stride_ * 60.0 / bpm;
+
         firstMeasure_ = m;
         nextMeasure_ = m;
         appendMeasure();
@@ -412,6 +386,24 @@ public:
         const double part = n - whole;
         const double t = line(static_cast<long>(whole));
         return part > 1e-6 ? t + part * (line(static_cast<long>(whole) + 1) - t) : t;
+    }
+
+    // The place of a project time, searched from a place near it
+    double placeOf(double time, double from)
+    {
+        long n = static_cast<long>(std::floor(from));
+        while (line(n) > time) --n;
+        while (line(n + 1) <= time) ++n;
+        return static_cast<double>(n) + (time - line(n)) / (line(n + 1) - line(n));
+    }
+
+    // Between two lines, where the steady beats are
+    double typicalLength() const { return typicalLength_; }
+
+    bool isBar(long n)
+    {
+        const double t = line(n);
+        return std::abs(nearestBarLine(t) - t) < 1e-6;
     }
 
 private:
@@ -466,9 +458,403 @@ private:
     std::vector<double> lines_;
     size_t anchor_ = 0;
     int stride_ = 1;
-    double lineQuarters_ = 1;
+    double lineQuarters_ = 1, typicalLength_ = 1;
     int firstMeasure_ = 0, nextMeasure_ = 0;
 };
+
+// ============================================================
+//  Counting grid beats
+// ============================================================
+
+// Two spacings belong to the same tempo when they are at most a quarter apart.
+constexpr double kSameTempo = 1.25;
+
+bool sameTempo(double ratio) { return ratio * kSameTempo > 1.0 && ratio < kSameTempo; }
+
+// The spacing most beats of an item have, whatever level or other tempo parts of it
+// are tapped in. It is a middle value, so a slow drift is centred on it. bpm: the
+// tempo shown to the user; it decides, unless it does not fit the beats.
+double usualInterval(const std::vector<Beat>& beats, double median, double bpm)
+{
+    if (beats.size() < 2 || median <= 0)
+        return median;
+    std::vector<double> octaves;    // all gaps, folded to one octave around the median
+    for (size_t i = 0; i + 1 < beats.size(); ++i)
+    {
+        const double o = std::log2((beats[i + 1].src - beats[i].src) / median);
+        octaves.push_back(o - std::round(o));
+    }
+    std::sort(octaves.begin(), octaves.end());
+    const size_t n = octaves.size();
+    auto unrolled = [&](size_t i) { return i < n ? octaves[i] : octaves[i - n] + 1.0; };
+    const double width = 2 * std::log2(kSameTempo);
+    size_t from = 0, count = 0;
+    for (size_t i = 0, end = 0; i < n; ++i)
+    {
+        while (end < i + n && unrolled(end) - unrolled(i) <= width) ++end;
+        if (end - i > count)
+        {
+            from = i;
+            count = end - i;
+        }
+    }
+    double centre = unrolled(from + (count - 1) / 2);
+    if (bpm > 0)
+    {
+        const double shown = std::log2(60.0 / bpm / median);
+        const auto fits = std::count_if(octaves.begin(), octaves.end(), [&](double o)
+        {
+            return std::abs(o - shown - std::round(o - shown)) < width / 2;
+        });
+        if (static_cast<size_t>(fits) * 4 >= n)
+            centre = shown;
+    }
+    for (int pass = 0; pass < 3; ++pass)    // two tempos may share the first window
+    {
+        std::vector<double> members;
+        for (double o : octaves)
+        {
+            const double d = o - centre - std::round(o - centre);
+            if (std::abs(d) < width / 2)
+                members.push_back(d);
+        }
+        centre += lowerMedian(members);
+    }
+    double interval = median * std::exp2(centre - std::round(centre));
+    if (bpm > 0)
+    {
+        // Of two levels that are both common, the one shown to the user is the beat
+        const double shown = interval * std::exp2(std::round(std::log2(60.0 / bpm / interval)));
+        const auto there = std::count_if(beats.begin() + 1, beats.end(), [&](const Beat& b)
+        {
+            return sameTempo((b.src - (&b - 1)->src) / shown);
+        });
+        if (static_cast<size_t>(there) * 4 >= n)
+            interval = shown;
+    }
+    return interval;
+}
+
+// The beats that take part in conforming to a grid, and their places on it.
+struct Pulse
+{
+    std::vector<Beat> beats;
+    std::vector<double> place;      // in grid beats, counted from the pin or first beat
+    size_t pin = 0;
+    double interval = 0;
+};
+
+// A stretch of `total` grid beats gets a whole number of them. ahead: how many grid
+// beats too many were counted before. It decides when the remainder is about half a
+// beat, and in a long stretch part of it is made good, unnoticeably.
+double wholeBeats(double total, double ahead)
+{
+    double n = std::round(total);
+    if (total >= 8)
+        n = std::round(total - std::clamp(ahead, -0.05 * total, 0.05 * total));
+    else if (std::abs(total - std::floor(total) - 0.5) < 0.2)
+    {
+        const double less = std::floor(total) - total + ahead, more = less + 1.0;
+        if (std::abs(std::abs(less) - std::abs(more)) > 1e-6)
+            n = std::abs(less) < std::abs(more) ? std::floor(total) : std::ceil(total);
+    }
+    return std::max(1.0, n);
+}
+
+// The one rule for Straight, Project grid and Sync: beats at the item's tempo go to
+// grid beats, one by one. A run at another tempo (3 against 2, a fill, a rubato) is
+// not forced onto the grid. Only its ends are kept, a whole number of grid beats
+// apart, so it keeps its speed but for a remainder of about half a beat at most.
+//
+// What counts as the item's tempo is fixed: `interval`, give or take a quarter. A
+// reference that follows the beats could walk away from it, an octave in the worst
+// case. Within that range the count follows a drift (fixedTempo: it does not).
+//
+// Half and quarter beats are the same tempo at another metrical level. They stay on
+// the grid as subdivisions, unless fixedTempo.
+// pin: this beat is kept in any case, and the count starts there.
+// grid: the grid the pin is on at place 0. A run ends at the line nearest to where the
+// audio gets at the speed it had before the run. In a project of one tempo that is the
+// same as counting; on a tempo map that follows the item, runs stay where they are.
+constexpr size_t kNoPin = static_cast<size_t>(-1);
+
+Pulse countPulse(const std::vector<Beat>& all, double interval, bool fixedTempo,
+                 size_t pin = kNoPin, GridLines* grid = nullptr)
+{
+    Pulse out;
+    out.interval = interval;
+    const size_t n = all.empty() ? 0 : all.size() - 1;
+    if (n == 0 || interval <= 0)
+    {
+        out.beats = all;
+        out.place.assign(all.size(), 0.0);
+        return out;
+    }
+    auto gap = [&](size_t i) { return all[i + 1].src - all[i].src; };
+
+    // Length of a grid beat at every gap: the mean of the beats around it that are at
+    // the item's tempo
+    std::vector<double> sum{0.0};
+    std::vector<size_t> before(n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        before[i] = sum.size() - 1;
+        if (sameTempo(gap(i) / interval))
+            sum.push_back(sum.back() + gap(i));
+    }
+    std::vector<double> units(n);   // every gap in grid beats
+    for (size_t i = 0; i < n; ++i)
+    {
+        const size_t from = before[i] > 16 ? before[i] - 16 : 0;
+        const size_t to = std::min(sum.size() - 1, before[i] + 16);
+        units[i] = gap(i) / (!fixedTempo && to > from
+            ? (sum[to] - sum[from]) / static_cast<double>(to - from) : interval);
+    }
+
+    enum class Kind { beat, part, off };
+    std::vector<Kind> kind(n, Kind::off);
+    std::vector<double> steps = units;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double whole = std::round(units[i]);
+        const double level = std::round(std::log2(units[i]));
+        if (sameTempo(gap(i) / interval) || (whole >= 2 && std::abs(units[i] - whole) <= 0.2))
+        {
+            kind[i] = Kind::beat;
+            steps[i] = std::max(1.0, whole);
+        }
+        else if (!fixedTempo && (level == -1 || level == -2)
+                 && std::abs(std::log2(units[i]) - level) < 0.2)
+        {
+            kind[i] = Kind::part;
+            steps[i] = std::exp2(level);
+        }
+    }
+
+    // A few half beats or beats inside a run at another tempo are chance
+    struct Segment { size_t from, to; Kind kind; };
+    auto segments = [&]
+    {
+        std::vector<Segment> s;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (s.empty() || s.back().kind != kind[i] || i == pin)
+                s.push_back({i, i, kind[i]});
+            s.back().to = i + 1;
+        }
+        return s;
+    };
+    for (int pass = 0; pass < 2; ++pass)
+        for (Kind chance : {Kind::part, Kind::beat})
+        {
+            const auto s = segments();
+            for (size_t k = 0; k < s.size(); ++k)
+            {
+                const bool prev = k > 0 && s[k - 1].kind == Kind::off;
+                const bool next = k + 1 < s.size() && s[k + 1].kind == Kind::off;
+                double length = 0;
+                for (size_t i = s[k].from; i < s[k].to; ++i) length += steps[i];
+                if (s[k].kind == chance && (chance == Kind::part ? (prev || next) && s[k].to - s[k].from < 8
+                                                                 : prev && next && length < 3))
+                    for (size_t i = s[k].from; i < s[k].to; ++i)
+                    {
+                        kind[i] = Kind::off;
+                        steps[i] = units[i];
+                    }
+            }
+        }
+
+    // Next to nothing at the item's tempo: every beat counts
+    size_t fitting = 0;
+    for (size_t i = 0; i <= n; ++i)
+        fitting += (i < n && kind[i] != Kind::off) || (i > 0 && kind[i - 1] != Kind::off);
+    if (fitting * 4 < all.size())
+        for (size_t i = 0; i < n; ++i)
+        {
+            kind[i] = Kind::beat;
+            steps[i] = fixedTempo ? std::max(1.0, std::round(units[i])) : all[i].steps;
+        }
+
+    const size_t start = pin == kNoPin ? 0 : pin;
+    std::vector<double> place(n + 1, 0.0);
+    std::vector<bool> kept(n + 1, false);
+    kept[start] = pin != kNoPin || kind[0] != Kind::off;
+
+    // Grid beats from beat a to beat b, before rounding
+    auto runLength = [&](size_t a, size_t b, double counted)
+    {
+        if (!grid)
+            return counted;
+        // The speed so far: over the last 16 gaps at the item's tempo. Not over the runs
+        // in between, or one remainder would add to the next
+        double played = 0, source = 0;
+        const double from = grid->at(place[a]);
+        for (size_t i = a, seen = 0; i != start && seen < 16;)
+        {
+            const size_t k = i > start ? i - 1 : i;     // the gap towards the start
+            const size_t next = i > start ? i - 1 : i + 1;
+            if (kind[k] == Kind::beat && steps[k] == 1)
+            {
+                played += std::abs(grid->at(place[i]) - grid->at(place[next]));
+                source += gap(k);
+                ++seen;
+            }
+            i = next;
+        }
+        const double speed = source > 0 ? played / source : grid->typicalLength() / interval;
+        return std::abs(grid->placeOf(from + (all[b].src - all[a].src) * speed, place[a]) - place[a]);
+    };
+    auto layOut = [&](const Segment& run, bool forward, double& ahead)
+    {
+        const double sign = forward ? 1.0 : -1.0;
+        const size_t a = forward ? run.from : run.to, b = forward ? run.to : run.from;
+        auto step = [&](size_t k) { return forward ? a + k : a - k; };
+        double counted = 0;
+        for (size_t i = run.from; i < run.to; ++i) counted += steps[i];
+
+        double scale = 1.0;
+        const bool open = b == (forward ? n : 0) || (a == 0 && !kept[0]);
+        if (run.kind != Kind::beat)
+        {
+            // At the ends of the item there is no beat to come back to the grid for
+            const double total = runLength(a, b, counted);
+            const double count = open ? total : wholeBeats(total, ahead);
+            ahead += count - total;
+            scale = count / counted;
+        }
+        for (size_t k = 1; k <= run.to - run.from; ++k)
+        {
+            const size_t gapIndex = forward ? step(k) - 1 : step(k);
+            double count = steps[gapIndex] * scale;
+            if (run.kind == Kind::beat)
+            {
+                double total = units[gapIndex];
+                if (count > 1)
+                {
+                    total = grid ? runLength(step(k - 1), step(k), total) : total;
+                    if (grid || count >= 8)
+                        count = wholeBeats(total, ahead);
+                }
+                if (fixedTempo)
+                    ahead += count - total;
+            }
+            place[step(k)] = place[step(k - 1)] + sign * count;
+            kept[step(k)] = run.kind != Kind::off;
+        }
+        if (run.kind == Kind::off)
+            kept[b] = !open || !fixedTempo || (a == 0 && b < n);
+    };
+    const auto runs = segments();
+    double ahead = 0;
+    for (const auto& run : runs)
+        if (run.from >= start)
+            layOut(run, true, ahead);
+    ahead = 0;
+    for (size_t k = runs.size(); k-- > 0;)
+        if (runs[k].to <= start)
+            layOut(runs[k], false, ahead);
+
+    for (size_t i = 0; i <= n; ++i)
+        if (kept[i])
+        {
+            if (i == pin)
+                out.pin = out.beats.size();
+            out.beats.push_back(all[i]);
+            out.place.push_back(place[i]);
+        }
+    return out;
+}
+
+size_t beatAt(const std::vector<Beat>& beats, double src)
+{
+    size_t best = 0;
+    for (size_t i = 0; i < beats.size(); ++i)
+        if (std::abs(beats[i].src - src) < std::abs(beats[best].src - src))
+            best = i;
+    return best;
+}
+
+// A project that already has a bar line at every downbeat of the item was mapped from
+// it. Then the downbeats stay, whatever the beats between them look like: the map may
+// have spread them evenly over an odd bar. Empty if this is not such a project.
+Pulse followedPulse(const std::vector<Beat>& beats, const SourceMap& map, size_t pin, double interval,
+                    GridLines& grid)
+{
+    std::vector<size_t> downs;
+    size_t onBars = 0;
+    for (size_t i = 0; i < beats.size(); ++i)
+        if (beats[i].downbeat && isAudible(beats[i], map))
+        {
+            downs.push_back(i);
+            onBars += std::abs(nearestBarLine(beats[i].time) - beats[i].time) < 0.002;
+        }
+    // The first one may have been moved to a bar line next to it
+    if (downs.size() < 4 || onBars + 1 < downs.size())
+        return {};
+
+    Pulse out;
+    out.interval = interval;
+    std::vector<double> place(beats.size());
+    std::vector<bool> kept(beats.size(), true);
+    for (size_t d : downs)
+        place[d] = std::round(grid.placeOf(beats[d].time, d == downs.front() ? 0.0 : place[downs.front()]));
+    for (size_t k = 0; k + 1 < downs.size(); ++k)
+    {
+        const size_t from = downs[k], to = downs[k + 1];
+        const double lines = place[to] - place[from];
+        if (lines < 1)
+            return {};
+        const bool fits = stepsBetween(beats, from, to) == std::lround(lines);
+        for (size_t i = from + 1; i < to; ++i)
+        {
+            place[i] = place[i - 1] + beats[i - 1].steps;
+            kept[i] = fits;
+        }
+    }
+    for (size_t i = downs.front(); i-- > 0;)
+        place[i] = place[i + 1] - beats[i].steps;
+    for (size_t i = downs.back() + 1; i < beats.size(); ++i)
+        place[i] = place[i - 1] + beats[i - 1].steps;
+    for (size_t i = 0; i < beats.size(); ++i)
+        if (kept[i])
+        {
+            if (i == pin)
+                out.pin = out.beats.size();
+            out.beats.push_back(beats[i]);
+            out.place.push_back(place[i]);
+        }
+    return out;
+}
+
+// Where beat `first` would be if it were as regular as the ones behind it, relative
+// to where it is. A grid that hangs on one beat inherits its error; this takes it out.
+// Follows the local tempo (Theil-Sen line through up to 16 beats).
+double timingError(const Pulse& pulse, size_t first)
+{
+    std::vector<double> x, y, slopes, at0;
+    for (size_t i = first; i < pulse.beats.size() && x.size() < 16; ++i)
+    {
+        x.push_back(pulse.place[i] - pulse.place[first]);
+        y.push_back(pulse.beats[i].src - pulse.beats[first].src);
+        const size_t k = x.size() - 1;
+        // A run at another tempo tells nothing about this beat
+        if (k > 0 && std::abs((y[k] - y[k - 1]) / pulse.interval - (x[k] - x[k - 1])) > 0.3 * (x[k] - x[k - 1]))
+        {
+            x.pop_back();
+            y.pop_back();
+            break;
+        }
+    }
+    if (x.size() < 5)
+        return 0.0;
+    for (size_t i = 0; i < x.size(); ++i)
+        for (size_t k = 0; k < i; ++k)
+            slopes.push_back((y[i] - y[k]) / (x[i] - x[k]));
+    const double slope = lowerMedian(slopes);
+    for (size_t i = 0; i < x.size(); ++i)
+        at0.push_back(y[i] - slope * x[i]);
+    return lowerMedian(at0);
+}
 
 // ============================================================
 //  Project grid: writing
@@ -692,33 +1078,141 @@ int writeTempoMap(std::vector<TempoPoint>& points, double beatQuarters, double r
     return static_cast<int>(points.size()) - 1;
 }
 
-// Signature of a bar that is `quarters` long: the normal one if it is a whole
-// number of normal bars, else its own.
-void setBarSignature(TempoPoint& p, double quarters, int num, int denom)
+// Signature for a bar of `quarters`: that of a normal bar if it is a whole number of
+// those, else its own.
+void setBarSignature(TempoPoint& p, double quarters, double normalQuarters, const Meter::Signature& normal)
 {
-    const double bars = quarters * denom / 4.0 / num;
-    p.num = num;
-    p.denom = denom;
-    if (quarters <= 0 || (bars > 0.5 && std::abs(bars - std::round(bars)) < 1e-6))
-        return;
-    for (int d : {denom, 8, 16, 32})
+    const double bars = quarters / normalQuarters;
+    const auto own = Meter::signatureFor(quarters, normal.denom);
+    const bool isNormal = own.num == 0 || (bars > 0.5 && std::abs(bars - std::round(bars)) < 1e-6);
+    p.num = isNormal ? normal.num : own.num;
+    p.denom = isNormal ? normal.denom : own.denom;
+}
+
+// Bars of the item in the project. factor: grid beats per detected beat. The user may
+// see half or twice the beat rate, but a bar still ends at the next downbeat: four
+// beats at half the BPM are a bar of 2/4.
+struct Bar
+{
+    double quarters = 4;
+    Meter::Signature signature{4, 4};
+    double factor = 1;
+    bool fits = true;       // false: the BPM has nothing to do with the beats
+};
+
+Bar barOf(const BeatData& data, double bpm)
+{
+    Bar bar;
+    const double written = Meter::quartersPerBar(data.timeSigNum, data.timeSigDenom);
+    const double factor = Meter::barFactor(bpm, data.beats, data.timeSigNum, data.timeSigDenom);
+    bar.fits = factor > 0;
+    bar.factor = bar.fits ? factor : 1.0;
+    bar.quarters = written * bar.factor;
+    bar.signature = bar.factor != 1.0 ? Meter::signatureFor(bar.quarters, data.timeSigDenom)
+                                      : Meter::Signature{data.timeSigNum, data.timeSigDenom};
+    return bar;
+}
+
+// A constant grid placed where most beats are, not on one of them.
+struct GridFit
+{
+    double origin = 0, interval = 0;    // line k is at origin + k * interval
+    long first = 0;                     // line of the first beat
+    long bar = 0;                       // the bar line nearest to the first downbeat
+    double at(long k) const { return origin + static_cast<double>(k) * interval; }
+};
+
+// perBar: detected beats per bar, 0 = unknown.
+GridFit fitGrid(const std::vector<Beat>& beats, double interval, long perBar)
+{
+    const size_t down = firstDownbeat(beats);
+    GridFit fit;
+    fit.origin = beats[down].time;
+    fit.interval = interval;
+    const size_t n = beats.size();
+    std::vector<double> phase;      // of every beat, -0.5 to 0.5 from the first downbeat's
+    for (const auto& b : beats)
     {
-        const double own = quarters * d / 4.0;
-        if (own > 0.5 && own < 64.5 && std::abs(own - std::round(own)) < 1e-6)
+        const double x = (b.time - fit.origin) / interval;
+        phase.push_back(x - std::round(x));
+    }
+    auto sorted = phase;
+    std::sort(sorted.begin(), sorted.end());
+    auto unrolled = [&](size_t i) { return i < n ? sorted[i] : sorted[i - n] + 1.0; };
+
+    // The 60 ms with the most beats; of nearly equal ones that nearest to the first downbeat
+    const double reach = std::min(0.030 / interval, 0.2);
+    std::vector<size_t> count(n);
+    for (size_t i = 0, end = 0; i < n; ++i)
+    {
+        while (end < i + n && unrolled(end) - unrolled(i) <= 2 * reach) ++end;
+        count[i] = end - i;
+    }
+    const size_t most = *std::max_element(count.begin(), count.end());
+    double centre = 0, best = 1e9;
+    for (size_t i = 0; i < n; ++i)
+    {
+        double c = unrolled(i + (count[i] - 1) / 2);
+        c -= std::round(c);
+        if (count[i] * 20 >= most * 19 && std::abs(c) < best)
         {
-            p.num = static_cast<int>(std::lround(own));
-            p.denom = d;
-            return;
+            best = std::abs(c);
+            centre = c;
         }
     }
+    auto distance = [&](size_t i)
+    {
+        const double d = phase[i] - centre;
+        return d - std::round(d);
+    };
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        std::vector<double> members;
+        for (size_t i = 0; i < n; ++i)
+            if (std::abs(distance(i)) <= reach)
+                members.push_back(distance(i));
+        if (!members.empty())
+            centre += lowerMedian(members);
+    }
+    fit.origin += centre * interval;
+    auto line = [&](size_t i) { return std::lround((beats[i].time - fit.origin) / interval); };
+    fit.first = line(0);
+    if (beats[0].time < fit.at(fit.first) - 0.25 * interval)    // no beat outside the grid
+        --fit.first;
+    fit.bar = line(down);
+    if (perBar < 2 || !beats[down].downbeat)
+        return fit;
+
+    // Most downbeats decide where the bars begin
+    std::vector<int> votes(static_cast<size_t>(perBar));
+    auto beatOfBar = [&](long k) { return static_cast<size_t>((k % perBar + perBar) % perBar); };
+    for (size_t i = 0; i < n; ++i)
+        if (beats[i].downbeat && std::abs(distance(i)) <= reach)
+            ++votes[beatOfBar(line(i))];
+    size_t winner = beatOfBar(fit.bar);
+    for (size_t v = 0; v < votes.size(); ++v)
+        if (votes[v] > votes[winner])
+            winner = v;
+    long shift = static_cast<long>(winner) - static_cast<long>(beatOfBar(fit.bar));
+    if (shift > perBar / 2) shift -= perBar;
+    if (shift < -perBar / 2) shift += perBar;
+    fit.bar += shift;
+    return fit;
+}
+
+long beatsPerBar(const BeatData& data)
+{
+    const double beats = Meter::quartersPerBar(data.timeSigNum, data.timeSigDenom)
+                       / Meter::quartersPerBeat(data.timeSigDenom);
+    return std::abs(beats - std::round(beats)) < 1e-6 ? std::lround(beats) : 0;
 }
 
 // Constant grid through a downbeat, extended back over `pickup` quarters so that
 // the beats before the downbeat are on it too.
 std::vector<TempoPoint> constantTempoPoints(double downbeat, double pickup, double beatQuarters,
-                                            double quarterBpm, int num, int denom)
+                                            double quarterBpm, const Bar& bar)
 {
-    const double barQuarters = Meter::quartersPerBar(num, denom);
+    const double barQuarters = bar.quarters;
     const double quarter = 60.0 / quarterBpm;
     // Nothing is before 0. Beat by beat: what is left still covers every audible beat
     while (pickup > 1e-6 && downbeat - pickup * quarter < -0.25 * beatQuarters * quarter)
@@ -730,10 +1224,10 @@ std::vector<TempoPoint> constantTempoPoints(double downbeat, double pickup, doub
     if (rest > 1e-6)
     {
         TempoPoint p{downbeat - pickup * quarter, rest};
-        setBarSignature(p, rest, num, denom);
+        setBarSignature(p, rest, barQuarters, bar.signature);
         points.push_back(p);
     }
-    points.push_back({downbeat - wholeBars * quarter, barQuarters, num, denom});
+    points.push_back({downbeat - wholeBars * quarter, barQuarters, bar.signature.num, bar.signature.denom});
     points.push_back({points.back().time + barQuarters * quarter, 0.0});
     return points;
 }
@@ -743,29 +1237,32 @@ std::vector<TempoPoint> constantTempoPoints(double downbeat, double pickup, doub
 // point or folding its tempo by an octave would shift the grid for the rest of
 // the map.
 std::vector<TempoPoint> variableTempoPoints(const std::vector<Beat>& beats, const BeatData& data,
-                                            bool perBar, double octave)
+                                            bool perBar, const Bar& bar)
 {
-    const int num = data.timeSigNum, denom = data.timeSigDenom;
-    const double perBeat = Meter::quartersPerBeat(denom) * octave;
+    const double perBeat = Meter::quartersPerBeat(data.timeSigDenom) * bar.factor;
 
     std::vector<TempoPoint> points;
     int curNum = 0, curDenom = 0;
+    double sinceBar = 0;        // quarters since the last written signature
     // sigBeats: beats until the next downbeat (0 = unknown), -1 = no bar starts here
-    auto add = [&](double time, int beatsToNext, int sigBeats, bool pickup)
+    auto add = [&](double time, int beatsToNext, int sigBeats)
     {
         TempoPoint p{time, beatsToNext * perBeat};
         if (sigBeats >= 0)
         {
-            // An octave slower, a normal bar is half of what the signature says
-            setBarSignature(p, octave < 1.0 && !pickup ? 0.0 : sigBeats * perBeat, num, denom);
-            if (p.num == curNum && p.denom == curDenom)
+            setBarSignature(p, sigBeats > 0 ? sigBeats * perBeat : bar.quarters, bar.quarters, bar.signature);
+            // The same meter goes on, unless the last bar was cut short
+            const double bars = curNum > 0 ? sinceBar * curDenom / 4.0 / curNum : 0.5;
+            if (p.num == curNum && p.denom == curDenom && std::abs(bars - std::round(bars)) < 1e-6)
                 p.num = p.denom = 0;
             else
             {
                 curNum = p.num;
                 curDenom = p.denom;
+                sinceBar = 0;
             }
         }
+        sinceBar += p.quarters;
         points.push_back(p);
     };
 
@@ -779,7 +1276,7 @@ std::vector<TempoPoint> variableTempoPoints(const std::vector<Beat>& beats, cons
         if (bars.front() > 0)
         {
             const int n = stepsBetween(beats, 0, bars.front());
-            add(beats.front().time, n, n, true);
+            add(beats.front().time, n, n);
         }
         for (size_t b = 0; b < bars.size(); ++b)
         {
@@ -788,7 +1285,7 @@ std::vector<TempoPoint> variableTempoPoints(const std::vector<Beat>& beats, cons
             if (to == bars[b])
                 break;  // the last beat is a downbeat: it only ends the last bar
             const int n = stepsBetween(beats, bars[b], to);
-            add(beats[bars[b]].time, n, lastBar ? 0 : n, false);
+            add(beats[bars[b]].time, n, lastBar ? 0 : n);
         }
     }
     else
@@ -801,7 +1298,7 @@ std::vector<TempoPoint> variableTempoPoints(const std::vector<Beat>& beats, cons
             int sigBeats = -1;
             if (i == 0 || beats[i].downbeat)
                 sigBeats = next < bars.size() ? stepsBetween(beats, i, bars[next]) : 0;
-            add(beats[i].time, beats[i].steps, sigBeats, i == 0 && !beats[i].downbeat);
+            add(beats[i].time, beats[i].steps, sigBeats);
         }
     }
     points.push_back({beats.back().time, 0.0});
@@ -861,30 +1358,75 @@ double SourceMap::toTimeline(double src) const
 //  Insert Stretch Markers
 // ============================================================
 
-// Straight has one grid for the whole item, which only fits beats played at its
-// tempo. Beats of a stretch in another tempo or at another metrical level (double
-// time, 3 against 2) are left out: one grid step for each of them would stretch the
-// audio there and move everything behind it. The beats at both ends of the stretch
-// stay. If the tempo does not fit the beats at all (typed by the user), it is meant
-// as the new tempo and every beat counts.
-static BeatData beatsAtTempo(const BeatData& data, double interval)
+// Project grid: beat n of the item goes to beat n of the grid, counted from one anchor.
+// Snapping every beat to its nearest line instead would drop or double beats as soon as
+// the item has drifted half a beat from the grid. lines gets the grid, with the anchor
+// at line 0.
+static Pulse gridPulse(const std::vector<Beat>& beats, const BeatData& data, const SourceMap& map,
+                       const ReaperActions::StretchParams& params, double median,
+                       std::optional<GridLines>& lines)
 {
-    BeatData result = data;
-    auto& beats = result.beats;
-    std::sort(beats.begin(), beats.end());
-    const std::vector<float> all = beats;
-    auto atTempo = [&](size_t i)    // the gap behind beat i
+    double anchorSrc = params.anchorSrc, anchorTime = params.anchorTime;
+    const double beatSrc = usualInterval(beats, median, params.bpm);
+    const double beatLen = beatSrc / map.playrate();
+    const auto audible = audibleBeats(data, map);
+    std::vector<double> steady;
+    for (size_t i = 0; i + 1 < audible.size(); ++i)
+        if (sameTempo((audible[i + 1].src - audible[i].src) / beatSrc))
+            steady.push_back(audible[i].time);
+
+    const bool ownAnchor = anchorTime < 0 && !audible.empty();
+    const Beat first = audible.empty() ? Beat{} : audible[firstDownbeat(audible)];
+    if (ownAnchor)
     {
-        return i + 1 < all.size()
-            && std::abs((static_cast<double>(all[i + 1]) - all[i]) / interval - 1.0) <= 0.25;
+        anchorSrc = first.src;
+        anchorTime = first.downbeat ? nearestBarLine(first.time) : GridLines(first.time, beatLen, steady).at(0);
+    }
+    const size_t anchor = beatAt(beats, anchorSrc);
+    lines.emplace(anchorTime, beatLen, steady);
+    if (ownAnchor)
+        if (auto followed = followedPulse(beats, map, anchor, beatSrc, *lines); !followed.beats.empty())
+            return followed;
+    auto pulse = countPulse(beats, beatSrc, false, anchor, &*lines);
+    if (!ownAnchor || !first.downbeat)
+        return pulse;
+
+    // The first downbeat may be the odd one out: go by most of them. shift: how many
+    // lines later than on its nearest bar line the first downbeat would be
+    std::vector<long> downs;
+    for (size_t i = 0; i < pulse.beats.size(); ++i)
+        if (pulse.beats[i].downbeat && isAudible(pulse.beats[i], map))
+            downs.push_back(std::lround(pulse.place[i]));
+    auto timeOf = [&](long line) { return lines->at(static_cast<double>(line)); };
+    auto onBars = [&](long shift)
+    {
+        return static_cast<long>(std::count_if(downs.begin(), downs.end(), [&](long n)
+        {
+            return timeOf(n + shift) > -kSameTime && lines->isBar(n + shift);
+        }));
     };
-    beats.clear();
-    for (size_t i = 0; i < all.size(); ++i)
-        if (atTempo(i) || (i > 0 && atTempo(i - 1)))
-            beats.push_back(all[i]);
-    if (beats.size() * 4 < all.size())
-        beats = all;
-    return result;
+    const int measure = measureAt(anchorTime + 1e-6);
+    const double barLen = barLineTime(measure + 1) - barLineTime(measure);
+    struct Candidate { double distance; long shift, count; };
+    std::vector<Candidate> candidates;
+    for (long shift = -64; shift <= 64; ++shift)
+        if (const double distance = std::abs(timeOf(shift) - first.time); distance < barLen)
+            candidates.push_back({distance, shift, onBars(shift)});
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
+    long most = 0;
+    for (const auto& c : candidates)
+        most = std::max(most, c.count);
+    const long margin = static_cast<long>(downs.size()) / 20;
+    if (most <= onBars(0) + margin)
+        return pulse;
+    for (const auto& c : candidates)    // of nearly equal ones the nearest
+        if (c.count + std::max(1L, margin) >= most)
+        {
+            lines.emplace(timeOf(c.shift), beatLen, steady);
+            return countPulse(beats, beatSrc, false, anchor, &*lines);
+        }
+    return pulse;
 }
 
 int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
@@ -921,10 +1463,23 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         while (interval < median / 1.5) interval *= 2.0;
     }
 
-    // Bars and Project grid follow the local tempo, Straight has one interval
-    const bool oneGrid = quantize == kStraight || (quantize == kBars && data.downbeats.size() < 2);
-    const auto beats = collectBeats(oneGrid && interval > 0 ? beatsAtTempo(data, interval) : data, map,
-        quantize == kOff ? 0.001 : quantize == kStraight ? interval * 0.5 : -1.0);
+    auto beats = collectBeats(data, map, quantize == kOff ? 0.001 : -1.0);
+    const bool bySteps = quantize == kStraight || quantize == kProjectGrid
+        || (quantize == kBars && std::count_if(beats.begin(), beats.end(),
+                                               [](const Beat& b) { return b.downbeat; }) < 2);
+    Pulse pulse;
+    if (bySteps && quantize != kProjectGrid)
+    {
+        pulse = countPulse(beats, interval, true);
+        beats = pulse.beats;
+    }
+
+    std::optional<GridLines> lines;
+    if (quantize == kProjectGrid)
+    {
+        pulse = gridPulse(beats, data, map, params, median > 0 ? median : interval, lines);
+        beats = pulse.beats;
+    }
 
     std::vector<double> target(beats.size());
     std::vector<size_t> bars;
@@ -937,31 +1492,9 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
 
     if (quantize == kProjectGrid)
     {
-        // Beat n of the item goes to beat n of the grid, counted from one anchor.
-        // Snapping every beat to its nearest line instead would drop or double
-        // beats as soon as the item has drifted half a beat from the grid.
-        const auto audible = audibleBeats(data, map);
-        double anchorSrc = params.anchorSrc, anchorTime = params.anchorTime;
-        const double beatLen = (median > 0 ? median : interval) / playrate;
-        if (anchorTime < 0 && !audible.empty())
-        {
-            const Beat& a = audible[firstDownbeat(audible)];
-            anchorSrc = a.src;
-            anchorTime = nearestBarLine(a.time);
-            if (!a.downbeat)
-            {
-                GridLines lines(a.time, beatLen);
-                anchorTime = lines.at(0);
-            }
-        }
-        size_t anchor = 0;
-        for (size_t i = 0; i < beats.size(); ++i)
-            if (std::abs(beats[i].src - anchorSrc) < std::abs(beats[anchor].src - anchorSrc))
-                anchor = i;
-
-        GridLines lines(anchorTime, beatLen);
+        const size_t anchor = pulse.pin;
         std::vector<double> snapped(beats.size());  // project time
-        snapped[anchor] = lines.at(0);
+        snapped[anchor] = lines->at(0);
         // Beats nobody hears continue at the speed of the nearest audible segment:
         // whatever the grid does out there must not bend the edges of the item
         auto continued = [&](size_t i, size_t nearIdx, size_t farIdx)
@@ -970,28 +1503,23 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
                 ? (snapped[nearIdx] - snapped[farIdx]) / (beats[nearIdx].time - beats[farIdx].time) : 1.0;
             return snapped[nearIdx] + (beats[i].time - beats[nearIdx].time) * speed;
         };
-        const auto steps = gridSteps(beats, median > 0 ? median : interval);
         const size_t none = beats.size();
         size_t edge = none, inner = none;
-        double n = 0;
         for (size_t i = anchor + 1; i < beats.size(); ++i)
         {
-            n += steps[i - 1];
             if (edge == none && beats[i].time > map.itemEnd() + kSameTime)
             {
                 edge = i - 1;
                 inner = i >= 2 ? i - 2 : none;
             }
-            snapped[i] = edge == none ? lines.at(n) : continued(i, edge, inner);
+            snapped[i] = edge == none ? lines->at(pulse.place[i]) : continued(i, edge, inner);
         }
-        n = 0;
         edge = inner = none;
         for (size_t i = anchor; i-- > 0;)
         {
-            n -= steps[i];
             if (edge == none)
             {
-                snapped[i] = lines.at(n);
+                snapped[i] = lines->at(pulse.place[i]);
                 // Before the anchor the project may still run at another tempo
                 const double ratio = (snapped[i + 1] - snapped[i]) / (beats[i + 1].time - beats[i].time);
                 if (beats[i].time < map.itemStart() - kSameTime || ratio < 0.8 || ratio > 1.25)
@@ -1006,7 +1534,7 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         for (size_t i = 0; i < beats.size(); ++i)
             target[i] = (snapped[i] - itemPos) * playrate + takeOffset;
     }
-    else if (quantize == kBars && bars.size() >= 2)
+    else if (quantize == kBars && !bySteps)
     {
         // Downbeats are anchors, the beats between them are spaced evenly. The
         // number of beats comes from the bar itself - it need not match the
@@ -1027,11 +1555,10 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         for (size_t i = bars.back() + 1; i < beats.size(); ++i)
             target[i] = target[i - 1] + beats[i - 1].steps * lastInterval;
     }
-    else if (quantize == kStraight || quantize == kBars)
+    else if (bySteps)
     {
-        // One continuous mathematical grid. Beats get their grid index by local
-        // gap rounding (no drift). The anchor is the first AUDIBLE marker, so
-        // the audible part of a trimmed item starts where it was.
+        // One continuous mathematical grid. It starts at the first AUDIBLE marker, so
+        // the audible part of a trimmed item stays where it was
         size_t anchor = beats.size();
         for (size_t i = 0; i < beats.size(); ++i)
         {
@@ -1040,21 +1567,12 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
             if (anchor == beats.size() || beats[anchor].src < takeOffset - 0.001)
                 anchor = i;
         }
-        // moved: how far the last beat is from where it was. Across a long stretch
-        // without beats at this tempo the grid line is taken that keeps the audio
-        // behind it nearest to its place: whole beats fit exactly, anything else
-        // is spread over the stretch.
-        auto gridBeats = [&](double gap, double moved)
+        if (anchor < beats.size())
         {
-            const double n = gap / interval;
-            return std::max(1.0, std::round(n >= 8 ? n - moved / interval : n));
-        };
-        for (size_t i = anchor + 1; i < beats.size(); ++i)
-            target[i] = target[i - 1]
-                + interval * gridBeats(beats[i].src - beats[i - 1].src, target[i - 1] - beats[i - 1].src);
-        for (size_t i = std::min(anchor, beats.size()); i-- > 0 && anchor < beats.size();)
-            target[i] = target[i + 1]
-                - interval * gridBeats(beats[i + 1].src - beats[i].src, beats[i + 1].src - target[i + 1]);
+            const double start = beats[anchor].src + timingError(pulse, anchor);
+            for (size_t i = 0; i < beats.size(); ++i)
+                target[i] = start + (pulse.place[i] - pulse.place[anchor]) * interval;
+        }
     }
 
     struct Marker { double src, dst; };
@@ -1127,21 +1645,31 @@ int ReaperActions::insertTempoMap(MediaItem_Take* take, MediaItem* item,
         return 0;
 
     // Everything is computed BEFORE the project is touched
-    const double octave = Meter::octaveFactor(bpm, data.beats);
-    const double beatQuarters = Meter::quartersPerBeat(data.timeSigDenom) * octave;
+    const Bar bar = barOf(data, bpm);
+    const double beatQuarters = Meter::quartersPerBeat(data.timeSigDenom) * bar.factor;
     const double quarterBpm = Meter::toQuarterBpm(bpm, data.timeSigDenom) * map.playrate();
     std::vector<TempoPoint> points;
     // Less than a bar without a downbeat: a constant grid continues to the next one
     const int toDownbeat = beats.front().toDownbeat;
     if (mode != kConstant && beats.size() >= 2 && toDownbeat == 0)
-        points = variableTempoPoints(beats, data, mode == kVariableBars, octave);
+        points = variableTempoPoints(beats, data, mode == kVariableBars, bar);
     if (points.size() < 2)
     {
-        const size_t down = firstDownbeat(beats);
-        points = constantTempoPoints(
-            beats[down].time + toDownbeat * beatQuarters * 60.0 / quarterBpm,
-            (stepsBetween(beats, 0, down) + toDownbeat) * beatQuarters, beatQuarters,
-            quarterBpm, data.timeSigNum, data.timeSigDenom);
+        // The first beat need not be on a line: the lines are where most beats are
+        const double interval = beatQuarters * 60.0 / quarterBpm;
+        const long perBar = beatsPerBar(data);
+        double down = beats[firstDownbeat(beats)].time + toDownbeat * interval;
+        double pickup = stepsBetween(beats, 0, firstDownbeat(beats)) + toDownbeat;
+        if (bar.fits)
+        {
+            const auto fit = fitGrid(beats, interval, perBar);
+            long line = fit.bar + toDownbeat;
+            while (perBar > 0 && line - perBar >= fit.first) line -= perBar;
+            while (perBar > 0 && line < fit.first) line += perBar;
+            down = fit.at(line);
+            pickup = static_cast<double>(std::max(0L, line - fit.first));
+        }
+        points = constantTempoPoints(down, pickup * beatQuarters, beatQuarters, quarterBpm, bar);
     }
     if (!validPoints(points))
         return -1;
@@ -1211,7 +1739,13 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
             const auto beats = audibleBeats(data, map);
             if (!beats.empty())
             {
-                const double down = beats[firstDownbeat(beats)].time;
+                // Where most beats fit, not where the first downbeat happens to be
+                double down = beats[firstDownbeat(beats)].time;
+                if (const Bar meter = barOf(data, bpm); meter.fits)
+                {
+                    const auto fit = fitGrid(beats, 60.0 / bpm * meter.factor / rate, beatsPerBar(data));
+                    down = fit.at(fit.bar);
+                }
                 const double beatLen = 60.0 / targetQuarterBpm;
                 double bar = nearestBarLine(down);
                 double pos = map.itemStart() + (bar - down);
@@ -1266,31 +1800,42 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
     if (refBeats.empty() || beats.empty() || rate < 0.25 || rate > 4.0)
         return 0;
 
+    // Both items count from their first audible downbeats. The grid goes where the
+    // reference's one belongs, judged by the beats behind it
     const size_t refDown = firstDownbeat(refBeats), down = firstDownbeat(beats);
-    const double downTime = refBeats[refDown].time;
+    const SourceMap map(take, item, true);
+    auto countFrom = [](const std::vector<Beat>& all, const BeatData& source, double shownBpm, double src)
+    {
+        const double beat = usualInterval(all, Meter::medianInterval(source.beats), shownBpm);
+        return countPulse(all, beat, false, beatAt(all, src));
+    };
+    const auto refPulse = countFrom(collectBeats(ref, refMap, -1), ref, ref.tempo, refBeats[refDown].src);
+    const auto pulse = countFrom(collectBeats(data, map, -1), data, bpm, beats[down].src);
+    const double downTime = refBeats[refDown].time + timingError(refPulse, refPulse.pin) / refMap.playrate();
+    const double downSrc = beats[down].src + timingError(pulse, pulse.pin);
+
+    const Bar bar = barOf(ref, ref.tempo);
     const double quarterBpm = Meter::toQuarterBpm(effectiveBpm, ref.timeSigDenom);
     const double beatLen = 60.0 / effectiveBpm;
-    const double barLen = Meter::quartersPerBar(ref.timeSigNum, ref.timeSigDenom) * 60.0 / quarterBpm;
+    const double barLen = bar.quarters * 60.0 / quarterBpm;
 
-    // Beats before the common downbeat and behind it, counted in displayed beats
-    const double refOctave = Meter::octaveFactor(ref.tempo, ref.beats);
+    // Grid beats before the common downbeat and from it to the end, in displayed beats
     const double octave = Meter::octaveFactor(bpm, data.beats);
-    const double pickup = std::max(stepsBetween(refBeats, 0, refDown) * refOctave,
-                                   stepsBetween(beats, 0, down) * octave);
-    auto gridBeatsBehind = [](const std::vector<Beat>& all, size_t from, const BeatData& source)
+    auto gridBeats = [](const Pulse& p, const SourceMap& m, bool behind)
     {
-        const auto steps = gridSteps(all, Meter::medianInterval(source.beats));
-        double n = 1;
-        for (size_t i = from; i < steps.size(); ++i)
-            n += steps[i];
-        return n;
+        double n = 0;
+        for (size_t i = 0; i < p.beats.size(); ++i)
+            if (isAudible(p.beats[i], m))
+                n = std::max(n, p.place[i] * (behind ? 1 : -1));
+        return std::ceil(n - 1e-6) + (behind ? 1 : 0);
     };
-    const double behind = std::max(gridBeatsBehind(refBeats, refDown, ref) * refOctave,
-                                   gridBeatsBehind(beats, down, data) * octave);
+    const double pickup = std::max(gridBeats(refPulse, refMap, false) * bar.factor,
+                                   gridBeats(pulse, map, false) * octave);
+    const double behind = std::max(gridBeats(refPulse, refMap, true) * bar.factor,
+                                   gridBeats(pulse, map, true) * octave);
 
     const double quartersPerBeat = Meter::quartersPerBeat(ref.timeSigDenom);
-    auto points = constantTempoPoints(downTime, pickup * quartersPerBeat, quartersPerBeat, quarterBpm,
-                                      ref.timeSigNum, ref.timeSigDenom);
+    auto points = constantTempoPoints(downTime, pickup * quartersPerBeat, quartersPerBeat, quarterBpm, bar);
     if (!validPoints(points))
         return 0;
 
@@ -1309,7 +1854,7 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
         // Slave position that puts its first downbeat on the reference's. The item
         // cannot start before 0: a small deficit is left to the stretch markers,
         // a larger one means starting whole bars later.
-        double pos = downTime - (beats[down].src - GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")) / rate;
+        double pos = downTime - (downSrc - GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")) / rate;
         int barsLater = 0;
         if (pos < 0 && pos > -0.25 * beatLen)
             pos = 0;

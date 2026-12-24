@@ -168,6 +168,13 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 return fail(Level::kError, "No tempo markers inserted - no beats inside the item");
             result.level = Level::kSuccess;
             result.message = format("Inserted %d tempo marker%s", result.count, result.count == 1 ? "" : "s");
+            if (options.tempoMode == ReaperActions::kConstant && data.beats.size() > 1
+                && Meter::barFactor(bpm, data.beats, data.timeSigNum, data.timeSigDenom) == 0)
+            {
+                result.level = Level::kWarning;
+                result.message = format("Grid set to %.1f BPM, but the item's bars do not fit it. Check the BPM.",
+                                        played);
+            }
             break;
         }
 
