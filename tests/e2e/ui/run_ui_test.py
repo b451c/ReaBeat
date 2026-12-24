@@ -52,9 +52,16 @@ def snapshot_checks(out):
             r, g, b = img.getpixel((int(x), int(y)))
             return r > 150 and 110 < g < 200 and b < 120 and r > g > b
 
+        # Gold is the next step: Detect without a result, Apply with one
         for control in ("detect", "apply"):
             rect = state.get(control, "-")
             if rect == "-" or (control == "detect" and state.get("detectEnabled") == "0"):  # disabled = gray
+                continue
+            if control == "detect" and state.get("detected") == "1":
+                x, y, w, h = (float(v) * zoom for v in rect.split(","))
+                gray = not any(gold(x + w * f, y + 4) for f in (0.1, 0.5, 0.9))
+                ok &= gray
+                lines.append("%s  %s: Detect is gray next to a result" % ("PASS" if gray else "FAIL", name[:-10]))
                 continue
             x, y, w, h = (float(v) * zoom for v in rect.split(","))
             inner = [(x + w * f, y + 4) for f in (0.1, 0.5, 0.9)] + [(x + w * f, y + h - 4) for f in (0.1, 0.5, 0.9)]

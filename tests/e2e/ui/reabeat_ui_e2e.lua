@@ -242,6 +242,10 @@ local function main()
   local c, p = nums(s.client), nums(s.peer)
   check("docked content covers the client area", math.abs(p[1] - c[1]) <= 1 and math.abs(p[2] - c[2]) <= 1, s.peer .. " vs " .. s.client)
   if detect() then
+    if state().edited == "1" then  -- asks before it replaces edited beats; not the point here
+      clickOn("detect"); clickOn("detect")
+      waitFor(function() return state().detecting == "0" end, 60)
+    end
     local r = reveal("tempomap")
     check("docked: stretch mode still selected", state().mode == "2", state().mode)
     local pt = r and points(r)[1]

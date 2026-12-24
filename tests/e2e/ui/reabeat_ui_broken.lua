@@ -1,6 +1,6 @@
 -- ReaBeat UI test 3: something ReaBeat needs is missing (ONNX Runtime, model
 -- and network). The window must open, say what is wrong and never crash.
---   --set EXPECT_STATUS=text      must appear in the status line
+--   --set EXPECT_STATUS=text      must appear in the status line and in the empty window
 --   --set EXPECT_BUTTON=text      Detect button afterwards
 --   --set EXPECT_ENABLED=0|1
 
@@ -25,5 +25,9 @@ U.run(function()
   U.clickOn("detect")
   U.sleep(1)
   check("a click changes nothing for the worse", U.waitFor(failedAsExpected, 60) and state().detected == "0", report())
+  local s = state()
+  check("the empty window explains it", s.emptyErrorText:find(STATUS, 1, true) ~= nil and s.emptyText ~= "" and s.emptyText ~= "-",
+        s.emptyErrorText .. " / " .. s.emptyText)
+  U.checkLayout("broken", s)
   U.snapshot("broken")
 end)

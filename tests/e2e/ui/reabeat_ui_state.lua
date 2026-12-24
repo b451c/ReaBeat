@@ -1,6 +1,6 @@
 -- ReaBeat UI test 2: what the window remembers and hands to REAPER. Exact BPM,
--- time signature, undo, cancelled detections, item switches, the match target,
--- and the layout of the four actions at every UI scale.
+-- time signature, undo, cancelled and repeated detections, item switches, the
+-- BEATS | MARKERS switch, the match target. The layout has its own test.
 -- Run with --bpm 119.97 --seconds 24: the BPM field then shows a rounded value.
 
 local U = dofile(os.getenv("REABEAT_E2E_DIR") .. "/ui_lib.lua")
@@ -31,10 +31,14 @@ local function exactBpm()
 
   clickOn("half")
   check("/2 halves the exact value", near(state().bpmExact, d / 2), state().bpmExact .. " wanted " .. d / 2)
-  check("'was' hint appears", state().hintText == "(was " .. shown .. ")", state().hintText)
+  check("the detected BPM is shown next to it", state().bpmHintText == "detected: " .. shown .. " BPM", state().bpmHintText)
+  U.selectOnly(nil); U.selectOnly(reaper.GetTrackMediaItem(reaper.GetTrack(0, 1), 0))
+  check("also after selecting the item again", state().bpmHintText == "detected: " .. shown .. " BPM", state().bpmHintText)
   clickOn("double")
-  check("x2 brings it back", near(state().bpmExact, d) and state().hintText == "-", state().bpmExact)
+  check("x2 brings it back", near(state().bpmExact, d) and state().bpmHintText == "", state().bpmExact)
 
+  typeBpm("bpm", "128")
+  check("a typed number is shown with one decimal", state().bpmText == "128.0" and near(state().bpmExact, 128, 0), state().bpmText)
   typeBpm("bpm", shown)
   check("typing the shown number counts", near(state().bpmExact, shown, 0), state().bpmExact)
   setMode("tempomap", "1"); clickOn("apply")
@@ -53,7 +57,7 @@ local function exactBpm()
   clickOn("bpm"); keys(ALL .. "961"); clickOn("apply")
   check("961 BPM is refused", reaper.CountTempoTimeSigMarkers(0) == n and state().status:find("960") ~= nil, state().status)
   typeBpm("bpm", "960")
-  check("960 BPM is accepted", near(state().bpmExact, 960, 0), state().bpmExact)
+  check("960 BPM is accepted", near(state().bpmExact, 960, 0), state().bpmExact .. " shown " .. state().bpmText .. ", hit " .. state().hit)
   typeBpm("bpm", shown)
 
   -- Undo in beat mode: the Apply, but never somebody else's edit
@@ -77,12 +81,23 @@ local function meterAndUndo(item)
   check("Auto is the choice, the detected meter is shown", s0.meterId == "1" and s0.meterText:find("^%d+/%d+ $"), s0.meterText)
 
   local t = nums(s0.firstBeats)[4]
+  keys("n")
+  check("N without gaps says so", state().status == "No gaps between beats" and state().gapText == "-", state().status)
   clickWave(t, 2)
   check("right click deletes a beat", tonumber(state().beats) == beats - 1, state().beats)
+  check("the gap is counted", state().gapText == "1 gap - press N", state().gapText)
+  check("the gestures are listed", state().helpText:find("^Double%-click: add beat") ~= nil, state().helpText)
+  local r, v = rect(s0.wave), nums(s0.view)
+  click(r.x + (nums(s0.firstBeats)[2] - v[1]) / v[2] * r.w, r.y + r.h * 0.4, 1, 0)
   keys("n")
   local view = state().view
   check("N zooms to the gap", view ~= s0.view, view)
 
+  combo("meter", 5)
+  local h = state()
+  check("6/8: the hint says what REAPER gets", h.bpmHintText == string.format("= %.1f BPM in quarter notes", h.bpmExact * 1.5),
+        h.bpmHintText)
+  keys(UNDO)
   combo("meter", 3)
   local s = state()
   check("3/4: other bars", s.meterId == "3" and tonumber(s.downbeats) > bars, s.downbeats .. " bars, was " .. bars)
@@ -117,8 +132,15 @@ local function cancelKeepsWork()
     return s.detected == "1" and s.beats == s0.beats and s.downbeats == s0.downbeats
        and s.bpmExact == s0.bpmExact and s.meterId == s0.meterId
   end
+  -- Edits are at stake: the first click only asks
   clickOn("detect")
-  check("re-detection starts", state().detecting == "1")
+  local s = state()
+  check("edited beats: Detect asks first", s.detecting == "0" and s.detectText == "Discard edits?"
+        and s.status:find("Click again to continue", 1, true) ~= nil and s.edited == "1", s.detectText .. " / " .. s.status)
+  sleep(5)
+  check("and takes the question back", state().detectText == "Detect Beats" and state().status == "", state().status)
+  clickOn("detect"); clickOn("detect")
+  check("second click: re-detection starts", state().detecting == "1", state().detectText)
   clickOn("detect")
   waitFor(function() return state().detecting == "0" end, 60)
   check("cancel keeps all edits", same(state()) and state().status == "Detection cancelled",
@@ -130,13 +152,50 @@ local function cancelKeepsWork()
   reaper.Main_OnCommand(40100, 0); sleep(0.5)  -- Item: Set all media offline
   local ok, err = os.rename(U.WAV, U.WAV .. ".away")
   if check("(file taken away)", ok, err) then
-    clickOn("detect")
+    clickOn("detect"); clickOn("detect")
     waitFor(function() return state().detecting == "0" end, 60)
     os.rename(U.WAV .. ".away", U.WAV)
     check("failed detection keeps all edits", same(state()), state().status)
-    check("and says why", state().status ~= "(cached)" and state().status ~= "", state().status)
+    check("and says why", not state().status:find("^Earlier result") and state().status ~= "", state().status)
   end
   reaper.Main_OnCommand(40101, 0); sleep(0.5)  -- Item: Set all media online
+
+  -- Detecting again replaces the edits; the undo key brings them back
+  clickOn("detect"); clickOn("detect")
+  waitFor(function() return state().detecting == "0" end, 60)
+  s = state()
+  check("detected again: fresh beats", s.edited == "0" and s.beats ~= s0.beats and s.status:find("BPM") ~= nil, s.beats .. " " .. s.status)
+  keys(UNDO)
+  check("undo key: the edited beats are back", same(state()) and state().edited == "1", state().beats .. " of " .. s0.beats .. " " .. state().status)
+  keys(REDO)
+  check("redo key: the new detection", state().beats == s.beats and state().edited == "0", state().beats .. " " .. state().status)
+  keys(UNDO)
+  check("undo key again", same(state()), state().status)
+end
+
+-- The switch in the corner of the waveform
+local function switch(a)
+  local take = reaper.GetActiveTake(a)
+  local function press(part)
+    local r = rect(state()[part])
+    click(r.x + r.w / 2, r.y + r.h / 2); sleep(0.3)
+  end
+  local n, cursor = reaper.GetTakeNumStretchMarkers(take), reaper.GetCursorPosition()
+  check("the take has markers: the switch is there", state().switchBeats ~= "-" and state().markerMode == "1", state().switchBeats)
+  press("switchBeats")
+  local s = state()
+  check("BEATS: beat mode, help for beats, REAPER untouched", s.markerMode == "0" and s.helpText:find("add beat") ~= nil
+        and reaper.GetTakeNumStretchMarkers(take) == n and reaper.GetCursorPosition() == cursor, s.markerMode .. " " .. s.helpText)
+  sleep(1.5)
+  check("it stays in beat mode", state().markerMode == "0")
+  clickWave(nums(s.firstBeats)[4], 2)
+  check("beats can be edited now", tonumber(state().beats) == tonumber(s.beats) - 1, state().beats)
+  press("switchMarkers")
+  check("MARKERS: marker mode, help for markers", state().markerMode == "1" and state().helpText:find("add marker") ~= nil, state().helpText)
+  press("switchBeats")
+  clickOn("apply"); sleep(0.4)
+  check("Apply from BEATS replaces the markers", state().markerMode == "1" and reaper.GetTakeNumStretchMarkers(take) > 10,
+        reaper.GetTakeNumStretchMarkers(take) .. " markers, " .. state().status)
 end
 
 local function markerModePerItem(a, b)
@@ -157,6 +216,7 @@ local function markerModePerItem(a, b)
   combo("meter", 3)
   check("a meter change stays in marker mode", state().markerMode == "1")
   combo("meter", 1)
+  switch(a)
   U.selectOnly(b)
   check("other item: no result yet", state().detected == "0" and state().markerMode == "0")
   U.selectOnly(a)
@@ -172,7 +232,7 @@ local function target(a, b)
   typeBpm("target", "100")
   reaper.SetCurrentBPM(0, 110, false); undoPoint("Tempo"); sleep(0.6)
   local s = state()
-  check("a typed target stays", s.targetTyped == "1" and near(s.targetExact, 100, 0) and s.targetText == "100", s.targetText)
+  check("a typed target stays", s.targetTyped == "1" and near(s.targetExact, 100, 0) and s.targetText == "100.0", s.targetText)
   check("while the label follows", s.matchTo == "Project (110.0 BPM)", s.matchTo)
   clickOn("apply")
   check("typed target reaches the action", near(state().ranTarget, 100, 0), state().ranTarget .. " " .. state().status)
@@ -199,23 +259,34 @@ local function target(a, b)
   s = state()
   check("tempo map: target is the tempo at the item", near(s.targetExact, 80) and s.matchTo == "Project (80.0 BPM)",
         s.matchTo .. " target " .. s.targetExact)
+
+  -- 120 BPM at the project start, 97 where the item is: shown AND used
+  reaper.SetTempoTimeSigMarker(0, 0, 0, -1, -1, 120, 0, 0, false)
+  reaper.SetTempoTimeSigMarker(0, 1, 8, -1, -1, 97, 0, 0, false)
+  reaper.UpdateTimeline(); undoPoint("Tempo map"); sleep(0.6)
+  s = state()
+  check("120 at 0, 97 at the item: 97 is shown", near(s.targetExact, 97) and s.matchTo == "Project (97.0 BPM)" and s.targetText == "97.0",
+        s.matchTo .. " target " .. s.targetText)
+  local itemBpm = tonumber(s.bpmExact)
+  clickOn("apply"); sleep(0.3)
+  local rate = reaper.GetMediaItemTakeInfo_Value(reaper.GetActiveTake(a), "D_PLAYRATE")
+  check("and Apply uses 97", near(rate, 97 / itemBpm, 1e-4), rate .. " wanted 97 / " .. itemBpm .. " " .. state().status)
+  keys(UNDO)
+
+  -- One tempo for a project that has a map would destroy the map
+  clickOn("setsession"); sleep(0.3)
+  local _, _, _, _, second = reaper.GetTempoTimeSigMarker(0, 1)
+  check("Set project tempo refuses with a tempo map", state().status == "Project has a tempo map - use Insert Tempo Map instead"
+        and reaper.CountTempoTimeSigMarkers(0) == 2 and near(second, 97, 1e-6), state().status)
 end
 
-local LONG = "120 markers, but the session tempo (120) is not the item's (100) - insert a tempo map first - looped item: first pass only"
-local function layout()
-  for _, pct in ipairs({ 100, 125, 150, 200 }) do
-    reaper.ReaBeat_Test_UiSetScale(pct); sleep(0.4)
-    for _, m in ipairs({ { "match", "0" }, { "tempomap", "1" }, { "stretch", "2" }, { "click", "3" } }) do
-      local tag = pct .. "% " .. m[1]
-      if check(tag .. " selected", setMode(m[1], m[2]), state().hit) then
-        reaper.ReaBeat_Test_UiStatus(LONG)
-        local s = state()
-        U.checkNoOverlap(tag, s)
-      end
-      U.snapshot("layout-" .. pct .. "-" .. m[1])
-      if pct == 100 then U.snapshot("zoom2-" .. m[1], 2) end  -- as for a Retina screen
-    end
-  end
+-- A choice is kept for the next REAPER session
+local function remembered()
+  local function saved(key) return reaper.GetExtState("ReaBeat", key) end
+  setMode("stretch", "2"); combo("quantize", 3); combo("density", 2); combo("quality", 2)
+  setMode("tempomap", "1"); combo("tempomode", 2)
+  check("choices are saved", saved("action") == "1" and saved("quantize") == "3" and saved("markers") == "2"
+        and saved("stretchmode") == "2" and saved("tempomode") == "2", state().choices)
 end
 
 U.run(function()
@@ -232,6 +303,5 @@ U.run(function()
   cancelKeepsWork()
   markerModePerItem(a, b)
   target(a, b)
-  U.selectOnly(a)
-  layout()
+  remembered()
 end)

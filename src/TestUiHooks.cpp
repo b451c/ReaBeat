@@ -6,7 +6,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+
+#if JUCE_MAC
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 
 bool uiTestHooksRequested()
 {
@@ -67,17 +73,25 @@ struct UiTestAccess
     static std::vector<Control> controls(MC& mc)
     {
         return {
-            {"title", &mc.titleLabel}, {"support", &mc.supportButton}, {"detect", &mc.detectButton},
-            {"wave", &mc.waveformView}, {"half", &mc.bpmHalfBtn}, {"bpm", &mc.bpmEditor},
+            {"title", &mc.titleLabel}, {"version", &mc.versionLabel}, {"options", &mc.optionsButton},
+            {"support", &mc.supportButton}, {"sourceRect", &mc.sourceLabel}, {"detect", &mc.detectButton},
+            {"progress", mc.progressBar.get()}, {"progressRect", &mc.progressLabel},
+            {"emptyError", &mc.emptyErrorLabel}, {"empty", &mc.emptyLabel},
+            {"wave", &mc.waveformView}, {"help", &mc.helpLabel}, {"gaps", &mc.gapLabel},
+            {"bpmLabel", &mc.bpmLabel}, {"half", &mc.bpmHalfBtn}, {"bpm", &mc.bpmEditor},
             {"double", &mc.bpmDoubleBtn}, {"setsession", &mc.setSessionTempoBtn},
             {"metronome", &mc.metronomeBtn}, {"timesig", &mc.timeSigCombo},
-            {"match", &mc.matchTempoRadio}, {"matchref", &mc.matchRefCombo}, {"target", &mc.targetBpmEditor},
-            {"align", &mc.alignCheckbox},
-            {"tempomap", &mc.tempoMapRadio}, {"tempomode", &mc.tempoMapModeCombo},
-            {"stretch", &mc.stretchRadio}, {"density", &mc.markerModeCombo}, {"quantize", &mc.quantizeCombo},
-            {"strength", &mc.strengthSlider}, {"quality", &mc.stretchQualityCombo},
-            {"click", &mc.clickTrackRadio}, {"hint", &mc.clickTrackHint},
-            {"apply", &mc.applyButton}, {"statusRect", &mc.statusLabel}, {"tooltips", &mc.tooltipCheckbox},
+            {"beatCount", &mc.beatCountLabel}, {"confidence", &mc.confidenceLabel}, {"bpmHint", &mc.bpmHintLabel},
+            {"match", &mc.matchTempoRadio}, {"matchLabel", &mc.matchRefLabel}, {"matchref", &mc.matchRefCombo},
+            {"targetLabel", &mc.targetBpmLabel}, {"target", &mc.targetBpmEditor},
+            {"align", &mc.alignCheckbox}, {"refNote", &mc.refNoteLabel},
+            {"tempomap", &mc.tempoMapRadio}, {"tempoLabel", &mc.tempoModeLabel}, {"tempomode", &mc.tempoMapModeCombo},
+            {"stretch", &mc.stretchRadio}, {"densityLabel", &mc.markerModeLabel}, {"density", &mc.markerModeCombo},
+            {"quantizeLabel", &mc.quantizeLabel}, {"quantize", &mc.quantizeCombo},
+            {"strengthLabel", &mc.strengthLabel}, {"strength", &mc.strengthSlider},
+            {"qualityLabel", &mc.stretchQualityLabel}, {"quality", &mc.stretchQualityCombo},
+            {"click", &mc.clickTrackRadio}, {"hint", &mc.hintLabel},
+            {"apply", &mc.applyButton}, {"statusRect", &mc.statusLabel},
         };
     }
 
@@ -101,6 +115,94 @@ struct UiTestAccess
         return r.isEmpty() ? juce::String("-") : rect(r);
     }
 
+    // For comparing: no spaces, and ligatures (one glyph for "fi") on both sides
+    static juce::String letters(const juce::String& s)
+    {
+        return s.removeCharacters(" \t\r\n").replace("ff", "f").replace("fi", "f").replace("fl", "f");
+    }
+
+    // Would this text be cut, or squeezed more than its label allows? Asks JUCE
+    // to set it into the same box as when painting, and reads back the letters.
+    static bool fits(const juce::String& text, const juce::Font& font, juce::Rectangle<int> box, float minScale)
+    {
+        const int lines = std::max(1, static_cast<int>(static_cast<float>(box.getHeight()) / font.getHeight()));
+        if (lines == 1)
+            return juce::GlyphArrangement::getStringWidth(font, text.trimEnd()) * (minScale > 0 ? minScale : 1.0f)
+                   <= static_cast<float>(box.getWidth()) + 0.5f && static_cast<float>(box.getHeight()) + 1.5f >= font.getHeight();
+        juce::GlyphArrangement ga;
+        ga.addFittedText(font, text, 0, 0, static_cast<float>(box.getWidth()), static_cast<float>(box.getHeight()),
+                         juce::Justification::topLeft, lines, minScale);
+        juce::String set;
+        for (auto& glyph : ga) set << juce::String::charToString(glyph.getCharacter());
+        return letters(set) == letters(text)
+            && ga.getBoundingBox(0, -1, false).getHeight() <= static_cast<float>(box.getHeight()) + 1.5f;
+    }
+
+    static bool textFits(MC& mc, const juce::Component& c)
+    {
+        auto labelFits = [](const juce::Label& l)
+        {
+            return l.getText().isEmpty()
+                || fits(l.getText(), l.getFont(), l.getBorderSize().subtractedFrom(l.getLocalBounds()), l.getMinimumHorizontalScale());
+        };
+        if (auto* label = dynamic_cast<const juce::Label*>(&c)) return labelFits(*label);
+        if (auto* b = dynamic_cast<const juce::TextButton*>(&c))
+            return fits(b->getButtonText(), mc.lookAndFeel_.getTextButtonFont(const_cast<juce::TextButton&>(*b), b->getHeight()),
+                        b->getLocalBounds().reduced(4, 0), 1.0f);
+        if (auto* t = dynamic_cast<const juce::ToggleButton*>(&c))
+            return fits(t->getButtonText(), juce::FontOptions(15.0f), t->getLocalBounds().withTrimmedLeft(24), 1.0f);
+        if (auto* e = dynamic_cast<const juce::TextEditor*>(&c))
+            return fits(e->getText(), e->getFont(), e->getLocalBounds().reduced(2), 1.0f);
+        for (auto* child : c.getChildren())  // the text part of a list or a slider
+            if (auto* label = dynamic_cast<const juce::Label*>(child); label && !labelFits(*label)) return false;
+        return true;
+    }
+
+    // Entries of a list, "|" between them, "(off)" after a disabled one
+    static juce::String entries(const juce::ComboBox& combo)
+    {
+        juce::String s;
+        for (int i = 0; i < combo.getNumItems(); ++i)
+            s << (i ? "|" : "") << combo.getItemText(i) << (combo.isItemEnabled(combo.getItemId(i)) ? "" : " (off)");
+        return s;
+    }
+
+    static juce::String part(MC& mc, bool markers)
+    {
+        const auto r = mc.waveformView.switchPart(markers);
+        if (r.isEmpty() || !mc.waveformView.isShowing()) return "-";
+        const float scale = painted(mc, mc.waveformView).getWidth() / static_cast<float>(mc.waveformView.getWidth());
+        return rect(r.toFloat() * scale + painted(mc, mc.waveformView).getPosition());
+    }
+
+    // Smallest client size the window accepts, as the system sees it
+    static juce::String minSize(HWND hwnd)
+    {
+        RECT c{}, o{};
+        GetClientRect(hwnd, &c);
+        GetWindowRect(hwnd, &o);
+        long w = 0, h = 0;
+#if JUCE_MAC
+        auto send = [](void* obj, const char* sel)
+        { return reinterpret_cast<void* (*)(void*, SEL)>(objc_msgSend)(obj, sel_registerName(sel)); };
+        if (void* window = send(hwnd, "window"))
+        {
+            // As a drag of the window's edge does: AppKit asks for minSize
+            struct Size { double w, h; };
+            const auto size = reinterpret_cast<Size (*)(void*, SEL)>(objc_msgSend)(window, sel_registerName("minSize"));
+            w = std::lround(size.w);
+            h = std::lround(size.h);
+        }
+#else
+        MINMAXINFO info{};
+        SendMessage(hwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&info));
+        w = info.ptMinTrackSize.x;
+        h = info.ptMinTrackSize.y;
+#endif
+        return juce::String(static_cast<int>(w - (o.right - o.left) + (c.right - c.left))) + ","
+             + juce::String(static_cast<int>(h - std::abs(o.bottom - o.top) + std::abs(c.bottom - c.top)));
+    }
+
     static juce::String firstTimes(const std::vector<float>& v)
     {
         juce::String t;
@@ -115,6 +217,8 @@ struct UiTestAccess
         if (name == "matchto")   return &mc.matchRefCombo;
         if (name == "tempomode") return &mc.tempoMapModeCombo;
         if (name == "quantize")  return &mc.quantizeCombo;
+        if (name == "density")   return &mc.markerModeCombo;
+        if (name == "quality")   return &mc.stretchQualityCombo;
         return nullptr;
     }
 
@@ -142,11 +246,18 @@ struct UiTestAccess
 
         // Full rect of every control, also when it is (partly) scrolled out of
         // view, and with the prefix "vis." the part that can be seen and clicked
+        juce::String cut;
         for (auto& c : controls(mc))
         {
             s.set(c.id, control(mc, *c.component));
             s.set("vis." + juce::String(c.id), visiblePart(mc, *c.component));
+            if (c.component->isShowing() && !c.component->getBounds().isEmpty() && !textFits(mc, *c.component))
+                cut << (cut.isEmpty() ? "" : " ") << c.id;
         }
+        s.set("cut", cut);  // controls whose text does not fit
+        s.set("switchBeats",   part(mc, false));
+        s.set("switchMarkers", part(mc, true));
+        s.set("minSize",       minSize(win.getHwnd()));
         // Scrolled part: its window, position and full height (100% units)
         s.set("viewport", control(mc, mc.viewport_));
         s.set("scrollY",  juce::String(mc.viewport_.getViewPositionY()));
@@ -177,7 +288,26 @@ struct UiTestAccess
         s.set("firstDownbeats", firstTimes(mc.detection_.downbeats));
         s.set("view",          juce::String(mc.waveformView.viewStart_, 3) + ","
                              + juce::String(mc.waveformView.viewDuration_, 3));
-        s.set("hintText",      mc.bpmOriginalLabel.isVisible() ? mc.bpmOriginalLabel.getText() : "-");
+        s.set("bpmHintText",   mc.bpmHintLabel.getText());
+        s.set("hintText",      mc.hintLabel.isShowing() ? mc.hintLabel.getText() : "-");
+        s.set("helpText",      mc.helpLabel.isVisible() ? mc.helpLabel.getText() : "-");
+        s.set("gapText",       mc.gapLabel.isVisible() ? mc.gapLabel.getText() : "-");
+        s.set("beatCountText", mc.beatCountLabel.getText());
+        s.set("confidenceText", mc.confidenceLabel.getText());
+        s.set("emptyText",     mc.emptyLabel.isShowing() ? mc.emptyLabel.getText() : "-");
+        s.set("emptyErrorText", mc.emptyErrorLabel.isShowing() ? mc.emptyErrorLabel.getText() : "-");
+        s.set("applyText",     mc.applyButton.getButtonText());
+        s.set("detectGold",    mc.detectButton.findColour(juce::TextButton::buttonColourId) == MC::Colors::accent ? "1" : "0");
+        s.set("statusColour",  mc.statusLabel.findColour(juce::Label::textColourId).toDisplayString(false));
+        s.set("edited",        mc.waveformView.isEdited() ? "1" : "0");
+        s.set("matchEntries",  entries(mc.matchRefCombo));
+        s.set("quantizeEntries", entries(mc.quantizeCombo));
+        s.set("choices",       juce::String(mc.tempoMapModeCombo.getSelectedId()) + ","
+                             + juce::String(mc.markerModeCombo.getSelectedId()) + ","
+                             + juce::String(mc.quantizeCombo.getSelectedId()) + ","
+                             + juce::String(mc.stretchQualityCombo.getSelectedId()) + ","
+                             + juce::String(mc.alignCheckbox.getToggleState() ? 1 : 0));
+        s.set("tooltipsOn",    mc.tooltipWindow_ ? "1" : "0");
         s.set("targetText",    mc.targetBpmEditor.getText());
         s.set("beats",         juce::String(static_cast<int>(mc.detection_.beats.size())));
         s.set("source",        mc.sourceLabel.getText());
@@ -412,6 +542,16 @@ int uiResize(int w, int h)
     return 1;
 }
 
+// Makes REAPER's main window wider (or narrower): a docked window follows
+int uiResizeMain(int dx)
+{
+    RECT r{};
+    GetWindowRect(GetMainHwnd(), &r);
+    SetWindowPos(GetMainHwnd(), nullptr, 0, 0, r.right - r.left + dx, std::abs(r.bottom - r.top),
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return 1;
+}
+
 // Picks a list entry by its id, as a click in the popup list does
 int uiCombo(const char* name, int id)
 {
@@ -513,6 +653,7 @@ void* vaClick(void** a, int n)    { return fromInt(n >= 4 ? uiClick(toInt(a[0]),
 void* vaScale(void** a, int n)    { return fromInt(n >= 1 ? uiSetScale(toInt(a[0])) : 0); }
 void* vaDock(void** a, int n)     { return fromInt(n >= 1 ? uiDock(toInt(a[0])) : 0); }
 void* vaResize(void** a, int n)   { return fromInt(n >= 2 ? uiResize(toInt(a[0]), toInt(a[1])) : 0); }
+void* vaResizeMain(void** a, int n) { return fromInt(n >= 1 ? uiResizeMain(toInt(a[0])) : 0); }
 void* vaCombo(void** a, int n)    { return fromInt(n >= 2 ? uiCombo((const char*)a[0], toInt(a[1])) : 0); }
 void* vaStatus(void** a, int n)   { return fromInt(n >= 1 ? uiStatus((const char*)a[0]) : 0); }
 void* vaType(void** a, int n)     { return fromInt(n >= 1 ? uiType(static_cast<const char*>(a[0])) : 0); }
@@ -547,9 +688,12 @@ void registerUiTestHooks(reaper_plugin_info_t* rec)
         {"API_ReaBeat_Test_UiResize", (void*)uiResize, "APIvararg_ReaBeat_Test_UiResize", (void*)vaResize,
          "APIdef_ReaBeat_Test_UiResize",
          "int\0int,int\0width,height\0Test only: resize the floating window to a client size."},
+        {"API_ReaBeat_Test_UiResizeMain", (void*)uiResizeMain, "APIvararg_ReaBeat_Test_UiResizeMain", (void*)vaResizeMain,
+         "APIdef_ReaBeat_Test_UiResizeMain",
+         "int\0int\0dx\0Test only: make REAPER's main window wider (dx > 0) or narrower."},
         {"API_ReaBeat_Test_UiCombo", (void*)uiCombo, "APIvararg_ReaBeat_Test_UiCombo", (void*)vaCombo,
          "APIdef_ReaBeat_Test_UiCombo",
-         "int\0const char*,int\0name,id\0Test only: select a list entry (meter, matchto, tempomode, quantize)."},
+         "int\0const char*,int\0name,id\0Test only: select a list entry (meter, matchto, tempomode, quantize, density, quality)."},
         {"API_ReaBeat_Test_UiStatus", (void*)uiStatus, "APIvararg_ReaBeat_Test_UiStatus", (void*)vaStatus,
          "APIdef_ReaBeat_Test_UiStatus",
          "int\0const char*\0text\0Test only: show a text in the status line."},
