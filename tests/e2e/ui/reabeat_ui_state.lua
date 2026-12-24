@@ -424,6 +424,89 @@ local function meterLabel()
   U.snapshot("meter-no-fit")
 end
 
+-- A click on anything but a text field leaves the keyboard with the window:
+-- Space plays, Enter applies once, and the exact BPM is not replaced by the
+-- rounded one in the field (113.058403 became 113.1).
+local function keyboard()
+  local BPM = 113.058403
+  local item = U.addItem()
+  U.selectOnly(item)
+  if not check("keyboard: detection", detect(), state().status) then return end
+  reaper.ReaBeat_Test_UiSetResult("1,1.53,2.06,2.59,3.12,3.65,4.18,4.71,5.24", "1,3.12,5.24", BPM, 4, 4); sleep(0.3)
+  local function playing() return reaper.GetPlayState() & 1 == 1 end
+  local function exact(want) return near(state().bpmExact, want or BPM, 1.5e-6) end
+  local function space(name, want)
+    local to = state().keysTo
+    keys(" "); local plays = playing()
+    keys(" "); local stops = not playing()
+    if not stops then reaper.OnStopButton(); sleep(0.2) end
+    check(name .. ": Space plays and stops, the BPM stays", to == "window" and plays and stops and exact(want),
+          "keys " .. to .. ", play " .. tostring(plays) .. ", stop " .. tostring(stops) .. ", " .. state().bpmExact)
+  end
+  -- From the window, and from a field that was clicked into but not typed in
+  local function each(control, want, after)
+    for _, field in ipairs({ "", "bpm" }) do
+      if field ~= "" then clickOn(field); check("a click into the field gives it the keyboard", state().keysTo == field, state().keysTo) end
+      if clickOn(control) then
+        if after then after() end
+        space(control .. (field ~= "" and " from the BPM field" or ""), want)
+      else check(control .. " is clicked", false, state().hit) end
+      if control == "double" then clickOn("half") elseif control == "half" then clickOn("double") end
+    end
+  end
+  local function closeList()
+    local open = waitFor(function() return state().popups ~= "-" end, 2)
+    local r = rect(state().sourceRect)
+    click(r.x + r.w / 2, r.y + r.h / 2)
+    check("the list opens and closes", open and waitFor(function() return state().popups == "-" end, 2), state().popups)
+  end
+  local function twice(control) return function() clickOn(control) end end
+
+  setMode("click", "3")
+  each("double", BPM * 2); each("half", BPM / 2); each("setsession")
+  each("metronome", nil, twice("metronome"))  -- off again, so that nothing clicks
+  each("timesig", nil, closeList); each("options", nil, closeList); each("support", nil, closeList)
+  for _, m in ipairs(U.MODES) do each(m[1]) end
+  setMode("match", "0"); each("matchref", nil, closeList); each("align", nil, twice("align"))
+  setMode("tempomap", "1"); each("tempomode", nil, closeList)
+  setMode("stretch", "2"); each("strength")
+  for _, list in ipairs({ "quantize", "density", "quality" }) do each(list, nil, closeList) end
+
+  -- Enter: one new track each time
+  setMode("click", "3")
+  for _, c in ipairs({ "metronome", "double", "half", "setsession", "timesig", "options" }) do
+    clickOn("bpm"); clickOn(c)
+    if c == "metronome" then clickOn(c) elseif c == "timesig" or c == "options" then closeList() end
+    local n = reaper.CountTracks(0)
+    undoPoint("Before Enter"); keys("\n"); sleep(0.3)
+    local want = c == "double" and BPM * 2 or BPM
+    check(c .. ": Enter applies once", reaper.CountTracks(0) == n + 1 and near(state().ranBpm, want, 1.5e-6) and exact(want)
+          and state().keysTo == "window", reaper.CountTracks(0) - n .. " tracks, ran " .. state().ranBpm .. " " .. state().status)
+    keys(UNDO)
+    U.selectOnly(item)
+  end
+
+  -- In the field: only the characters of a number do something
+  clickOn("bpm"); keys(" "); keys("x")
+  check("Space in the field changes nothing", exact() and state().bpmText == "113.1" and state().keysTo == "bpm" and not playing(),
+        state().bpmText .. " " .. state().bpmExact)
+  keys(ALL .. " ")
+  check("not even with the number selected", exact() and state().bpmText == "113.1", state().bpmText .. " " .. state().bpmExact)
+  keys("\n"); check("Return leaves the field, the BPM is still exact", exact() and state().keysTo == "window", state().bpmExact)
+  typeBpm("bpm", "131.5")
+  check("a typed number still counts", near(state().bpmExact, 131.5, 0) and state().keysTo == "window", state().bpmExact)
+  space("after typing", 131.5)
+  clickOn("bpm"); keys(ALL .. "128"); clickOn("metronome"); clickOn("metronome"); sleep(0.2)
+  check("a click elsewhere ends typing", near(state().bpmExact, 128, 0) and state().bpmText == "128.0", state().bpmText .. " " .. state().bpmExact)
+  space("typed, then clicked elsewhere", 128)
+  setMode("match", "0"); typeBpm("target", "101.5")
+  check("so does a typed target", near(state().targetExact, 101.5, 0) and state().keysTo == "window", state().targetExact)
+
+  clickOn("detect"); keys(" ")
+  check("Detect Beats: Space plays", playing() and state().keysTo == "window", state().keysTo)
+  keys(" "); waitFor(function() return state().detecting == "0" end, 90)
+end
+
 U.run(function()
   U.log("REAPER " .. reaper.GetAppVersion())
   local b = U.addItem()
@@ -439,5 +522,6 @@ U.run(function()
   markerModePerItem(a, b)
   target(a, b)
   meterLabel()
+  keyboard()
   remembered()
 end)
