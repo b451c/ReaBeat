@@ -2361,7 +2361,7 @@ void MainComponent::refreshDetectButton()
     else if (modelState_ == kModelLoading)
     {
         text = "Loading model...";
-        tip = "Loading the neural network";
+        tip = "Loading the detection model";
     }
     else if (modelState_ == kModelDownloading)
     {
