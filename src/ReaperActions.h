@@ -96,8 +96,10 @@ public:
     // Project tempo from the project settings (does not reflect a tempo map).
     static double getProjectBpm();
 
-    // Project tempo where the item's first audible downbeat plays: the target of
-    // "Match to: Project". Use this for the UI label too.
+    // Project tempo where the item plays: the median under its audible beats. It is the
+    // target of "Match to: Project", its UI label, and what Project grid compares the item
+    // with. Never read it at one point: on a map made from an item every beat or bar has a
+    // tempo of its own, and a constant map may start just behind the first beat.
     static double projectBpmForItem(MediaItem_Take* take, MediaItem* item, const BeatData& data);
 
     // --- Single stretch marker operations (marker edit mode) ---

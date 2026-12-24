@@ -1807,8 +1807,12 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
                 double down = beats[firstDownbeat(beats)].time;
                 if (const Bar meter = barOf(data, bpm); meter.fits)
                 {
-                    const auto fit = fitGrid(beats, 60.0 / bpm * meter.factor / rate, beatsPerBar(data));
-                    down = fit.at(fit.bar);
+                    // The bar line a constant map starts from, so that such a map fits as it is
+                    const long perBar = beatsPerBar(data);
+                    const auto fit = fitGrid(beats, 60.0 / bpm * meter.factor / rate, perBar);
+                    long line = fit.bar;
+                    while (perBar > 0 && (line < fit.first || fit.at(line) < 0)) line += perBar;
+                    down = fit.at(line);
                 }
                 const double beatLen = 60.0 / targetQuarterBpm;
                 double bar = nearestBarLine(down);
@@ -2104,13 +2108,23 @@ double ReaperActions::projectBpmForItem(MediaItem_Take* take, MediaItem* item, c
 {
     if (!take || !item)
         return getProjectBpm();
+    auto tempoAt = [](double time)
+    {
+        double bpm = 0;
+        TimeMap_GetTimeSigAtTime(nullptr, time + 1e-4, nullptr, nullptr, &bpm);
+        return bpm > 0 ? bpm : getProjectBpm();
+    };
     const auto beats = audibleBeats(data, SourceMap(take, item));
-    // A map made from this item starts at its first beat, not at the item edge
-    const double t = beats.empty() ? GetMediaItemInfo_Value(item, "D_POSITION")
-                                   : beats[firstDownbeat(beats)].time;
-    double bpm = 0;
-    TimeMap_GetTimeSigAtTime(nullptr, t + 1e-4, nullptr, nullptr, &bpm);
-    return bpm > 0 ? bpm : getProjectBpm();
+    if (beats.size() < 2)
+        return tempoAt(beats.empty() ? GetMediaItemInfo_Value(item, "D_POSITION") : beats[0].time);
+
+    // Without the last beat: a map made from the item ends there. The window asks for this
+    // all the time, so a few hundred beats have to do
+    const size_t step = 1 + beats.size() / 512;
+    std::vector<double> tempos;
+    for (size_t i = 0; i + 1 < beats.size(); i += step)
+        tempos.push_back(tempoAt(beats[i].time));
+    return lowerMedian(std::move(tempos));
 }
 
 // ============================================================
