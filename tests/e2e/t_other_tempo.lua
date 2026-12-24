@@ -1,8 +1,9 @@
 -- (t) A stretch tapped in another tempo (double time, 3 against 2). The network does that for
--- whole 30 s blocks of ordinary songs. Straight leaves such beats out: nothing is forced onto
--- the grid and the audio behind the stretch stays in place. Project grid and Sync count double
--- and half time as subdivisions of the beat. Bars keeps every downbeat. The tempo map and the
--- click track follow the beats as detected and never move audio.
+-- whole 30 s blocks of ordinary songs. Straight, Project grid and Sync leave the beats of a run
+-- at another tempo out: nothing is forced onto the grid, the run keeps its speed, and behind it
+-- the count goes on at the nearest grid line. Project grid and Sync keep double and half time as
+-- subdivisions of the beat. Bars keeps every downbeat. The tempo map and the click track follow
+-- the beats as detected and never move audio.
 -- RED without the fix: the audio behind a double-time block was moved by up to 30 s.
 local r = reaper
 return function(T)
@@ -104,9 +105,10 @@ return function(T)
     T.near(tag .. "bars: nothing moves outside the two bars at the ends", math.max(moved(item, part(b, 0, 29.2)), moved(item, part(b, 32, 48.4)), moved(item, part(b, 51, 88))), 0, 0.001)
 
     if step == 0.4 then
-      -- 3 against 2 cannot be told from a change of tempo: one beat, one line. Documented, not wanted
-      item = open({ tempo = 100 }); T.check(tag .. "grid: one marker per beat", T.apply(item, "action=stretch;quantize=grid") == n)
-      T.near(tag .. "grid: beat n on grid beat n", T.max_dev(b, function(t, i) return T.qn(T.heard(item, t)) - T.qn(T.heard(item, b[1])) - (i - 1) end), 0, 0.001)
+      -- 34 beats tapped 51 times: the downbeats get markers, and nothing moves
+      item = open({ tempo = 100 }); T.near(tag .. "grid: only downbeats have markers in the block", T.apply(item, "action=stretch;quantize=grid"), n - 40, 4)
+      local shift = T.heard(item, b[1]) - 1.9 - b[1]
+      T.near(tag .. "grid: the audio moves as one piece", T.max_dev(b, function(t) return T.heard(item, t) - 1.9 - t - shift end), 0, 0.001)
     end
 
     -- click track: a note for every detected beat at its time
