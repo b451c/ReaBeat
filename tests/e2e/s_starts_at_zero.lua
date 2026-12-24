@@ -24,8 +24,9 @@ return function(T)
       T.apply(item, "action=match;target=120;align=1")
       local x = T.info(item)
       T.near(name .. "item stays at the start", x.pos, 0, 1e-6)
-      -- stretch markers count from the item start, so with them the lead-in cannot be cut
-      T.near(name .. "downbeat on bar 1", T.heard(item, t0), 0, marked and t0 or 1e-4)
+      -- nothing is cut from the start, so the few ms before the downbeat stay
+      T.near(name .. "downbeat at bar 1", T.heard(item, t0), 0, t0 + 1e-4)
+      T.near(name .. "start of the item not cut", x.offs, 0, 1e-9)
       T.near(name .. "same end of the source", x.offs + x.len * x.rate, 13, 1e-4)
     end
   end

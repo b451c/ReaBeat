@@ -181,6 +181,8 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
 
         case Action::kMatchTempo:
         {
+            if (options.targetBpm <= 0 && ReaperActions::followsProject(take, item, data, bpm))
+                return {0, Level::kSuccess, "The item already follows the project grid - nothing to change"};
             const double target = options.targetBpm > 0 ? options.targetBpm
                                                         : ReaperActions::projectBpmForItem(take, item, data);
             const double ratio = target / quarterBpm;
