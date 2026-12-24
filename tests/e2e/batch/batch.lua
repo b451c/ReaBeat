@@ -106,7 +106,7 @@ local function measure_tempo(id, action, item, beats, downbeats, raw)
   local first = x.pos + (beats[1] - x.offs) / x.rate
   for _, v in ipairs(T.tempo_markers()) do
     -- Not part of the map: the project's old tempo before the first beat and behind the item
-    local old = v.t < x.pos + 1e-6 and first > x.pos + 0.05 and v.bpm == 120
+    local old = v.t < x.pos + 1e-6 and first > x.pos + 0.005 and v.bpm == 120
     if not old and v.t > x.pos - 1e-6 and v.t < x.pos + x.len - 1e-3 then m[#m + 1] = v end
   end
   raw:write(action, ".time"); for _, v in ipairs(m) do raw:write(string.format(" %.6f", v.t)) end

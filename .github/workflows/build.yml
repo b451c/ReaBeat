@@ -40,8 +40,10 @@ jobs:
       fail-fast: false
       matrix:
         # ONNX Runtime versions: do not go above 1.28.x (official 1.29+ builds
-        # ship with telemetry on by default). ort_file is the name the plugin
-        # looks for at run time; it must match index.xml and the README.
+        # ship with telemetry on by default). ort_file is the installed name,
+        # the first one src/OrtRuntime.cpp looks for; index.xml must install
+        # the library under it. The release files keep the names below in
+        # "Collect the two release files", which the plugin accepts as well.
         include:
           # 1.19.2 is the last release whose arm64 build runs on macOS 11
           # (1.20+ needs 13.3, 1.24 needs 14.0).
@@ -52,7 +54,7 @@ jobs:
             min_macos: '11.0'
             ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.19.2/onnxruntime-osx-arm64-1.19.2.tgz
             ort_sha256: 370c49770e2e1f243e17c7b227bb7f4b3da793b847d02f38016dc0e46c30fbe1
-            ort_file: libonnxruntime.1.19.2.dylib
+            ort_file: libreabeat_onnxruntime-arm64.dylib
 
           # 1.16.3 is the last release that runs on macOS 10.15 (Catalina).
           - os: macos-15
@@ -62,7 +64,7 @@ jobs:
             min_macos: '10.15'
             ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.16.3/onnxruntime-osx-x86_64-1.16.3.tgz
             ort_sha256: a395923ed91192e46bf50aec48d728dbf193dbd547ad50a231ba32df51608507
-            ort_file: libonnxruntime.1.16.3.dylib
+            ort_file: libreabeat_onnxruntime-x86_64.dylib
 
           - os: windows-2022
             platform: Windows-x64
@@ -70,7 +72,7 @@ jobs:
             cmake_flags: -A x64
             ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-win-x64-1.24.4.zip
             ort_sha256: d2319fddfb6ea4db99ccc4b60c85c517bcd855721f5daa6a06d40d7cb2ee2357
-            ort_file: onnxruntime.dll
+            ort_file: reabeat_onnxruntime-x64.dll
 
           # Ubuntu 22.04 on purpose: it sets the oldest supported glibc (2.35).
           # GitHub removes this image on 2027-04-17.
@@ -80,7 +82,7 @@ jobs:
             cmake_flags: ""
             ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-linux-x64-1.24.4.tgz
             ort_sha256: 3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747
-            ort_file: libonnxruntime.so.1
+            ort_file: libreabeat_onnxruntime-x86_64.so
 
           - os: ubuntu-22.04-arm
             platform: Linux-aarch64
@@ -88,7 +90,7 @@ jobs:
             cmake_flags: ""
             ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-linux-aarch64-1.24.4.tgz
             ort_sha256: 866109a9248d057671a039b9d725be4bd86888e3754140e6701ec621be9d4d7e
-            ort_file: libonnxruntime.so.1
+            ort_file: libreabeat_onnxruntime-aarch64.so
 
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.platform }}
@@ -151,6 +153,7 @@ jobs:
         env:
           ARTIFACT: ${{ matrix.artifact }}
           PLATFORM: ${{ matrix.platform }}
+          ORT_FILE: ${{ matrix.ort_file }}
         run: |
           mkdir dist
           # Visual Studio puts its output in a per-configuration directory
@@ -174,12 +177,17 @@ jobs:
           fi
           cp "$FOUND" "dist/$NAME"
           ls -la dist
+          # The installed name and the release file name are both compiled into
+          # the plugin, and CMake uses the installed name too
+          for n in "$ORT_FILE" "$NAME"; do
+            grep -aqF "$n" "dist/$ARTIFACT" || { echo "::error::the plugin does not look for $n"; exit 1; }
+          done
+          [ -f "$OUT/$ORT_FILE" ] || { echo "::error::CMake did not put $ORT_FILE next to the plugin"; exit 1; }
 
       - name: Check the Linux binary
         if: runner.os == 'Linux'
         env:
           SO: dist/${{ matrix.artifact }}
-          ORT_FILE: ${{ matrix.ort_file }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           EXPORTS=$(nm -D --defined-only "$SO" | awk '{print $3}' | sort | xargs)
@@ -187,8 +195,10 @@ jobs:
           [ "$EXPORTS" = "ReaperPluginEntry SWELL_dllMain" ] || fail "unexpected exported symbols"
           readelf -d "$SO" | grep -E 'NEEDED|RUNPATH|RPATH'
           RUNPATH=$(readelf -d "$SO" | sed -nE 's/.*(RUNPATH|RPATH).*\[(.*)\]/\2/p')
+          # shellcheck disable=SC2016
           [ "$RUNPATH" = '$ORIGIN' ] || fail "RUNPATH is '$RUNPATH', expected \$ORIGIN"
-          readelf -d "$SO" | grep NEEDED | grep -qF "[$ORT_FILE]" || fail "plugin does not look for $ORT_FILE"
+          # Linked by name, the loader could hand us another extension's copy
+          if readelf -d "$SO" | grep NEEDED | grep -q onnxruntime; then fail "plugin links against ONNX Runtime"; fi
           if readelf -d "$SO" | grep NEEDED | grep -q libcurl; then fail "libcurl must be loaded lazily"; fi
           GLIBC=$(objdump -T "$SO" | grep -oE 'GLIBC_[0-9.]+' | cut -d_ -f2 | sort -uV | tail -1)
           echo "needs glibc $GLIBC"
@@ -200,7 +210,6 @@ jobs:
           PLUGIN: dist/${{ matrix.artifact }}
           ORT: dist/libonnxruntime-${{ matrix.platform }}.dylib
           MIN_MACOS: ${{ matrix.min_macos }}
-          ORT_FILE: ${{ matrix.ort_file }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           for f in "$PLUGIN" "$ORT"; do
@@ -212,7 +221,7 @@ jobs:
           EXPORTS=$(nm -gU "$PLUGIN" | awk '{print $3}' | sort | xargs)
           echo "exports: $EXPORTS"
           [ "$EXPORTS" = "_ReaperPluginEntry _SWELL_dllMain" ] || fail "unexpected exported symbols"
-          otool -L "$PLUGIN" | grep -qF "@rpath/$ORT_FILE " || fail "plugin does not look for $ORT_FILE"
+          if otool -L "$PLUGIN" | grep -q onnxruntime; then fail "plugin links against ONNX Runtime"; fi
           RPATHS=$(otool -l "$PLUGIN" | awk '/LC_RPATH/{r=1} r&&$1=="path"{print $2; r=0}' | xargs)
           [ "$RPATHS" = "@loader_path" ] || fail "rpath is '$RPATHS', expected @loader_path"
 
@@ -258,7 +267,7 @@ jobs:
           if [ -n "$(find dist -type f -empty)" ]; then
             echo "::error::empty release file"; exit 1
           fi
-          (cd dist && sha256sum *)
+          (cd dist && sha256sum ./*)
 
       - uses: actions/upload-artifact@v7
         with:
@@ -299,20 +308,17 @@ jobs:
 
             **ReaPack (recommended):** import `https://raw.githubusercontent.com/b451c/ReaBeat/main/index.xml`, install ReaBeat, restart REAPER.
 
-            **Manual:** download **both files** for your platform, put them in REAPER's `UserPlugins` folder (REAPER: Options > Show REAPER resource path) under the names in the last column, restart REAPER.
+            **Offline (REAPER 7.86 or newer):** download the `.ReaperPkg` file, run the REAPER action **File: Import configuration/package...** and choose it. The `-with-model` file also contains the neural network model.
 
-            | Platform | Download | Save as |
-            |----------|----------|---------|
-            | macOS 11+ (Apple Silicon) | `reaper_reabeat-arm64.dylib` | same name |
-            | | `libonnxruntime-macOS-arm64.dylib` | `libonnxruntime.1.19.2.dylib` |
-            | macOS 10.15+ (Intel) | `reaper_reabeat-x86_64.dylib` | same name |
-            | | `libonnxruntime-macOS-x86_64.dylib` | `libonnxruntime.1.16.3.dylib` |
-            | Windows 10+ x64 | `reaper_reabeat-x64.dll` | same name |
-            | | `onnxruntime.dll` | same name |
-            | Linux x86_64 | `reaper_reabeat-x86_64.so` | same name |
-            | | `libonnxruntime.so.1-Linux-x86_64` | `libonnxruntime.so.1` |
-            | Linux aarch64 | `reaper_reabeat-aarch64.so` | same name |
-            | | `libonnxruntime.so.1-Linux-aarch64` | `libonnxruntime.so.1` |
+            **Manual:** download **both files** for your platform, put them in REAPER's `UserPlugins` folder (REAPER: Options > Show REAPER resource path) without renaming them, restart REAPER.
+
+            | Platform | Both files |
+            |----------|------------|
+            | macOS 11+ (Apple Silicon) | `reaper_reabeat-arm64.dylib` + `libonnxruntime-macOS-arm64.dylib` |
+            | macOS 10.15+ (Intel) | `reaper_reabeat-x86_64.dylib` + `libonnxruntime-macOS-x86_64.dylib` |
+            | Windows 10+ x64 | `reaper_reabeat-x64.dll` + `onnxruntime.dll` |
+            | Linux x86_64 | `reaper_reabeat-x86_64.so` + `libonnxruntime.so.1-Linux-x86_64` |
+            | Linux aarch64 | `reaper_reabeat-aarch64.so` + `libonnxruntime.so.1-Linux-aarch64` |
 
             Requires REAPER 7.0 or newer. Windows also needs the [Microsoft Visual C++ 2015-2022 x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe). More: [requirements and manual install](https://github.com/b451c/ReaBeat#installation).
 

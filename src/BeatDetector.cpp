@@ -32,8 +32,8 @@ BeatDetector::~BeatDetector() = default;
 bool BeatDetector::loadModel(const std::string& modelPath)
 {
 #if REABEAT_HAS_ONNX
-    // Without a usable runtime the first ORT call would take REAPER down
-    // (Windows: delay-load failure is a structured exception, not a C++ one)
+    // Loads ONNX Runtime on the first call. Without it every ORT call would
+    // go through a null pointer.
     if (!OrtRuntime::isUsable())
     {
         modelLoaded_ = false;

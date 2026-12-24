@@ -1,6 +1,6 @@
 #!/bin/bash
 # Detect real songs in a real REAPER, apply every action and measure what REAPER holds afterwards (macOS).
-# usage: run_macos.sh <REAPER.app> <reaper_reabeat-*.dylib> <libonnxruntime.*.dylib> <new work dir> <folder | list.txt>
+# usage: run_macos.sh <REAPER.app> <reaper_reabeat-*.dylib> <libonnxruntime> <new work dir> <folder | list.txt>
 # The last argument is a folder with audio files or a text file with one path per line.
 # Results in the work dir: tracks.csv, stretch.csv, tempo.csv, click.csv, status.txt, raw/ (see batch.lua).
 # Takes up to a minute per song. Own profile, no playback. Exit code 0 = every song was detected and every action ran.

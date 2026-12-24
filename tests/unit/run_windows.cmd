@@ -25,9 +25,20 @@ cl %FLAGS% /DREABEAT_HAS_ONNX=0 tests\unit\main.cpp tests\unit\reaper_api.cpp te
 "%OUT%\unit.exe" || goto done
 
 if not exist "%ORT%\lib\onnxruntime.dll" goto skip
-if not exist "%REABEAT_MODEL%" goto skip
-cl %FLAGS% /DREABEAT_HAS_ONNX=1 "/I%ORT%\include" tests\unit\main.cpp tests\unit\reaper_api.cpp tests\unit\test_model.cpp %CORE% src\InferenceProcessor.cpp src\InferenceThreads.cpp src\OrtRuntime.cpp "/Fe%OUT%\model.exe" /link "%ORT%\lib\onnxruntime.lib" delayimp.lib shlwapi.lib /DELAYLOAD:onnxruntime.dll || goto done
+rem The real loader: nothing links against ONNX Runtime, it is found next to the test program
+set FLAGS=%FLAGS% /DREABEAT_HAS_ONNX=1 /DORT_API_MANUAL_INIT "/I%ORT%\include"
+cl %FLAGS% tests\unit\ort_status.cpp src\OrtRuntime.cpp "/Fe%OUT%\ort_status.exe" || goto done
+call :expect "no library" "reabeat_onnxruntime-x64.dll is missing" || goto done
+echo not a library> "%OUT%\reabeat_onnxruntime-x64.dll"
+call :expect "damaged library" "reabeat_onnxruntime-x64.dll is damaged" || goto done
+del "%OUT%\reabeat_onnxruntime-x64.dll"
 copy "%ORT%\lib\onnxruntime.dll" "%OUT%" >nul
+call :expect "release page name" "usable" || goto done
+ren "%OUT%\onnxruntime.dll" reabeat_onnxruntime-x64.dll
+call :expect "installed name, eight threads at once" "usable" || goto done
+
+if not exist "%REABEAT_MODEL%" goto skip
+cl %FLAGS% tests\unit\main.cpp tests\unit\reaper_api.cpp tests\unit\test_model.cpp %CORE% src\InferenceProcessor.cpp src\InferenceThreads.cpp src\OrtRuntime.cpp "/Fe%OUT%\model.exe" || goto done
 "%OUT%\model.exe" || goto done
 set RESULT=0
 goto done
@@ -40,3 +51,10 @@ set RESULT=0
 rmdir /s /q "%OUT%"
 popd
 exit /b %RESULT%
+
+:expect
+"%OUT%\ort_status.exe" > "%OUT%\answer.txt"
+findstr /l /c:"%~2" "%OUT%\answer.txt" >nul && (echo ok    Loader: %~1& exit /b 0)
+echo FAIL  Loader: %~1
+type "%OUT%\answer.txt"
+exit /b 1

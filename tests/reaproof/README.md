@@ -9,7 +9,7 @@ back through REAPER's own API. Written against the v2.0.3 audit-round fixes.
 - [ReaProof](https://github.com/b451c/reaproof) cloned + installed
   (`pip install -e .` in a venv), `reaproof doctor` green
 - ReaBeat built: `build/reaper_reabeat-arm64.dylib` and
-  `vendor/onnxruntime/lib/libonnxruntime.1.24.4.dylib`
+  `build/libreabeat_onnxruntime-arm64.dylib` (CMake copies it there)
 - The beat_this model cached at `~/.reabeat/models/beat_this_final0.onnx`
   (run one detection manually first, or copy it there)
 - Screen Recording + Accessibility permission for your terminal
@@ -21,7 +21,7 @@ back through REAPER's own API. Written against the v2.0.3 audit-round fixes.
 export REAPROOF_REAPER_APP=/Applications/REAPER.app
 # optional overrides:
 #   export REABEAT_DYLIB=/path/to/reaper_reabeat-arm64.dylib
-#   export REABEAT_ORT=/path/to/libonnxruntime.1.24.4.dylib
+#   export REABEAT_ORT=/path/to/libreabeat_onnxruntime-arm64.dylib   # default: next to the plugin
 cd /path/to/reaproof
 .venv/bin/python -m pytest -v -s /path/to/ReaBeat/tests/reaproof/test_reabeat_e2e.py
 ```
