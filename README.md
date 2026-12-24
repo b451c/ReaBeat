@@ -81,7 +81,7 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 
 - **REAPER 7.0 or newer.** REAPER 6 loads the extension but is not supported.
 - **macOS** 11 or newer on Apple Silicon, 10.15 or newer on Intel.
-- **Windows** 10 or newer, 64-bit, with the Microsoft Visual C++ 2015-2022 x64 runtime. Most computers already have it; if ReaBeat says that `onnxruntime.dll` did not load, install [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe) from Microsoft and restart REAPER.
+- **Windows** 10 or newer, 64-bit, with the Microsoft Visual C++ 2015-2022 x64 runtime. Most computers already have it; if ReaBeat says that its ONNX Runtime file did not load, install [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe) from Microsoft and restart REAPER.
 - **Linux** x86_64 or aarch64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later). See [Linux packages](#linux-packages).
 
 ### ReaPack (recommended)
@@ -93,57 +93,51 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 5. Right-click > Install
 6. Restart REAPER
 
+### Offline package
+
+For a computer without an internet connection. Download the package from [Releases](https://github.com/b451c/ReaBeat/releases/latest) on another computer and copy it over.
+
+**`.ReaperPkg`** - REAPER 7.86 or newer, one file for every platform, no ReaPack needed. The file ending in `-with-model` also contains the neural network model, so nothing is downloaded later.
+
+1. Actions > Show action list, run **File: Import configuration/package...** and choose the file
+2. Click **Install**, then **OK**, and let REAPER restart
+
+To update, import the newer file the same way. To remove ReaBeat, import the file again and click **Remove all files in package**. If ReaPack installed ReaBeat, update and remove it with ReaPack instead.
+
+**`.ReaPackArchive`** - for ReaPack users: Extensions > ReaPack > Manage repositories > Import/export > **Import offline archive...**, then restart REAPER. The model is not included, see [First Run](#first-run).
+
 ### Manual Install
 
-Download **both files** for your platform from [Releases](https://github.com/b451c/ReaBeat/releases/latest) and place them in REAPER's UserPlugins folder. Both files must be in the same folder.
+1. Download **both files** for your platform from [Releases](https://github.com/b451c/ReaBeat/releases/latest). Keep their names.
+2. Put both in REAPER's `UserPlugins` folder (REAPER: Options > Show REAPER resource path).
+3. Restart REAPER.
 
-**macOS (Apple Silicon)** — `~/Library/Application Support/REAPER/UserPlugins/`
+| Platform | Both files | UserPlugins folder |
+|----------|------------|--------------------|
+| macOS (Apple Silicon) | `reaper_reabeat-arm64.dylib`<br>`libonnxruntime-macOS-arm64.dylib` | `~/Library/Application Support/REAPER/UserPlugins/` |
+| macOS (Intel) | `reaper_reabeat-x86_64.dylib`<br>`libonnxruntime-macOS-x86_64.dylib` | `~/Library/Application Support/REAPER/UserPlugins/` |
+| Windows 64-bit | `reaper_reabeat-x64.dll`<br>`onnxruntime.dll` | `%APPDATA%\REAPER\UserPlugins\` |
+| Linux x86_64 | `reaper_reabeat-x86_64.so`<br>`libonnxruntime.so.1-Linux-x86_64` | `~/.config/REAPER/UserPlugins/` |
+| Linux aarch64 | `reaper_reabeat-aarch64.so`<br>`libonnxruntime.so.1-Linux-aarch64` | `~/.config/REAPER/UserPlugins/` |
 
-| Download from Release | Save as |
-|-----------------------|---------|
-| `reaper_reabeat-arm64.dylib` | `reaper_reabeat-arm64.dylib` |
-| `libonnxruntime-macOS-arm64.dylib` | `libonnxruntime.1.19.2.dylib` |
-
-**macOS (Intel)** — `~/Library/Application Support/REAPER/UserPlugins/`
-
-| Download from Release | Save as |
-|-----------------------|---------|
-| `reaper_reabeat-x86_64.dylib` | `reaper_reabeat-x86_64.dylib` |
-| `libonnxruntime-macOS-x86_64.dylib` | `libonnxruntime.1.16.3.dylib` |
-
-The file names carry the ONNX Runtime version on purpose: 1.19.2 is the last release that runs on macOS 11 (Apple Silicon) and 1.16.3 the last one that runs on macOS 10.15 (Intel). Updating by hand from 2.0.3 or older on Apple Silicon: download both files again, then delete the old `libonnxruntime.1.24.4.dylib`.
-
-If you downloaded the files with a web browser, macOS may block them. Remove the quarantine flag from both files:
+If you downloaded the files with a web browser, macOS may block them. Remove the quarantine flag from both:
 
 ```bash
 cd ~/Library/Application\ Support/REAPER/UserPlugins
-xattr -d com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime.*.dylib
+xattr -d com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime*.dylib
 ```
 
-**Windows 64-bit** — `%APPDATA%\REAPER\UserPlugins\`
+**Names of the ONNX Runtime file.** ReaBeat loads its own copy from the folder it is in and uses the first of these names it finds:
 
-| Download from Release | Save as |
-|-----------------------|---------|
-| `reaper_reabeat-x64.dll` | `reaper_reabeat-x64.dll` |
-| `onnxruntime.dll` | `onnxruntime.dll` |
+| Platform | ReaPack and `.ReaperPkg` | Release page | 2.0.3 and older |
+|----------|--------------------------|--------------|-----------------|
+| macOS (Apple Silicon) | `libreabeat_onnxruntime-arm64.dylib` | `libonnxruntime-macOS-arm64.dylib` | `libonnxruntime.1.24.4.dylib` |
+| macOS (Intel) | `libreabeat_onnxruntime-x86_64.dylib` | `libonnxruntime-macOS-x86_64.dylib` | `libonnxruntime.1.16.3.dylib` |
+| Windows 64-bit | `reabeat_onnxruntime-x64.dll` | `onnxruntime.dll` | `onnxruntime.dll` |
+| Linux x86_64 | `libreabeat_onnxruntime-x86_64.so` | `libonnxruntime.so.1-Linux-x86_64` | `libonnxruntime.so.1` |
+| Linux aarch64 | `libreabeat_onnxruntime-aarch64.so` | `libonnxruntime.so.1-Linux-aarch64` | `libonnxruntime.so.1` |
 
-**Linux x86_64** — `~/.config/REAPER/UserPlugins/`
-
-| Download from Release | Save as |
-|-----------------------|---------|
-| `reaper_reabeat-x86_64.so` | `reaper_reabeat-x86_64.so` |
-| `libonnxruntime.so.1-Linux-x86_64` | `libonnxruntime.so.1` |
-
-**Linux aarch64** — `~/.config/REAPER/UserPlugins/`
-
-| Download from Release | Save as |
-|-----------------------|---------|
-| `reaper_reabeat-aarch64.so` | `reaper_reabeat-aarch64.so` |
-| `libonnxruntime.so.1-Linux-aarch64` | `libonnxruntime.so.1` |
-
-> **Important:** On macOS and Linux the ONNX Runtime library must be renamed as shown in the tables. ReaPack does this automatically.
-
-Restart REAPER after installing.
+After updating by hand or with a `.ReaperPkg` you can delete the file under an older name, unless another extension uses it. ReaPack cleans up by itself.
 
 ### Linux packages
 
@@ -163,8 +157,9 @@ The first time its window opens, ReaBeat downloads the neural network model (~79
 
 ### Uninstall
 
-Remove ReaBeat in ReaPack (or delete the two files from UserPlugins) and restart REAPER. ReaPack does not know about these, so delete them by hand if you want nothing left:
+Remove ReaBeat the way you installed it: in ReaPack, with **Remove all files in package** in the `.ReaperPkg` window, or by deleting the two files from UserPlugins while REAPER is closed. Then restart REAPER. These stay, delete them by hand if you want nothing left:
 
+- the ONNX Runtime file under an older name (table above), if you ever updated by hand and no other extension uses it
 - the model: the `.reabeat` folder in your home directory (`~/.reabeat`, on Windows `%USERPROFILE%\.reabeat`), and `beat_this_final0.onnx` in UserPlugins if you put it there
 - the settings (docking, UI scale): the `[ReaBeat]` section of `reaper-extstate.ini` in the REAPER resource path; edit it while REAPER is closed
 
@@ -201,7 +196,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 cmake --build .
 ```
 
-Copy the built plugin and the ONNX Runtime library to REAPER's UserPlugins folder and restart REAPER.
+CMake puts the ONNX Runtime library next to the built plugin under the name the plugin looks for. Copy both files to REAPER's UserPlugins folder and restart REAPER.
 
 ## Architecture
 
@@ -226,7 +221,7 @@ reaper_reabeat.dylib / .dll / .so
 | `BeatInterpolator` | Fill missing beats in quiet sections |
 | `OnsetRefinement` | Snap to audio transients (+/-30ms) |
 | `ReaperActions` | All REAPER API operations (undo blocks) |
-| `OrtRuntime` | Loads ONNX Runtime and reports why it did not load |
+| `OrtRuntime` | Loads ReaBeat's own copy of ONNX Runtime by full path and reports why it did not load |
 | `MainComponent` | Full UI with waveform editor |
 | `ModelManager` | Model download and caching |
 

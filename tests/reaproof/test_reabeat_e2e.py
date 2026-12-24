@@ -44,9 +44,9 @@ from reaproof.mutation import mutation_check
 REPO = Path(__file__).resolve().parents[2]
 DYLIB = Path(os.environ.get("REABEAT_DYLIB",
                             REPO / "build" / "reaper_reabeat-arm64.dylib"))
+# CMake puts ONNX Runtime next to the plugin under the name the plugin looks for
 ORT = Path(os.environ.get("REABEAT_ORT",
-                          REPO / "vendor" / "onnxruntime" / "lib"
-                               / "libonnxruntime.1.24.4.dylib"))
+                          DYLIB.with_name("libreabeat_onnxruntime-arm64.dylib")))
 
 pytestmark = pytest.mark.skipif(
     not (DYLIB.exists() and ORT.exists()),
