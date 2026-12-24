@@ -6,8 +6,9 @@
 # An x86_64 plugin runs in the Intel part of REAPER (Rosetta on Apple Silicon).
 # Opens a REAPER window for about a minute. Uses the default audio devices without reconfiguring them.
 # Stops only the REAPER it started. Exit code 0 = all tests passed.
+# REABEAT_E2E_SCRIPT runs another script instead of run_all.lua, REABEAT_E2E_TIMEOUT is in seconds (900).
 set -u
-[ $# -ge 4 ] || { sed -n 2,9p "$0"; exit 2; }
+[ $# -ge 4 ] || { sed -n 2,10p "$0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd); REAPER="$1/Contents/MacOS/REAPER"
 mkdir "$4" || exit 2
 WORK=$(cd "$4" && pwd); P=$WORK/profile
@@ -30,7 +31,7 @@ fi
 # Empty VST2/CLAP folders (the keys depend on the processor). REAPER still scans /Library/Audio/Plug-Ins/VST3.
 # Both devices and a rate must be set, or a fresh profile stops on the audio device dialog.
 printf '[reaper]\ndefsplash=0\nsplashupdcheck=0\nautosavemode=0\nloadlastproj=0\nvstpath_arm64=%s\nvstpath64=%s\nclap_path_macos-aarch64=%s\nclap_path_macos-x86_64=%s\ncoreaudioindevnew=<default system devices>\ncoreaudiooutdevnew=<default system devices>\ncoreaudiosrate=48000\ncoreaudiosrateuse=0\ncoreaudiobs=512\ncoreaudiobsuse=0\ncoreaudioignprojsr=1\n[nag]\nnag=65535\n[verchk]\nlastt=2000000000\n' "$WORK/novst" "$WORK/novst" "$WORK/novst" "$WORK/novst" > "$P/reaper.ini"
-printf 'dofile("%s/run_all.lua")\n' "$HERE" > "$P/Scripts/__startup.lua"
+printf 'dofile("%s")\n' "${REABEAT_E2E_SCRIPT:-$HERE/run_all.lua}" > "$P/Scripts/__startup.lua"
 REABEAT_TEST_API=${REABEAT_TEST_API-1} REABEAT_E2E_WORK=$WORK REABEAT_E2E_QUIT=1 REABEAT_E2E_ONLY=${5:-} \
   arch "-$ARCH" "$REAPER" -newinst -nosplash -ignoreerrors -cfgfile "$P/reaper.ini" > "$WORK/reaper.log" 2>&1 &
 PID=$!
