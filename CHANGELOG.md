@@ -4,7 +4,7 @@ All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](
 
 ## [2.1.0] - 2026-12-24
 
-A full review of the actions, the detection pipeline, the window and the packaging, checked by an automated suite that drives a real REAPER on macOS, Windows and Linux (`tests/e2e`, about 1200 checks, REAPER 7.0 to 7.86) and by a run over 53 real songs. New: MIDI Click Track, offline packages, a tidier window.
+A full review of the actions, the detection pipeline, the window and the packaging, checked by an automated suite that drives a real REAPER on macOS, Windows and Linux (`tests/e2e`, about 1400 checks, REAPER 7.0 to 7.86) and by a run over 53 real songs. New: MIDI Click Track, offline packages, a tidier window.
 
 ### Upgrade notes
 - **Projects made with 2.0.3 on items trimmed at the start:** the stretch markers written by 2.0.3 are in the wrong place and stay so in saved projects. Select the item and Apply again.
@@ -27,9 +27,11 @@ A full review of the actions, the detection pipeline, the window and the packagi
 - **Items, automation, markers and regions moved or stretched** when a tempo map, Sync or "Set project tempo" changed the tempo in projects with timebase "beats". They stay in place.
 - **Sync and Project grid lost or doubled beats** on material played without a click - beats are now counted along the grid instead of being snapped to the nearest line.
 - **Sync** keeps the tempo markers of other songs, uses the corrected BPM of the reference and works in 6/8, 9/8 and 12/8.
-- **Items at the project start jumped one bar to the right** in Sync and Match Tempo.
+- **Items at the project start jumped one bar to the right** in Sync and Match Tempo because of rounding errors.
 - **Match Tempo and "Set project tempo" in x/8 meters** used the wrong note value.
 - **"Match to: Project"** uses the project tempo under the item (where the tempo changes: the one most of the item lies on), not the one at the project start. An item that already sits on its own tempo map keeps its speed.
+- **"Match to: Project" changed an item that was in time already** - for example an item on a tempo map made from it. Such an item is now left exactly as it is, and the status line says so.
+- **"Align first downbeat to bar" no longer cuts the start of the item.** If the item would have to begin before the project start, it goes to the next bar (a difference of up to 30 ms is left as it is). In a project with tempo changes the downbeat goes to the nearest bar line.
 - **A constant tempo map hung on the first downbeat alone** - when that one beat was slightly early or late, every bar line was off by the same amount. The grid is now placed where most beats are.
 - **Bar length was wrong when the BPM shown is half or double the beat rate** - the time signature written now always puts the detected downbeats on bar lines (for example 3/4 at 100 instead of 6/4 at 100), also after /2 and x2.
 
@@ -55,7 +57,7 @@ A full review of the actions, the detection pipeline, the window and the packagi
 - **Opening the window blocked REAPER** while the model loaded.
 - **A typed BPM is used exactly**; /2 and x2 no longer round. BPM fields accept a decimal comma and the range 20-960.
 - **Cancelling a new detection** keeps the previous result and all manual edits. Detecting again asks before it discards edited beats, and undo brings them back.
-- **Changing the time signature** keeps zoom, marker mode and undo history, and can be undone.
+- **Changing the time signature** keeps zoom, marker mode and undo history, and can be undone. Bar lines set by hand come back with undo after a BPM change counted the bars again.
 - **Cmd/Ctrl+Z in the ReaBeat window** also undoes and redoes the last Apply. Space and Enter work wherever the focus is.
 - **Linux:** N (next gap) and Ctrl+Z work in the waveform.
 - **Hiding a docked window** no longer leaves an empty tab. The floating window remembers position and size and has a minimum size.
