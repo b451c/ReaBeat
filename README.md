@@ -8,7 +8,7 @@
 
 Neural beat detection and tempo mapping for [REAPER](https://www.reaper.fm/). State-of-the-art machine learning meets professional audio workflow.
 
-![ReaBeat 2.0](images/baner.png)
+![ReaBeat](images/baner.png)
 
 ## Why ReaBeat?
 
@@ -17,7 +17,9 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 **No Python. No server. Everything runs on your computer.**
 
 <div align="center">
-  <img src="images/ReaBeat_3.0.png" alt="ReaBeat in action">
+  <img src="images/ReaBeat_3.0.png" alt="ReaBeat: detected beats with one gap to fix, and the stretch markers after Apply">
+  <br><br>
+  <img src="images/ReaBeat_docked.png" alt="ReaBeat docked: waveform on the left, actions on the right">
 </div>
 
 ## Features
@@ -232,11 +234,15 @@ reaper_reabeat.dylib / .dll / .so
 
 ## Tested On
 
+Version 2.1.0, with the automated suites in `tests/` (every action in a real REAPER, the window, real songs):
+
 | Platform | OS | Architecture | REAPER |
 |----------|----|-------------|--------|
-| macOS | macOS 26.3.1 (Tahoe) | Apple M1 Pro (arm64) | v7.x |
-| Windows | Windows 11 Enterprise | x64 | v7.6.8 |
-| Linux | Ubuntu 25.10 (Questing Quokka), kernel 6.17.0-20-generic | aarch64 (ARM64) | v7.69 |
+| macOS | macOS 27.2 | Apple M1 Pro (arm64) | 7.86 |
+| Windows | Windows 11 Pro | x64 | 7.0, 7.79 |
+| Linux | Ubuntu 24.04 | x86_64 | 7.0, 7.75, 7.79 |
+
+The macOS Intel build was run under Rosetta 2 (detection and packaging). The Linux aarch64 build comes from the same sources and release workflow, but was not run for this release.
 
 ## Previous Version (v1.3.1)
 

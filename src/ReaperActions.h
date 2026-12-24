@@ -102,6 +102,11 @@ public:
     // tempo of its own, and a constant map may start just behind the first beat.
     static double projectBpmForItem(MediaItem_Take* take, MediaItem* item, const BeatData& data);
 
+    // The item is in time with the project already: at its tempo (or an octave of it), with
+    // its downbeats on bar lines. Match to Project has nothing to do then; always so on a
+    // tempo map made from the item.
+    static bool followsProject(MediaItem_Take* take, MediaItem* item, const BeatData& data, double bpm);
+
     // --- Single stretch marker operations (marker edit mode) ---
 
     // Add one stretch marker. Returns REAPER marker index, or -1 on failure.
