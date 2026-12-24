@@ -328,7 +328,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <p>Since version 2.0.4 the same entry is in the <strong>Extensions</strong> menu. Run it again to hide the window.</p>
 
-<p>The window is resizable and can be docked: click the <strong>ReaBeat</strong> title in its top-left corner and choose <strong>Dock window</strong> or <strong>Undock window</strong>. The same menu holds the <strong>UI scale</strong> (100-200%). ReaBeat remembers both.</p>
+<p>The window is resizable and can be docked: click <strong>Options</strong> (or the <strong>ReaBeat</strong> title) and choose <strong>Dock window</strong> or <strong>Undock window</strong>. The same menu holds the <strong>UI scale</strong> (100-200%), <strong>Show tooltips</strong> and a link to this guide. ReaBeat remembers these settings and the action and options you used last. In a wide, low docker the waveform stands left of the controls.</p>
 
 <p>When no detection has been run, a splash screen shows the ReaBeat icon with the tagline "Neural beat detection for REAPER."</p>
 
@@ -359,7 +359,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <div class="note">
   <strong>Multi-item cache</strong>
-  Detection results are cached per item GUID. Switch to a different item, detect it, then switch back &mdash; your previous results are still there. The status shows "(cached)" for previously detected items.
+  Detection results are cached per item GUID. Switch to a different item, detect it, then switch back &mdash; your previous results are still there. The status line then says "Earlier result".
 </div>
 
 <h2 id="waveform">Waveform Display</h2>
@@ -373,7 +373,8 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><strong>Time ruler</strong> &mdash; bottom strip with auto-scaling time intervals</li>
   <li><strong>White crosshair</strong> &mdash; semi-transparent vertical line following the mouse cursor</li>
   <li><strong>Gold scroll bar</strong> &mdash; appears at the bottom when zoomed in, shows current position</li>
-  <li><strong>Mode badge</strong> &mdash; top-right corner shows "BEATS" (gray) or "MARKERS" (gold)</li>
+  <li><strong>BEATS | MARKERS switch</strong> &mdash; top-right corner, when the item has stretch markers: choose whether the mouse edits the detected beats or the stretch markers</li>
+  <li><strong>Help line</strong> &mdash; under the waveform: what the mouse does here, and how many gaps there are</li>
 </ul>
 
 <p>The waveform height scales dynamically to fill the space between the header and the controls area. Click anywhere on the waveform to seek (set the REAPER edit cursor to that position).</p>
@@ -390,9 +391,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><strong>Beat flash indicator</strong> &mdash; gold dot near the BPM that pulses on each beat during playback (larger pulse on downbeats)</li>
 </ul>
 
-<p>If the filename contains a BPM value that differs more than 5% from the detected tempo, a hint displays "(filename: X BPM)" to flag the discrepancy.</p>
+<p>If the filename contains a BPM value that differs more than 5% from the detected tempo, a hint displays "file name: X BPM" to flag the discrepancy.</p>
 
-<p>Click the BPM value to type in a custom tempo. This only affects the Match Tempo rate calculation &mdash; beat and downbeat positions are absolute seconds and are never recalculated from the tempo. After editing, "(was X)" shows the original detected value.</p>
+<p>Click the BPM value to type in a custom tempo. This only affects the Match Tempo rate calculation &mdash; beat and downbeat positions are absolute seconds and are never recalculated from the tempo. After editing, "detected: X BPM" shows the original value. In 6/8, 9/8 and 12/8 the hint shows the tempo in quarter notes, which is what REAPER uses.</p>
 
 <hr>
 
@@ -403,6 +404,8 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>After detection, the waveform enters <strong>beat editing mode</strong>. Every beat and downbeat is displayed as a gold vertical line. You can move, add, delete, and promote/demote beats before applying an action. All edits modify the internal detection data &mdash; nothing touches REAPER until you click Apply.</p>
 
 <p>An internal undo stack (up to 50 states) lets you freely experiment with beat positions. Use <kbd>Cmd</kbd>+<kbd>Z</kbd> to undo and <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> to redo. This undo system is separate from REAPER's.</p>
+
+<p>Detecting again replaces your edits, so the button asks <strong>Discard edits?</strong> first; click it a second time to go on. <kbd>Cmd</kbd>+<kbd>Z</kbd> right after the new detection brings the edited beats back.</p>
 
 <h2 id="beat-interactions">Interactions</h2>
 
@@ -432,7 +435,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <div class="key"><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></div><div class="desc">Redo beat edit</div>
 </div>
 
-<p>While zoomed, the gold position bar at the bottom edge of the waveform is interactive: click it to jump, drag it to scrub the view. During detection the <strong>Detect Beats</strong> button becomes <strong>Cancel</strong> &mdash; one click stops a running detection. To scale the whole interface, click the <strong>ReaBeat</strong> title and pick UI scale (100&ndash;200%).</p>
+<p>While zoomed, the gold position bar at the bottom edge of the waveform is interactive: click it to jump, drag it to scrub the view. During detection the <strong>Detect Beats</strong> button becomes <strong>Cancel</strong> &mdash; one click stops a running detection. To scale the whole interface, click <strong>Options</strong> and pick UI scale (100&ndash;200%).</p>
 
 <h2 id="gap-highlighting">Gap Highlighting</h2>
 
@@ -464,7 +467,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <ul>
   <li><strong>[/2] button</strong> &mdash; halve the displayed BPM (useful when detection doubles the tempo)</li>
   <li><strong>[x2] button</strong> &mdash; double the displayed BPM (useful when detection halves the tempo)</li>
-  <li><strong>"Set session" button</strong> &mdash; sets the REAPER project tempo to the detected BPM</li>
+  <li><strong>"Set project tempo" button</strong> &mdash; sets the REAPER project tempo to this BPM (not in a project with a tempo map: use Insert Tempo Map there)</li>
   <li><strong>Align first downbeat</strong> &mdash; shifts the item so the first detected downbeat lands on a bar line</li>
 </ul>
 
@@ -528,8 +531,8 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 </ul>
 <p>This is the same concept as quantize strength in Pro Tools, Ableton, Cubase, Logic and Studio One. The slider is hidden when quantize mode is Off.</p>
 
-<h3>Stretch quality</h3>
-<p>Choose the time-stretch algorithm quality for the markers:</p>
+<h3>Stretch mode</h3>
+<p>Choose the time-stretch algorithm for the markers:</p>
 <ul>
   <li><strong>Balanced</strong> &mdash; general purpose, good for most material</li>
   <li><strong>Transient</strong> &mdash; preserves attack quality, best for drums and percussion</li>
@@ -560,7 +563,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <h2 id="marker-mode">Marker Edit Mode</h2>
 <div class="modes"><span class="mode mode-marker">MARKERS MODE</span></div>
 
-<p>After you click Apply with stretch markers (or multi-track sync), the waveform switches to <strong>marker edit mode</strong>. The mode badge in the top-right changes from "BEATS" to "MARKERS" with a gold border.</p>
+<p>After you click Apply with stretch markers (or multi-track sync), the waveform switches to <strong>marker edit mode</strong>. The switch in its top-right corner changes from "BEATS" to "MARKERS". Click <strong>BEATS</strong> there to go back to the detected beats, for example to correct one and Apply again, and <strong>MARKERS</strong> to return.</p>
 
 <p>In this mode, every edit goes directly to the REAPER API. Each operation is wrapped in an undo block, so <kbd>Cmd</kbd>+<kbd>Z</kbd> uses REAPER's undo system (not the internal beat undo stack). The original neural beat positions remain visible as dim gray reference lines behind the gold marker lines.</p>
 
@@ -589,7 +592,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <h2 id="stretch-ratios">Stretch Ratios</h2>
 
-<p>Between each pair of adjacent markers, a stretch ratio label shows how much the audio is being warped. The labels are color-coded:</p>
+<p>Between each pair of adjacent markers, a label shows the playback rate of that part, the same number that REAPER shows between two stretch markers: below 1.00x the audio is stretched (slower), above 1.00x it is squeezed (faster). The labels are color-coded:</p>
 
 <ul>
   <li><span class="color-dot dot-green"></span><strong>Green (0.93x - 1.07x)</strong> &mdash; minimal stretching, nearly transparent to the listener</li>
@@ -778,7 +781,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>Red ratio labels (outside 0.70x - 1.30x) indicate heavy time-stretching that will likely produce audible artifacts. This usually means a false detection or missing beat. In marker edit mode, right-click the problematic marker to delete it, or double-click nearby to add a missing marker that distributes the stretching more evenly.</p>
 
 <h3>Metronome not aligned</h3>
-<p>After inserting a tempo map, toggle the REAPER metronome with the metronome button in the ReaBeat header (gold when active). If the click does not align, try the Variable - bars sub-mode for more precise grid matching.</p>
+<p>After inserting a tempo map, toggle the REAPER metronome with the <strong>Metronome</strong> button next to the BPM (gold when active). If the click does not align, try the Variable - bars sub-mode for more precise grid matching.</p>
 
 <h2 id="uninstall">Uninstall</h2>
 <p>Remove ReaBeat in ReaPack (or delete its two files from UserPlugins) and restart REAPER. ReaPack does not know about these, so delete them by hand if you want nothing left:</p>
