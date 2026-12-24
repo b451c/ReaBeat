@@ -8,7 +8,7 @@
 
 Neural beat detection and tempo mapping for [REAPER](https://www.reaper.fm/). State-of-the-art machine learning meets professional audio workflow.
 
-![ReaBeat 2.0](images/baner.png)
+![ReaBeat](images/baner.png)
 
 ## Why ReaBeat?
 
@@ -17,7 +17,9 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 **No Python. No server. Everything runs on your computer.**
 
 <div align="center">
-  <img src="images/ReaBeat_3.0.png" alt="ReaBeat in action">
+  <img src="images/ReaBeat_3.0.png" alt="ReaBeat: detected beats with one gap to fix, and the stretch markers after Apply">
+  <br><br>
+  <img src="images/ReaBeat_docked.png" alt="ReaBeat docked: waveform on the left, actions on the right">
 </div>
 
 ## Features
