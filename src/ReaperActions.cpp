@@ -1919,6 +1919,10 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
     if (rate < 0.25 || rate > 4.0)
         return false;
 
+    // Read before the item changes: it may cover other parts of the tempo map then
+    const bool atProjectTempo =
+        std::abs(targetQuarterBpm / projectBpmForItem(take, item, data) - 1.0) < 1e-6;
+
     Undo_BeginBlock2(nullptr);
     {
         RefreshGuard refreshGuard;
@@ -1941,21 +1945,14 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
             const auto beats = audibleBeats(data, map);
             if (!beats.empty())
             {
-                // One tempo: where most beats fit, not where the first downbeat happens to
-                // be. On a map with many there is no such grid, only its own bar lines
+                // At the project's one tempo: where most beats fit, not where the first
+                // downbeat happens to be. At a typed tempo, or on a map with many, the item
+                // has no grid in common with the project: then the first downbeat itself
                 const Beat& first = beats[firstDownbeat(beats)];
                 double down = first.time;
-                const auto project = tempoUnder(beats);
-                if (const Bar meter = barOf(data, bpm); meter.fits && !project.varies)
-                {
-                    const double interval = 60.0 / bpm * meter.factor / rate;
-                    down = fittedBarLine(beats, data, interval);
-                    // A typed tempo that is not the project's: only one bar line of the item
-                    // can be on one of the project, and that is the one of the first downbeat
-                    if (const double bar = static_cast<double>(beatsPerBar(data)) * interval;
-                        bar > 0 && std::abs(targetQuarterBpm / project.bpm - 1.0) > 1e-6)
-                        down += std::round((first.time - down) / bar) * bar;
-                }
+                if (const Bar meter = barOf(data, bpm);
+                    atProjectTempo && meter.fits && !tempoUnder(beats).varies)
+                    down = fittedBarLine(beats, data, 60.0 / bpm * meter.factor / rate);
                 const double bar = nearestBarLine(down);
                 double pos = map.itemStart() + (bar - down);
                 // The item cannot start before 0. A few ms are accepted as they are, else it
