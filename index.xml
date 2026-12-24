@@ -6,11 +6,11 @@
         <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 Calibri;}}
 \f0\fs28 ReaBeat - Neural Beat Detection for REAPER\line
 \fs22\line
-State-of-the-art beat detection powered by beat-this (CPJKU, ISMIR 2024).\line
+Beat detection powered by beat-this (CPJKU, ISMIR 2024).\line
 \line
 \b Features:\b0\line
-\bullet  Neural beat + downbeat detection (best published F1 scores)\line
-\bullet  Three action modes: Match Tempo, Tempo Map, Stretch Markers\line
+\bullet  Neural beat + downbeat detection\line
+\bullet  Four actions: Match Tempo, Tempo Map, Stretch Markers, MIDI Click Track\line
 \bullet  Interactive waveform editor with beat/marker editing\line
 \bullet  Quantize Strength slider (0-100%) - industry standard\line
 \bullet  Multi-track sync with one click\line
@@ -135,15 +135,59 @@ Requires REAPER 7.0+. Verified by an automated E2E suite driving a real REAPER (
         <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.0.3/reaper_reabeat-aarch64.so</source>
         <source platform="linux-aarch64" file="libonnxruntime.so.1">https://github.com/b451c/ReaBeat/releases/download/v2.0.3/libonnxruntime.so.1-Linux-aarch64</source>
       </version>
+      <version name="2.1.0" author="b451c" time="2026-12-24T11:19:32Z">
+        <changelog><![CDATA[ReaBeat 2.1.0 - review of the actions, the detection and the window; MIDI Click Track; offline packages
+
+Upgrade notes:
+- Items trimmed at the start that got stretch markers from 2.0.3: Apply again, 2.0.3 wrote them in the wrong place
+- The ONNX Runtime file has a new name (ReaPack handles it)
+- The numbers between stretch markers now show the playback rate, as REAPER does (0.80x where 2.0.3 showed 1.25x)
+
+Added:
+- MIDI Click Track: a MIDI item with one note per detected beat, accented on downbeats
+- BEATS | MARKERS switch: go back from the stretch markers to the beats, correct one, Apply again
+- Options menu (docking, UI scale, tooltips, user guide); the last used action and options are remembered
+- Extensions menu entry "ReaBeat: Show/Hide Window"
+- Offline packages on the release page (.ReaperPkg for REAPER 7.86+, .ReaPackArchive)
+
+Fixed:
+- Did not load on REAPER older than about 7.67 (now 7.0 and newer again)
+- Linux: crash together with other extensions (ReaScriptAPI); works next to other extensions and plug-ins that bring their own ONNX Runtime
+- Windows: REAPER no longer crashes when the ONNX Runtime file is missing or cannot load
+- Apple Silicon: runs on macOS 11 and newer again
+- Stretch markers on items trimmed at the start
+- Tempo map: no drift or lost markers on changing tempo, downbeats on bar lines, the rest of the project keeps its bars, tempo and meter; a constant map sits where most beats are
+- Items, automation, markers and regions stay in place when the tempo changes
+- Sync and Project grid no longer lose or double beats; a passage at another tempo is left alone instead of being forced onto the grid
+- Match to Project uses the tempo under the item, leaves an item alone that is in time already and never cuts its start
+- Detection: parts of a song without beats, uneven beats in breaks and fills, BPM bent by one misread passage
+- UI scale 125-200 %: clicks landed in the wrong place; many window fixes (see CHANGELOG)
+
+Changed:
+- New layout: the four actions stay in place, Apply names the action and is always visible, readable text and lines
+- Detection is faster
+
+Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 runtime. Full list: CHANGELOG.md in the repository.]]></changelog>
+        <source platform="darwin-arm64" file="reaper_reabeat-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/reaper_reabeat-arm64.dylib</source>
+        <source platform="darwin-arm64" file="libreabeat_onnxruntime-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/libonnxruntime-macOS-arm64.dylib</source>
+        <source platform="darwin64" file="reaper_reabeat-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/reaper_reabeat-x86_64.dylib</source>
+        <source platform="darwin64" file="libreabeat_onnxruntime-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/libonnxruntime-macOS-x86_64.dylib</source>
+        <source platform="win64" file="reaper_reabeat-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/reaper_reabeat-x64.dll</source>
+        <source platform="win64" file="reabeat_onnxruntime-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/onnxruntime.dll</source>
+        <source platform="linux64" file="reaper_reabeat-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/reaper_reabeat-x86_64.so</source>
+        <source platform="linux64" file="libreabeat_onnxruntime-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/libonnxruntime.so.1-Linux-x86_64</source>
+        <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/reaper_reabeat-aarch64.so</source>
+        <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.0/libonnxruntime.so.1-Linux-aarch64</source>
+      </version>
     </reapack>
   </category>
   <category name="Toolbar Icons">
     <reapack name="ReaBeat toolbar icons" type="data" desc="Toolbar icon for ReaBeat extension">
       <version name="2.0.0" author="b451c" time="2026-04-14T00:00:00Z">
         <changelog><![CDATA[Toolbar icon for ReaBeat (100%, 150%, 200% DPI)]]></changelog>
-        <source file="toolbar_icons/ReaBeat.png">https://raw.githubusercontent.com/b451c/ReaBeat/main/images/icons/reaper/ReaBeat.png</source>
-        <source file="toolbar_icons/150/ReaBeat.png">https://raw.githubusercontent.com/b451c/ReaBeat/main/images/icons/reaper/150/ReaBeat.png</source>
-        <source file="toolbar_icons/200/ReaBeat.png">https://raw.githubusercontent.com/b451c/ReaBeat/main/images/icons/reaper/200/ReaBeat.png</source>
+        <source file="toolbar_icons/ReaBeat.png">https://github.com/b451c/ReaBeat/raw/v2.1.0/images/icons/reaper/ReaBeat.png</source>
+        <source file="toolbar_icons/150/ReaBeat.png">https://github.com/b451c/ReaBeat/raw/v2.1.0/images/icons/reaper/150/ReaBeat.png</source>
+        <source file="toolbar_icons/200/ReaBeat.png">https://github.com/b451c/ReaBeat/raw/v2.1.0/images/icons/reaper/200/ReaBeat.png</source>
       </version>
     </reapack>
   </category>
