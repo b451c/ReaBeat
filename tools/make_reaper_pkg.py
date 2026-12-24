@@ -14,10 +14,10 @@ Usage at release time: tools/README.md. Python 3.8+, standard library only.
 import argparse
 import time
 import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 
-from make_reapack_archive import die, find_asset, sniff_machine, target_path
+from make_reapack_archive import (check_binary, die, find_asset, target_path,
+                                  verify, write_zip)
 
 # ReaPack platform -> directory prefix in the package. win64 maps to os_win_64
 # because both ReaPack and REAPER use the x64 build on ARM64EC Windows too.
@@ -38,6 +38,8 @@ def main():
     ap.add_argument("--license", type=Path, action="append", default=[],
                     help="text file to install in Docs/ReaBeat; repeatable")
     ap.add_argument("-o", "--out-dir", type=Path, default=Path("."))
+    ap.add_argument("--verify", action="store_true",
+                    help="build nothing; compare the package in OUT_DIR with the assets")
     args = ap.parse_args()
 
     root = ET.parse(args.index).getroot()
@@ -64,35 +66,29 @@ def main():
                 in_repo = "/releases/download/" not in url
                 local = find_asset(url, args.assets,
                                    args.repo_root if in_repo else None)
-                got = sniff_machine(local.read_bytes())
-                if got and got != platform:
-                    die("%s is a %s binary, listed for %s" % (local, got, platform))
+                data = (check_binary(local, platform, args.version)
+                        if pkg.get("type") == "extension" else local.read_bytes())
                 target = target_path(src.get("type") or pkg.get("type"), repo,
                                      cat.get("name"), src.get("file") or pkg.get("name"))
-                files[PREFIX[platform] + target] = local.read_bytes()
+                files[PREFIX[platform] + target] = (local, data)
 
     if args.model:
         # ModelManager::getModelPath looks next to the plugin first
-        files["UserPlugins/beat_this_final0.onnx"] = args.model.read_bytes()
+        files["UserPlugins/beat_this_final0.onnx"] = (args.model, args.model.read_bytes())
     for text in args.license:
-        files["Docs/ReaBeat/" + text.name] = text.read_bytes()
+        files["Docs/ReaBeat/" + text.name] = (text, text.read_bytes())
 
     info = ('NAME "ReaBeat"\nAUTHOR "b451c"\nVERSION "%s"\n'
             'URL "https://github.com/b451c/ReaBeat"\nINFO "changelog.txt"\n'
             % args.version)
     out = args.out_dir / ("ReaBeat-%s%s.ReaperPkg"
                           % (args.version, "-with-model" if args.model else ""))
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, data in [("reaper-package-info.txt", info.encode()),
-                           ("changelog.txt", changelog.encode())] + sorted(files.items()):
-            entry = zipfile.ZipInfo(name, stamp)
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.external_attr = 0o644 << 16
-            z.writestr(entry, data)
-    print("%s (%.1f MB)" % (out, out.stat().st_size / 1e6))
-    for name in sorted(files):
-        print("  " + name)
+    content = {"reaper-package-info.txt": ("(generated)", info.encode()),
+               "changelog.txt": (args.index, changelog.encode())}
+    content.update(sorted(files.items()))
+    if not args.verify:
+        write_zip(out, content, stamp)
+    verify(out, content)
 
 
 if __name__ == "__main__":
