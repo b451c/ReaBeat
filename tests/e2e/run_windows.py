@@ -30,7 +30,7 @@ env = dict(os.environ, REABEAT_E2E_WORK=work.replace("\\", "/"), REABEAT_E2E_QUI
 env.setdefault("REABEAT_TEST_API", "1")
 proc = subprocess.Popen([reaper, "-newinst", "-nosplash", "-ignoreerrors", "-cfgfile", os.path.join(profile, "reaper.ini")],
                         env=env, cwd=work)
-deadline = time.time() + 300
+deadline = time.time() + int(os.environ.get("REABEAT_E2E_TIMEOUT", "900"))  # the long-material test alone can take a minute
 while proc.poll() is None and time.time() < deadline:
     time.sleep(1)
 if proc.poll() is None:

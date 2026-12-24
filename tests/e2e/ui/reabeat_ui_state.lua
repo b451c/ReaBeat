@@ -43,6 +43,19 @@ local function exactBpm()
   local _, _, _, _, bpm = reaper.GetTempoTimeSigMarker(0, n - 1)
   check("and REAPER's tempo marker", n > 0 and near(bpm, shown, 1e-6), n .. " markers, " .. tostring(bpm))
 
+  -- REAPER's range: out of it the value stays and the status says why
+  typeBpm("bpm", "500"); clickOn("double")
+  check("x2 at 500 BPM is refused with a message", near(state().bpmExact, 500, 0) and state().status:find("960") ~= nil,
+        state().bpmExact .. " " .. state().status)
+  typeBpm("bpm", "30"); clickOn("half")
+  check("/2 at 30 BPM is refused with a message", near(state().bpmExact, 30, 0) and state().status:find("960") ~= nil,
+        state().bpmExact .. " " .. state().status)
+  clickOn("bpm"); keys(ALL .. "961"); clickOn("apply")
+  check("961 BPM is refused", reaper.CountTempoTimeSigMarkers(0) == n and state().status:find("960") ~= nil, state().status)
+  typeBpm("bpm", "960")
+  check("960 BPM is accepted", near(state().bpmExact, 960, 0), state().bpmExact)
+  typeBpm("bpm", shown)
+
   -- Undo in beat mode: the Apply, but never somebody else's edit
   keys(UNDO)
   check("undo key takes the Apply back", reaper.CountTempoTimeSigMarkers(0) == 0, reaper.CountTempoTimeSigMarkers(0) .. " markers")
@@ -111,16 +124,19 @@ local function cancelKeepsWork()
   check("cancel keeps all edits", same(state()) and state().status == "Detection cancelled",
         state().status .. " beats " .. state().beats .. " of " .. s0.beats)
 
-  -- A detection that fails (file gone). Windows may refuse to rename an open file.
-  if os.rename(U.WAV, U.WAV .. ".away") then
+  -- A detection that fails (file gone). First take the media offline: REAPER
+  -- keeps the files of online items open, and a new source for the same path may
+  -- read through that handle, so the detection could still succeed.
+  reaper.Main_OnCommand(40100, 0); sleep(0.5)  -- Item: Set all media offline
+  local ok, err = os.rename(U.WAV, U.WAV .. ".away")
+  if check("(file taken away)", ok, err) then
     clickOn("detect")
     waitFor(function() return state().detecting == "0" end, 60)
     os.rename(U.WAV .. ".away", U.WAV)
     check("failed detection keeps all edits", same(state()), state().status)
     check("and says why", state().status ~= "(cached)" and state().status ~= "", state().status)
-  else
-    U.log("SKIP  failed detection: the file cannot be renamed while open")
   end
+  reaper.Main_OnCommand(40101, 0); sleep(0.5)  -- Item: Set all media online
 end
 
 local function markerModePerItem(a, b)
@@ -173,34 +189,31 @@ local function target(a, b)
   check("reference: target shows its tempo", near(s.targetExact, bpm), s.targetExact .. " wanted " .. bpm)
   combo("matchto", 1)
   check("back to Project", near(state().targetExact, 110), state().targetExact)
+
+  -- With a tempo map: the tempo where the item plays, which is what Apply uses
+  reaper.SetMediaItemInfo_Value(a, "C_BEATATTACHMODE", 0)
+  reaper.SetMediaItemInfo_Value(a, "D_POSITION", 10)
+  reaper.SetTempoTimeSigMarker(0, -1, 0, -1, -1, 110, 0, 0, false)
+  reaper.SetTempoTimeSigMarker(0, -1, 8, -1, -1, 80, 0, 0, false)
+  reaper.UpdateTimeline(); sleep(0.6)
+  s = state()
+  check("tempo map: target is the tempo at the item", near(s.targetExact, 80) and s.matchTo == "Project (80.0 BPM)",
+        s.matchTo .. " target " .. s.targetExact)
 end
 
 local LONG = "120 markers, but the session tempo (120) is not the item's (100) - insert a tempo map first - looped item: first pass only"
 local function layout()
   for _, pct in ipairs({ 100, 125, 150, 200 }) do
     reaper.ReaBeat_Test_UiSetScale(pct); sleep(0.4)
-    local low = nums(state().client)[2] / (pct / 100) < 526
     for _, m in ipairs({ { "match", "0" }, { "tempomap", "1" }, { "stretch", "2" }, { "click", "3" } }) do
       local tag = pct .. "% " .. m[1]
-      if low then
-        U.log("SKIP  " .. tag .. " layout: the screen is too low")
-      elseif check(tag .. " selected", setMode(m[1], m[2]), state().hit) then
+      if check(tag .. " selected", setMode(m[1], m[2]), state().hit) then
         reaper.ReaBeat_Test_UiStatus(LONG)
         local s = state()
-        local order = { "wave", "bpm", "match", "tempomap", "stretch", "lastOption", "click", "hint", "apply", "statusRect" }
-        local bottom, ok, seen = 0, true, ""
-        for _, k in ipairs(order) do
-          local r = rect(s[k])
-          if r then
-            ok = ok and r.y >= bottom - 0.5
-            bottom = r.y + r.h
-            seen = seen .. k .. " "
-          end
-        end
-        check(tag .. " nothing overlaps", ok, seen)
-        check(tag .. " all inside the window", bottom <= nums(s.client)[2] + 0.5, bottom .. " of " .. s.client)
+        U.checkNoOverlap(tag, s)
       end
       U.snapshot("layout-" .. pct .. "-" .. m[1])
+      if pct == 100 then U.snapshot("zoom2-" .. m[1], 2) end  -- as for a Retina screen
     end
   end
 end
