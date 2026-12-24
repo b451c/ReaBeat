@@ -163,7 +163,7 @@ Remove ReaBeat the way you installed it: in ReaPack, with **Remove all files in 
 
 - the ONNX Runtime file under an older name (table above), if you ever updated by hand and no other extension uses it
 - the model: the `.reabeat` folder in your home directory (`~/.reabeat`, on Windows `%USERPROFILE%\.reabeat`), and `beat_this_final0.onnx` in UserPlugins if you put it there
-- the settings (docking, UI scale): the `[ReaBeat]` section of `reaper-extstate.ini` in the REAPER resource path; edit it while REAPER is closed
+- the settings (docking, UI scale, tooltips, last used action and options): the `[ReaBeat]` section of `reaper-extstate.ini` in the REAPER resource path; edit it while REAPER is closed
 
 ## Usage
 
