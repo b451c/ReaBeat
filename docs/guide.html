@@ -475,7 +475,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><strong>[/2] button</strong> &mdash; halve the displayed BPM (useful when detection doubles the tempo)</li>
   <li><strong>[x2] button</strong> &mdash; double the displayed BPM (useful when detection halves the tempo)</li>
   <li><strong>"Set project tempo" button</strong> &mdash; sets the REAPER project tempo to this BPM (not in a project with a tempo map: use Insert Tempo Map there)</li>
-  <li><strong>"Align first downbeat to bar"</strong> &mdash; shifts the item so its downbeats land on bar lines. The start of the item is never cut: if the item would have to begin before the start of the project, it goes to the next bar (up to 30 ms are left as they are). The status line names the bar when the first downbeat is on it</li>
+  <li><strong>"Align first downbeat to bar"</strong> &mdash; shifts the item so its downbeats land on bar lines. The start of the item is never cut: if the item would have to begin before the start of the project, it goes to the next bar (up to 30 ms are left as they are). For a song that sits at the very start of the project this is the usual case: it then begins in bar 2. The status line names the bar when the first downbeat is on it</li>
   <li>An item that already follows the project grid, for example on a tempo map made from it, is left as it is. The status line says so.</li>
 </ul>
 

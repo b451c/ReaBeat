@@ -4,7 +4,7 @@ All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](
 
 ## [2.1.0] - 2026-12-24
 
-A full review of the actions, the detection pipeline, the window and the packaging, checked by an automated suite that drives a real REAPER on macOS, Windows and Linux (`tests/e2e`, about 1400 checks, REAPER 7.0 to 7.86) and by a run over 53 real songs. New: MIDI Click Track, offline packages, a tidier window.
+A full review of the actions, the detection pipeline, the window and the packaging, checked by an automated suite that drives a real REAPER on macOS, Windows and Linux (`tests/e2e`, about 1500 checks, REAPER 7.0 to 7.86) and by a run over 53 real songs. New: MIDI Click Track, offline packages, a tidier window.
 
 ### Upgrade notes
 - **Projects made with 2.0.3 on items trimmed at the start:** the stretch markers written by 2.0.3 are in the wrong place and stay so in saved projects. Select the item and Apply again.
@@ -31,7 +31,7 @@ A full review of the actions, the detection pipeline, the window and the packagi
 - **Match Tempo and "Set project tempo" in x/8 meters** used the wrong note value.
 - **"Match to: Project"** uses the project tempo under the item (where the tempo changes: the one most of the item lies on), not the one at the project start. An item that already sits on its own tempo map keeps its speed.
 - **"Match to: Project" changed an item that was in time already** - for example an item on a tempo map made from it. Such an item is now left exactly as it is, and the status line says so.
-- **"Align first downbeat to bar" no longer cuts the start of the item.** If the item would have to begin before the project start, it goes to the next bar (a difference of up to 30 ms is left as it is). In a project with tempo changes the downbeat goes to the nearest bar line.
+- **"Align first downbeat to bar" no longer cuts the start of the item.** If the item would have to begin before the project start, it goes to the next bar (a difference of up to 30 ms is left as it is). In a project with tempo changes the downbeat goes to the nearest bar line. The status line names the bar the first downbeat is on.
 - **A constant tempo map hung on the first downbeat alone** - when that one beat was slightly early or late, every bar line was off by the same amount. The grid is now placed where most beats are.
 - **Bar length was wrong when the BPM shown is half or double the beat rate** - the time signature written now always puts the detected downbeats on bar lines (for example 3/4 at 100 instead of 6/4 at 100), also after /2 and x2.
 
@@ -58,7 +58,7 @@ A full review of the actions, the detection pipeline, the window and the packagi
 - **A typed BPM is used exactly**; /2 and x2 no longer round. BPM fields accept a decimal comma and the range 20-960.
 - **Cancelling a new detection** keeps the previous result and all manual edits. Detecting again asks before it discards edited beats, and undo brings them back.
 - **Changing the time signature** keeps zoom, marker mode and undo history, and can be undone. Bar lines set by hand come back with undo after a BPM change counted the bars again.
-- **Cmd/Ctrl+Z in the ReaBeat window** also undoes and redoes the last Apply. Space and Enter work wherever the focus is.
+- **Cmd/Ctrl+Z in the ReaBeat window** also undoes and redoes the last Apply. Space and Enter work wherever the focus is, also right after a click on a button or a list; a Space typed into a BPM field no longer changes the BPM.
 - **Linux:** N (next gap) and Ctrl+Z work in the waveform.
 - **Hiding a docked window** no longer leaves an empty tab. The floating window remembers position and size and has a minimum size.
 - **A quick double right-click** no longer adds a beat or marker. Non-ASCII file names are shown correctly. Long status messages are shown in full.
@@ -66,6 +66,7 @@ A full review of the actions, the detection pipeline, the window and the packagi
 - **Long files draw much faster**; no background work while the window is hidden.
 - **Model download:** can be cancelled and repeated ("Try again"), is verified by size and checksum, and a damaged file is replaced.
 
+- **Linux: the floating window could come back empty** after closing and opening it.
 - **Linux: a click from REAPER into ReaBeat lost the keyboard** - menus closed by themselves, a typed BPM was lost and Enter ran Apply instead. Tooltips now also show while REAPER has the focus.
 - **An open menu stayed on screen** when the window was docked or closed.
 - **A double-click in the gap of a missing beat** adds the beat instead of toggling the bar line next to it.
