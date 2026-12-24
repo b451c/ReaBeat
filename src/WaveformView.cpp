@@ -23,7 +23,8 @@ namespace WC {
     static const juce::Colour center     {0x14ffffff};
     static const juce::Colour gold       {0xffc8a040};
     static const juce::Colour goldLine   {0xa0c8a040};  // beats and markers with room between them
-    static const juce::Colour goldDense  {0x60c8a040};  // close together
+    static const juce::Colour goldClose  {0x88c8a040};  // close together, 3:1 on the background
+    static const juce::Colour goldDense  {0x60c8a040};  // so close that they are a pattern, not lines to edit
     static const juce::Colour goldBright {0xb0c8a040};
     static const juce::Colour goldGhost  {0x18c8a040};
     static const juce::Colour ruleDiv    {0xff2a2a2a};
@@ -40,8 +41,13 @@ static constexpr float kMatchSec = 0.025f;
 // Lines closer together than this merge into a solid block: draw fewer
 static constexpr int kMinLinePx = 3;
 // Closer than this, lines are drawn dimmer so that the waveform stays visible
-static constexpr float kDenseLinePx = 12.0f;
+static constexpr float kDenseLinePx = 12.0f, kVeryDenseLinePx = 6.0f;
 static constexpr float kDenseBarPx = 10.0f, kVeryDenseBarPx = 5.0f;
+
+static juce::Colour lineColour(float spacing)
+{
+    return spacing >= kDenseLinePx ? WC::goldLine : spacing >= kVeryDenseLinePx ? WC::goldClose : WC::goldDense;
+}
 
 static juce::Font smallFont() { return juce::FontOptions(11.0f); }
 static juce::Font switchFont() { return juce::FontOptions(11.0f, juce::Font::bold); }
@@ -814,7 +820,7 @@ void WaveformView::paint(juce::Graphics& g)
             }
             else
             {
-                g.setColour(avgBeatSpacing >= kDenseLinePx ? WC::goldLine : WC::goldDense);
+                g.setColour(lineColour(avgBeatSpacing));
                 g.drawVerticalLine(ix, 6.0f, waveH - 6.0f);
             }
         }
@@ -898,7 +904,7 @@ void WaveformView::paint(juce::Graphics& g)
                                          static_cast<float>(viewStart_ + viewDuration_ + 0.01));
 
         const auto visible = static_cast<float>(std::distance(rmVisStart, rmVisEnd));
-        const bool denseMarkers = visible > 1 && w / visible < kDenseLinePx;
+        const auto colour = lineColour(visible > 1 ? w / visible : w);
         int lastMarkerX = -kMinLinePx;
         for (auto it = rmVisStart; it != rmVisEnd; ++it)
         {
@@ -933,7 +939,7 @@ void WaveformView::paint(juce::Graphics& g)
                 }
                 else
                 {
-                    g.setColour(denseMarkers ? WC::goldDense : WC::goldLine);
+                    g.setColour(colour);
                     g.drawVerticalLine(ix, 6.0f, waveH - 6.0f);
                 }
             }
