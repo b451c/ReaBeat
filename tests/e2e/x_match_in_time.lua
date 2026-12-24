@@ -6,7 +6,7 @@
 local r = reaper
 return function(T)
   local TEXT = "The item already follows the project grid - nothing to change"
-  local silent = T.wav("quiet", {}, 90)
+  local silent, long = T.wav("quiet", {}, 90), T.wav("quiet3", {}, 190)
   -- bars of uneven length, a pickup of two beats, one bar of three
   local b, d, t = {}, {}, 0.35
   for bar = 0, 30 do
@@ -103,6 +103,29 @@ return function(T)
     local item = T.open({ items = { { file = silent, pos = pos, len = 37 } } }); T.set(item, e, ed, 100)
     T.apply(item, "action=match;align=1;target=" .. target)
     T.near(string.format("x typed target %g, item at %g: first downbeat on a bar line", target, pos), T.bar_distance(T.heard(item, ed[1])), 0, 0.001)
+  end end
+  -- so the first downbeat itself, where no grid of the item can stand in for it. RED on 73c66fa
+  local songs = {}
+  do  -- 3 minutes at 100 BPM; the tempo rises by 1 %, or the first downbeat is a beat early
+    local e, ed, t = {}, {}, 0.7
+    for i = 0, 299 do e[#e + 1] = t; if i % 4 == 0 then ed[#ed + 1] = t end; t = t + 0.6 * (1 - 0.01 * i / 300) end
+    songs[#songs + 1] = { "tempo drifts", e, ed }
+    songs[#songs + 1] = { "tempo drifts, bar 1 at 0.01", {}, {}, stays = true }
+    for i, v in ipairs(e) do songs[2][2][i] = v - 0.69 end
+    for i, v in ipairs(ed) do songs[2][3][i] = v - 0.69 end
+    local o, od = T.beats(0.7, 0.6, 300, 4, 3); table.insert(od, 1, o[3])
+    songs[#songs + 1] = { "first downbeat in another bar phase", o, od }
+  end
+  for _, s in ipairs(songs) do for _, pos in ipairs({ 0, 7.3 }) do
+    local item = T.open({ items = { { file = long, pos = pos, len = 185 } } }); T.set(item, s[2], s[3], 100)
+    T.apply(item, "action=match;align=1;target=105")
+    local tag, at = string.format("x typed target, %s, item at %g", s[1], pos), T.heard(item, s[3][1])
+    if s.stays and pos == 0 then
+      T.near(tag .. ": left at 0", T.info(item).pos, 0, 1e-9); says(tag)
+    else
+      T.near(tag .. ": first downbeat on a bar line", T.bar_distance(at), 0, 0.001); says(tag, bar_at(at))
+    end
+    T.near(tag .. ": start not cut", T.info(item).offs, 0, 1e-9)
   end end
 
   -- somebody else's variable map: the first downbeat goes to the bar line nearest to it
