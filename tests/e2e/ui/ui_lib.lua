@@ -68,22 +68,47 @@ local function points(r)
   }
 end
 
-local function click(x, y, button, clicks)
-  local function try() return reaper.ReaBeat_Test_UiClick(round(x), round(y), button or 1, clicks or 1) end
+local function deliver(try)
   local ret = try()
   -- Another window in front (shared test machine): wait for it to go away. If it
   -- stays, the check fails and names it.
   if ret == 2 then
     log("NOTE  waiting: " .. state().hit)
     local t0 = reaper.time_precise()
-    waitFor(function() ret = try(); return ret ~= 2 end, 30)
+    waitFor(function() ret = try(); return ret ~= 2 end, 60)
     log(string.format("NOTE  waited %.1f s, now: %s", reaper.time_precise() - t0, state().hit))
   end
   return ret
 end
 
+local function click(x, y, button, clicks)
+  return deliver(function() return reaper.ReaBeat_Test_UiClick(round(x), round(y), button or 1, clicks or 1) end)
+end
+
+local function wheel(x, y, delta)
+  return deliver(function() return reaper.ReaBeat_Test_UiWheel(round(x), round(y), delta) end)
+end
+
+-- Scrolls until the whole control is in view, with the wheel over the header.
+-- Returns its rect, nil when that is impossible.
+local function reveal(control)
+  local before
+  for _ = 1, 80 do
+    local s = state()
+    local r, v, port, title = rect(s[control]), rect(s["vis." .. control]), rect(s.viewport), rect(s.title)
+    if not r then return nil end
+    if v and math.abs(v.w - r.w) < 0.6 and math.abs(v.h - r.h) < 0.6 then return r end
+    if not port or s.scrollY == before then
+      log("NOTE  cannot scroll to " .. control .. " " .. s[control] .. ", view " .. s.viewport .. ", hit " .. s.hit)
+      return nil
+    end
+    before = s.scrollY
+    wheel(title.x + 10, title.y + 10, r.y < port.y and 0.1 or -0.1)
+  end
+end
+
 local function clickOn(control)
-  local r = rect(state()[control])
+  local r = reveal(control)
   if not r then return false end
   click(r.x + r.w / 2, r.y + r.h / 2)
   return state().hit == control
@@ -100,10 +125,41 @@ local function setMode(control, mode)
   return state().mode == mode
 end
 
-local function snapshot(name)
+local function snapshot(name, zoom)
   local f = io.open(OUT .. SEP .. name .. ".state.txt", "w")
-  f:write(state().raw); f:close()
-  check(name .. " snapshot written", reaper.ReaBeat_Test_UiSnapshot(OUT .. SEP .. name .. ".png") == 1)
+  f:write(state().raw .. ";zoom=" .. (zoom or 1)); f:close()
+  check(name .. " snapshot written", reaper.ReaBeat_Test_UiSnapshot(OUT .. SEP .. name .. ".png", zoom or 1) == 1)
+end
+
+-- The controls that belong to each action, and those that are always there
+local OPTIONS = {
+  match = { "matchref", "target", "align" }, tempomap = { "tempomode" },
+  stretch = { "density", "quantize", "strength", "quality" }, click = {},
+}
+local MODES = { { "match", "0" }, { "tempomap", "1" }, { "stretch", "2" }, { "click", "3" } }
+local ALWAYS = { "title", "support", "detect", "wave", "half", "bpm", "double", "setsession", "metronome", "timesig",
+                 "match", "tempomap", "stretch", "click", "apply", "tooltips" }
+
+local function overlap(a, b)
+  return math.min(a.x + a.w, b.x + b.w) - math.max(a.x, b.x) > 1 and math.min(a.y + a.h, b.y + b.h) - math.max(a.y, b.y) > 1
+end
+
+-- No two visible parts of controls cover each other, and all lie in the window
+local function checkNoOverlap(tag, s)
+  local parts, bad, outside, client = {}, {}, {}, nums(s.client)
+  local ids = { "statusRect", "hint" }
+  for _, id in ipairs(ALWAYS) do ids[#ids + 1] = id end
+  for _, list in pairs(OPTIONS) do for _, id in ipairs(list) do ids[#ids + 1] = id end end
+  for _, id in ipairs(ids) do
+    local r = rect(s["vis." .. id])
+    if r then
+      for other, q in pairs(parts) do if overlap(r, q) then bad[#bad + 1] = id .. "/" .. other end end
+      if r.y + r.h > client[2] + 0.5 or r.x + r.w > client[1] + 0.5 then outside[#outside + 1] = id end
+      parts[id] = r
+    end
+  end
+  check(tag .. " nothing overlaps", #bad == 0, table.concat(bad, " "))
+  check(tag .. " all inside the window", #outside == 0, table.concat(outside, " "))
 end
 
 -- Inserts the test file on a new last track at time 0; returns item, take
@@ -156,7 +212,8 @@ local function run(main)
 end
 
 for name, f in pairs({ log = log, check = check, state = state, nums = nums, rect = rect, sleep = sleep,
-                       waitFor = waitFor, points = points, click = click, clickOn = clickOn, detect = detect,
+                       waitFor = waitFor, points = points, click = click, wheel = wheel, reveal = reveal, clickOn = clickOn, detect = detect,
                        setMode = setMode, snapshot = snapshot, addItem = addItem, selectOnly = selectOnly,
+                       checkNoOverlap = checkNoOverlap, OPTIONS = OPTIONS, MODES = MODES, ALWAYS = ALWAYS,
                        run = run }) do U[name] = f end
 return U

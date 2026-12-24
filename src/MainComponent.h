@@ -41,6 +41,7 @@ public:
     void paint(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     bool keyPressed(const juce::KeyPress& key) override;
     void timerCallback() override;
     void buttonClicked(juce::Button* button) override;
@@ -52,6 +53,20 @@ private:
     // --- UI Components ---
 
     juce::Image icon_;  // a member: a static image would outlive JUCE's shutdown
+
+    // Transparent container; clicks on its background go to the parent
+    struct Panel : juce::Component
+    {
+        std::function<void(juce::Graphics&)> onPaint;
+        Panel() { setInterceptsMouseClicks(false, true); }
+        void paint(juce::Graphics& g) override { if (onPaint) onPaint(g); }
+    };
+    // Header and footer (Apply, status) belong to the window itself. Between
+    // them: the results (waveform, BPM row), then the actions, which scroll
+    // when the window is too low. In a very low window the results move into
+    // the scrolled part as well.
+    Panel resultsPanel_, actionsPanel_, scrollBody_;
+    juce::Viewport viewport_;
 
     // Header
     juce::Label titleLabel;
@@ -164,8 +179,8 @@ private:
     bool beatFlashing_ = false;
     bool beatFlashDownbeat_ = false;
     uint32_t beatFlashTime_ = 0;
-    int bpmRowY_ = 0;  // y position of BPM row, set in resized()
-    void repaintBeatDot() { repaint(2, bpmRowY_ + 6, 14, 14); }
+    int bpmRowY_ = 0;  // y position of the BPM row in resultsPanel_, set in resized()
+    void repaintBeatDot() { resultsPanel_.repaint(2, bpmRowY_ + 6, 14, 14); }
 
     std::unordered_map<std::string, DetectionResult> cache_;
     int lastStretchMarkerCount_ = -1; // poll for REAPER stretch marker changes
@@ -207,6 +222,29 @@ private:
 
     bool cancelRequested_ = false;  // Cancel clicked, detection still winding down
 
+    // --- Layout ---
+    //
+    // Every part of the window is a list of rows. Order, heights and positions
+    // of the controls are written there and nowhere else.
+    struct Cell
+    {
+        juce::Component* component;
+        int x, dy;  // from the left edge of the area; x < 0: from its right edge
+        int w, h;   // w <= 0: up to the right edge, less that many pixels
+    };
+    struct Row { int height; std::vector<Cell> cells; };
+    using Rows = std::vector<Row>;
+    Rows headerRows();
+    Rows resultRows(bool withBpmHint);
+    Rows actionRows(ActionMode mode, bool withStrength);
+    static int heightOf(const Rows& rows);
+    static void place(const Rows& rows, juce::Rectangle<int> area);
+    void layoutStatus(int y, int rightInset);
+    // Scrolls just enough to show a control (or a span of the scrolled part)
+    void reveal(const juce::Component& c);
+    void reveal(int top, int bottom);
+    int footerLineY_ = 0;           // edge of the scrolled part, 0 = not scrolling
+
     // --- Methods ---
 
     void updateSelectedItem();
@@ -229,7 +267,7 @@ private:
     // User entry point (Apply button, Enter): validates the fields, then applies
     void requestApply();
     void applyAction();
-    // False (with a status message) when the field holds a number outside 20-999
+    // False (with a status message) when the field holds a number outside kMinBpm..kMaxBpm
     bool checkBpmField(juce::TextEditor& field);
     // Run on the current item and show the status. Returns true if anything changed.
     bool runAction(const ActionRunner::Options& options,
@@ -251,6 +289,8 @@ private:
     // Text, enabled state and tooltip of the Detect / Cancel / Retry button,
     // derived from the state above - the only place that sets them for good
     void refreshDetectButton();
+
+    void paintBeatDot(juce::Graphics& g);
 
     // Custom radio button painting
     void paintRadioButton(juce::Graphics& g, juce::ToggleButton& btn);

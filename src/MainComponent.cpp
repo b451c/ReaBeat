@@ -100,8 +100,10 @@ private:
     static constexpr int kMaxChars = 8;
 };
 
+// The upper limit is REAPER's own, so that no action refuses a typed value later
 static constexpr double kMinBpm = 20.0;
-static constexpr double kMaxBpm = 999.0;
+static constexpr double kMaxBpm = 960.0;
+static const char* const kBpmRangeText = "BPM must be between 20 and 960";
 
 // An empty field is fine: it means "use the detected / project tempo"
 static bool isUsableBpmText(const juce::String& text)
@@ -110,6 +112,18 @@ static bool isUsableBpmText(const juce::String& text)
     const double v = text.getDoubleValue();
     return v >= kMinBpm && v <= kMaxBpm;
 }
+
+// Layout; the rows themselves are in headerRows(), resultRows() and actionRows()
+static constexpr int kMarginX = 16, kMarginY = 10;
+static constexpr int kMinWaveH = 60;
+static constexpr int kWaveGap = 6;         // between the waveform and the BPM row
+static constexpr int kMinActionsH = 72;    // less is not worth scrolling in
+static constexpr int kApplyGap = 8, kApplyH = 28, kApplyStatusGap = 4;
+static constexpr int kStatusH = 28;        // two lines: warnings can be long
+static constexpr int kCompactApplyW = 110; // Apply next to the status
+static constexpr int kMinCompactW = 400;
+static constexpr int kMinResultsW = 466;   // BPM row with beat count and confidence
+static constexpr int kScrollBarW = 8;
 
 static juce::String bpmText(double bpm) { return juce::String(bpm, 1); }
 
@@ -314,7 +328,7 @@ MainComponent::MainComponent()
     metronomeBtn.setColour(juce::TextButton::textColourOnId, Colors::textDim);
     metronomeBtn.setTooltip("Toggle REAPER metronome");
     metronomeBtn.addListener(this);
-    addChildComponent(metronomeBtn);
+    resultsPanel_.addChildComponent(metronomeBtn);
 
     supportButton.setColour(juce::TextButton::buttonColourId, Colors::buttonBg);
     supportButton.setColour(juce::TextButton::textColourOnId, Colors::textDim);
@@ -335,7 +349,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(detectButton);
 
     // Waveform
-    addChildComponent(waveformView);
+    resultsPanel_.addChildComponent(waveformView);
     waveformView.onBeatCrossed = [this](bool isDownbeat)
     {
         beatFlashing_ = true;
@@ -428,14 +442,14 @@ MainComponent::MainComponent()
     bpmLabel.setText("BPM:", juce::dontSendNotification);
     bpmLabel.setFont(juce::FontOptions(13.0f));
     bpmLabel.setColour(juce::Label::textColourId, Colors::text);
-    addChildComponent(bpmLabel);
+    resultsPanel_.addChildComponent(bpmLabel);
 
     auto setupOctaveBtn = [this](juce::TextButton& btn, const juce::String& tooltip) {
         btn.setColour(juce::TextButton::buttonColourId, Colors::inputBg);
         btn.setColour(juce::TextButton::textColourOnId, Colors::textDim);
         btn.setTooltip(tooltip);
         btn.addListener(this);
-        addChildComponent(btn);
+        resultsPanel_.addChildComponent(btn);
     };
     setupOctaveBtn(bpmHalfBtn, "Half tempo (octave down)");
     setupOctaveBtn(bpmDoubleBtn, "Double tempo (octave up)");
@@ -459,17 +473,17 @@ MainComponent::MainComponent()
     {
         if (detected_ && bpmEditor.isEmpty()) setBpm(bpm_);
     };
-    addChildComponent(bpmEditor);
+    resultsPanel_.addChildComponent(bpmEditor);
 
     bpmOriginalLabel.setFont(juce::FontOptions(10.0f));
     bpmOriginalLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addChildComponent(bpmOriginalLabel);
+    resultsPanel_.addChildComponent(bpmOriginalLabel);
 
     setSessionTempoBtn.setColour(juce::TextButton::buttonColourId, Colors::buttonBg);
     setSessionTempoBtn.setColour(juce::TextButton::textColourOnId, Colors::accent);
     setSessionTempoBtn.setTooltip("Set the REAPER session tempo to this BPM");
     setSessionTempoBtn.addListener(this);
-    addChildComponent(setSessionTempoBtn);
+    resultsPanel_.addChildComponent(setSessionTempoBtn);
 
     // Time signature: shows the detected meter, allows manual override.
     // Compound meters (6/8, 9/8, 12/8) are commonly detected as 4/4 - the
@@ -482,22 +496,22 @@ MainComponent::MainComponent()
     timeSigCombo.setColour(juce::ComboBox::textColourId, Colors::text);
     timeSigCombo.setTooltip("Time signature. Auto = neural detection; pick a meter to recompute bars manually (6/8, 9/8, 12/8 are often misdetected as 4/4)");
     timeSigCombo.onChange = [this]() { applyTimeSigSelection(timeSigCombo.getSelectedId()); };
-    addChildComponent(timeSigCombo);
+    resultsPanel_.addChildComponent(timeSigCombo);
 
     beatCountLabel.setFont(juce::FontOptions(11.0f));
     beatCountLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addChildComponent(beatCountLabel);
+    resultsPanel_.addChildComponent(beatCountLabel);
 
     confidenceLabel.setFont(juce::FontOptions(11.0f));
     confidenceLabel.setTooltip("How much of the result was really detected at an even spacing. "
                                "Lower means more filled-in or uneven beats: check them in the waveform first");
-    addChildComponent(confidenceLabel);
+    resultsPanel_.addChildComponent(confidenceLabel);
 
     // Action mode - use custom LookAndFeel for radio circles
     actionLabel.setText("Action", juce::dontSendNotification);
     actionLabel.setFont(juce::FontOptions(13.0f, juce::Font::bold));
     actionLabel.setColour(juce::Label::textColourId, Colors::text);
-    addChildComponent(actionLabel);
+    actionsPanel_.addChildComponent(actionLabel);
 
     matchTempoRadio.setRadioGroupId(1);
     tempoMapRadio.setRadioGroupId(1);
@@ -515,8 +529,15 @@ MainComponent::MainComponent()
             else if (tempoMapRadio.getToggleState()) setActionMode(kTempoMap);
             else if (stretchRadio.getToggleState()) setActionMode(kStretchMarkers);
             else if (clickTrackRadio.getToggleState()) setActionMode(kClickTrack);
+            // Show the action with its options: down to the next action
+            const juce::ToggleButton* const radios[] = {&matchTempoRadio, &tempoMapRadio, &stretchRadio, &clickTrackRadio};
+            const int top = radios[actionMode_]->getY();
+            int bottom = actionsPanel_.getHeight();
+            for (auto* radio : radios)
+                if (radio->getY() > top) bottom = std::min(bottom, radio->getY());
+            reveal(actionsPanel_.getY() + top, actionsPanel_.getY() + bottom);
         };
-        addChildComponent(btn);
+        actionsPanel_.addChildComponent(btn);
     };
     setupRadio(matchTempoRadio, "Adjust playrate to target BPM (pitch preserved via elastique)");
     setupRadio(tempoMapRadio, "Sync REAPER's grid to audio without modifying the item");
@@ -527,13 +548,13 @@ MainComponent::MainComponent()
                            juce::dontSendNotification);
     clickTrackHint.setFont(juce::FontOptions(11.0f));
     clickTrackHint.setColour(juce::Label::textColourId, Colors::textDim);
-    addChildComponent(clickTrackHint);
+    actionsPanel_.addChildComponent(clickTrackHint);
 
     // Match Tempo options
     matchRefLabel.setText("Match to:", juce::dontSendNotification);
     matchRefLabel.setFont(juce::FontOptions(11.0f));
     matchRefLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addChildComponent(matchRefLabel);
+    actionsPanel_.addChildComponent(matchRefLabel);
 
     matchRefCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
     matchRefCombo.setColour(juce::ComboBox::textColourId, Colors::text);
@@ -558,12 +579,12 @@ MainComponent::MainComponent()
         targetTyped_ = false;
         refreshTarget();
     };
-    addChildComponent(matchRefCombo);
+    actionsPanel_.addChildComponent(matchRefCombo);
 
     targetBpmLabel.setText("Target BPM:", juce::dontSendNotification);
     targetBpmLabel.setFont(juce::FontOptions(11.0f));
     targetBpmLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addChildComponent(targetBpmLabel);
+    actionsPanel_.addChildComponent(targetBpmLabel);
 
     targetBpmEditor.setFont(juce::FontOptions(13.0f));
     targetBpmEditor.setColour(juce::TextEditor::backgroundColourId, Colors::inputBg);
@@ -577,13 +598,13 @@ MainComponent::MainComponent()
         targetTyped_ = text.trim().isNotEmpty();
         if (targetTyped_ && usable) targetBpm_ = text.getDoubleValue();
     };
-    addChildComponent(targetBpmEditor);
+    actionsPanel_.addChildComponent(targetBpmEditor);
 
     alignCheckbox.setToggleState(true, juce::dontSendNotification);
     alignCheckbox.setLookAndFeel(&radioLookAndFeel);
     alignCheckbox.setColour(juce::ToggleButton::textColourId, Colors::text);
     alignCheckbox.setColour(juce::ToggleButton::tickColourId, Colors::accent);
-    addChildComponent(alignCheckbox);
+    actionsPanel_.addChildComponent(alignCheckbox);
 
     // Tempo Map mode
     tempoMapModeCombo.addItem("Constant", 1);
@@ -592,7 +613,7 @@ MainComponent::MainComponent()
     tempoMapModeCombo.setSelectedId(1);
     tempoMapModeCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
     tempoMapModeCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    addChildComponent(tempoMapModeCombo);
+    actionsPanel_.addChildComponent(tempoMapModeCombo);
 
     // Stretch Markers options
     markerModeCombo.addItem("Every beat", 1);
@@ -600,12 +621,12 @@ MainComponent::MainComponent()
     markerModeCombo.setSelectedId(1);
     markerModeCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
     markerModeCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    addChildComponent(markerModeCombo);
+    actionsPanel_.addChildComponent(markerModeCombo);
 
     quantizeLabel.setText("Quantize:", juce::dontSendNotification);
     quantizeLabel.setFont(juce::FontOptions(11.0f));
     quantizeLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addChildComponent(quantizeLabel);
+    actionsPanel_.addChildComponent(quantizeLabel);
 
     quantizeCombo.addItem("Off", 1);
     quantizeCombo.addItem("Straight", 2);
@@ -624,12 +645,12 @@ MainComponent::MainComponent()
         strengthSlider.setVisible(showStrength);
         resized();
     };
-    addChildComponent(quantizeCombo);
+    actionsPanel_.addChildComponent(quantizeCombo);
 
     strengthLabel.setText("Strength:", juce::dontSendNotification);
     strengthLabel.setFont(juce::FontOptions(11.0f));
     strengthLabel.setColour(juce::Label::textColourId, Colors::textDim);
-    addChildComponent(strengthLabel);
+    actionsPanel_.addChildComponent(strengthLabel);
 
     strengthSlider.setRange(0, 100, 1);
     strengthSlider.setValue(100, juce::dontSendNotification);
@@ -642,7 +663,7 @@ MainComponent::MainComponent()
     strengthSlider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     strengthSlider.setTextValueSuffix("%");
     strengthSlider.setTooltip("Quantize strength: 100% = full grid snap, 50% = halfway, 0% = no change");
-    addChildComponent(strengthSlider);
+    actionsPanel_.addChildComponent(strengthSlider);
 
     stretchQualityCombo.addItem("Balanced", 1);
     stretchQualityCombo.addItem("Transient", 2);
@@ -650,7 +671,17 @@ MainComponent::MainComponent()
     stretchQualityCombo.setSelectedId(1);
     stretchQualityCombo.setColour(juce::ComboBox::backgroundColourId, Colors::inputBg);
     stretchQualityCombo.setColour(juce::ComboBox::textColourId, Colors::text);
-    addChildComponent(stretchQualityCombo);
+    actionsPanel_.addChildComponent(stretchQualityCombo);
+
+    // Containers
+    resultsPanel_.onPaint = [this](juce::Graphics& g) { paintBeatDot(g); };
+    addChildComponent(resultsPanel_);
+    scrollBody_.addAndMakeVisible(actionsPanel_);
+    viewport_.setViewedComponent(&scrollBody_, false);
+    viewport_.setScrollBarsShown(true, false);
+    viewport_.setScrollBarThickness(kScrollBarW);
+    viewport_.getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId, Colors::textDim);
+    addChildComponent(viewport_);
 
     // Apply
     applyButton.setColour(juce::TextButton::buttonColourId, Colors::accent);
@@ -685,10 +716,17 @@ MainComponent::MainComponent()
     // would press the button again instead of play/stop, and Enter would open
     // the list instead of Apply. Focus stays here; keyPressed() handles it.
     setWantsKeyboardFocus(true);
-    for (auto* child : getChildren())
-        if (dynamic_cast<juce::Button*>(child) || dynamic_cast<juce::ComboBox*>(child)
-            || dynamic_cast<juce::Slider*>(child))
+    const std::function<void(juce::Component&)> keepFocusHere = [&](juce::Component& parent)
+    {
+        for (auto* child : parent.getChildren())
+        {
+            if (child == &waveformView || dynamic_cast<juce::TextEditor*>(child)) continue;
             child->setWantsKeyboardFocus(false);
+            keepFocusHere(*child);
+        }
+    };
+    keepFocusHere(*this);
+    keepFocusHere(resultsPanel_);
 
     // Return / Escape finish typing and give the shortcuts back
     for (auto* field : {&bpmEditor, &targetBpmEditor})
@@ -731,33 +769,38 @@ MainComponent::~MainComponent()
 
 // --- Paint ---
 
+void MainComponent::paintBeatDot(juce::Graphics& g)
+{
+    // Beat indicator dot - left of "BPM:" label
+    float dotX = static_cast<float>(kMarginX - 12);
+    float dotY = static_cast<float>(bpmRowY_ + 8);
+
+    if (beatFlashing_)
+    {
+        float sz = beatFlashDownbeat_ ? 9.0f : 7.0f;
+        float offset = (9.0f - sz) * 0.5f;
+        g.setColour(Colors::accent);
+        g.fillEllipse(dotX + offset, dotY + offset, sz, sz);
+    }
+    else
+    {
+        g.setColour(Colors::accent.withAlpha(0.15f));
+        g.fillEllipse(dotX + 1.0f, dotY + 1.0f, 7.0f, 7.0f);
+    }
+}
+
 void MainComponent::paint(juce::Graphics& g)
 {
     g.fillAll(Colors::bg);
 
-    auto area = getLocalBounds().reduced(16, 0);
+    auto area = getLocalBounds().reduced(kMarginX, 0);
     g.setColour(juce::Colour(0xff333333));
 
     if (detected_)
     {
         g.drawHorizontalLine(62, static_cast<float>(area.getX()), static_cast<float>(area.getRight()));
-
-        // Beat indicator dot - left of "BPM:" label
-        float dotX = static_cast<float>(area.getX() - 12);
-        float dotY = static_cast<float>(bpmRowY_ + 8);
-
-        if (beatFlashing_)
-        {
-            float sz = beatFlashDownbeat_ ? 9.0f : 7.0f;
-            float offset = (9.0f - sz) * 0.5f;
-            g.setColour(Colors::accent);
-            g.fillEllipse(dotX + offset, dotY + offset, sz, sz);
-        }
-        else
-        {
-            g.setColour(Colors::accent.withAlpha(0.15f));
-            g.fillEllipse(dotX + 1.0f, dotY + 1.0f, 7.0f, 7.0f);
-        }
+        if (footerLineY_ > 0)
+            g.drawHorizontalLine(footerLineY_, 0.0f, static_cast<float>(getWidth()));
     }
     else
     {
@@ -839,148 +882,204 @@ void MainComponent::paint(juce::Graphics& g)
 
 // --- Layout ---
 
-static constexpr int kStatusH = 28;   // two lines: warnings can be long
-static constexpr int kMinWaveH = 60;
+MainComponent::Rows MainComponent::headerRows()
+{
+    return {
+        {36, {{&titleLabel, 0, 0, 80, 22}, {&versionLabel, 80, 6, 60, 16}, {&supportButton, -70, 0, 70, 22}}},
+        {36, {{&sourceLabel, 0, 0, -118, 20}, {&detectButton, -110, -2, 110, 24}}},
+    };
+}
+
+MainComponent::Rows MainComponent::resultRows(bool withBpmHint)
+{
+    // In a narrow window (docked at the side) the two numbers get their own row
+    const bool narrow = getWidth() - 2 * kMarginX < kMinResultsW;
+    Rows rows{
+        {32, {{&bpmLabel, 0, 0, 36, 24}, {&bpmHalfBtn, 36, 2, 24, 20}, {&bpmEditor, 62, 0, 70, 24},
+              {&bpmDoubleBtn, 134, 2, 24, 20}, {&setSessionTempoBtn, 162, 1, 78, 22},
+              {&metronomeBtn, 244, 1, 32, 22}, {&timeSigCombo, 280, 1, 58, 22}}},
+    };
+    const int dy = narrow ? 0 : 2;
+    std::vector<Cell> numbers{{&beatCountLabel, narrow ? 0 : 342, dy, 80, 20}, {&confidenceLabel, -44, dy, 44, 20}};
+    if (narrow) rows.push_back({22, numbers});
+    else rows[0].cells.insert(rows[0].cells.end(), numbers.begin(), numbers.end());
+    if (withBpmHint) rows.insert(rows.begin() + 1, {14, {{&bpmOriginalLabel, 62, -6, 120, 14}}});
+    return rows;
+}
+
+MainComponent::Rows MainComponent::actionRows(ActionMode mode, bool withStrength)
+{
+    constexpr int indent = 24;  // options of the selected action
+    Rows rows;
+    auto add = [&rows](int height, std::vector<Cell> cells) { rows.push_back({height, std::move(cells)}); };
+
+    add(26, {{&actionLabel, 0, 0, 100, 20}});
+
+    add(28, {{&matchTempoRadio, 0, 0, 250, 22}});
+    if (mode == kMatchTempo)
+    {
+        add(30, {{&matchRefLabel, indent, 2, 60, 18}, {&matchRefCombo, 86, 0, 0, 22}});
+        add(30, {{&targetBpmLabel, indent, 2, 76, 18}, {&targetBpmEditor, 100, 0, 80, 22}});
+        add(28, {{&alignCheckbox, indent, 0, 280, 22}});
+    }
+
+    add(28, {{&tempoMapRadio, 0, 0, 250, 22}});
+    if (mode == kTempoMap)
+        add(30, {{&tempoMapModeCombo, indent, 0, 200, 22}});
+
+    add(28, {{&stretchRadio, 0, 0, 250, 22}});
+    if (mode == kStretchMarkers)
+    {
+        add(30, {{&markerModeCombo, indent, 0, 160, 22}});
+        add(28, {{&quantizeLabel, indent, 2, 62, 18}, {&quantizeCombo, 88, 0, 150, 22}});
+        if (withStrength)
+            add(28, {{&strengthLabel, indent, 2, 62, 18}, {&strengthSlider, 86, 0, 0, 22}});
+        add(30, {{&stretchQualityCombo, indent, 0, 160, 22}});
+    }
+
+    add(28, {{&clickTrackRadio, 0, 0, 250, 22}});
+    if (mode == kClickTrack)
+        add(24, {{&clickTrackHint, indent, 0, 0, 18}});
+    return rows;
+}
+
+int MainComponent::heightOf(const Rows& rows)
+{
+    int h = 0;
+    for (auto& row : rows) h += row.height;
+    return h;
+}
+
+void MainComponent::place(const Rows& rows, juce::Rectangle<int> area)
+{
+    int y = area.getY();
+    for (auto& row : rows)
+    {
+        for (auto& cell : row.cells)
+        {
+            const int x = cell.x >= 0 ? area.getX() + cell.x : area.getRight() + cell.x;
+            const int w = cell.w > 0 ? cell.w : area.getRight() + cell.w - x;
+            cell.component->setBounds(x, y + cell.dy, std::max(0, w), cell.h);
+        }
+        y += row.height;
+    }
+}
+
+void MainComponent::layoutStatus(int y, int rightInset)
+{
+    const auto area = getLocalBounds().reduced(kMarginX, 0).withTrimmedRight(rightInset);
+    statusLabel.setBounds(area.getX(), y, area.getWidth() - 76, kStatusH);
+    tooltipCheckbox.setBounds(area.getRight() - 72, y - 2, 72, 16);
+}
 
 void MainComponent::resized()
 {
-    auto area = getLocalBounds().reduced(16, 10);
-    int y = area.getY();
-    int w = area.getWidth();
+    const auto area = getLocalBounds().reduced(kMarginX, kMarginY);
+    const int bottom = area.getBottom();
 
-    // Header
-    titleLabel.setBounds(area.getX(), y, 100, 22);
-    versionLabel.setBounds(area.getX() + 80, y + 6, 60, 16);
-    supportButton.setBounds(area.getRight() - 70, y, 70, 22);
-    y += 36;
+    const auto header = headerRows();
+    place(header, area);
+    const int top = area.getY() + heightOf(header);
 
-    // Source row
-    int detectW = 110;
-    sourceLabel.setBounds(area.getX(), y, w - detectW - 8, 20);
-    detectButton.setBounds(area.getRight() - detectW, y - 2, detectW, 24);
-    y += 36;
+    progressBar->setBounds(area.getX(), top, area.getWidth(), 16);
+    progressLabel.setBounds(area.getX(), top + 18, area.getWidth(), 16);
 
-    // Progress
-    progressBar->setBounds(area.getX(), y, w, 16);
-    progressLabel.setBounds(area.getX(), y + 18, w, 16);
-
-    // Status bar + tooltip toggle must be laid out even before the first
-    // detection - model-load and download errors land in statusLabel and
-    // would otherwise render into a zero-size (invisible) label.
+    footerLineY_ = 0;
+    if (!detected_)
     {
-        int statusY = std::max(y + 40, area.getBottom() - kStatusH);
-        statusLabel.setBounds(area.getX(), statusY, w - 76, kStatusH);
-        tooltipCheckbox.setBounds(area.getRight() - 72, statusY - 2, 72, 16);
+        // Status bar + tooltip toggle must be laid out even before the first
+        // detection - model-load and download errors land in statusLabel and
+        // would otherwise render into a zero-size (invisible) label.
+        layoutStatus(std::max(top + 40, bottom - kStatusH), 0);
+        return;
     }
 
-    if (!detected_) return;
+    const auto rows = actionRows(actionMode_, strengthSlider.isVisible());
+    const int actionsH = heightOf(rows);
+    int maxActionsH = 0;
+    for (auto mode : {kMatchTempo, kTempoMap, kStretchMarkers, kClickTrack})
+        maxActionsH = std::max(maxActionsH, heightOf(actionRows(mode, true)));
 
-    // Everything below the waveform, for the mode with the most options
-    // (stretch markers). A constant, so the waveform keeps its height when the
-    // mode changes. Must match the steps below.
-    constexpr int controlsH = 6                    // gap after the waveform
-                            + 32 + 14              // BPM row, "(was X)" row
-                            + 26                   // "Action"
-                            + 4 * 28               // radio buttons
-                            + 30 + 28 + 28 + 30    // stretch marker options
-                            + 8 + 32               // gap, Apply
-                            + kStatusH;
+    // The waveform takes what the action with the most options leaves, so its
+    // height does not change with the action. In a low window it shrinks first,
+    // then the actions scroll; Apply and the status always stay in view.
+    const int maxBpmH = kWaveGap + heightOf(resultRows(true));
+    int footerH = kApplyGap + kApplyH + kApplyStatusGap + kStatusH;
+    int waveH = std::max(kMinWaveH, bottom - top - maxBpmH - maxActionsH - footerH);
 
-    // The waveform takes the rest. It gives way first when the window is low:
-    // Apply and the status must stay reachable.
-    const int waveH = std::max(kMinWaveH, area.getBottom() - y - controlsH);
+    // Very low (a docker): Apply moves next to the status, which saves a row.
+    // If that is not enough either, waveform and BPM row scroll too. Neither
+    // depends on the selected action, so nothing jumps when it changes.
+    auto roomForActions = [&] { return bottom - top - footerH - waveH - maxBpmH; };
+    const bool compact = roomForActions() < kMinActionsH && area.getWidth() >= kMinCompactW;
+    if (compact) footerH = kApplyGap + kApplyH;
+    const bool resultsScroll = roomForActions() < kMinActionsH;
+    if (resultsScroll) waveH = std::clamp(bottom - footerH - top, kMinWaveH / 2, waveH);  // all of it in view
 
-    waveformView.setBounds(area.getX(), y, w, waveH);
-    y += waveH + 6;
+    const auto bpmRows = resultRows(bpmOriginalLabel.isVisible());
+    const int resultsH = waveH + kWaveGap + heightOf(bpmRows);
+    const int contentH = actionsH + (resultsScroll ? resultsH : 0);
+    const int viewY = top + (resultsScroll ? 0 : resultsH);
+    const int viewH = std::clamp(bottom - footerH - viewY, 0, contentH);
+    const bool scrolls = viewH < contentH;
 
-    // Results row 1: BPM with octave buttons + time sig + counts
-    bpmRowY_ = y;
-    int bx = area.getX();
-    bpmLabel.setBounds(bx, y, 36, 24);
-    bx += 36;
-    bpmHalfBtn.setBounds(bx, y + 2, 24, 20);
-    bx += 26;
-    bpmEditor.setBounds(bx, y, 70, 24);
-    bx += 72;
-    bpmDoubleBtn.setBounds(bx, y + 2, 24, 20);
-    bx += 28;
-    setSessionTempoBtn.setBounds(bx, y + 1, 78, 22);
-    bx += 82;
-    metronomeBtn.setBounds(bx, y + 1, 32, 22);
-    bx += 36;
-    timeSigCombo.setBounds(bx, y + 1, 58, 22);
-    bx += 62;
-    beatCountLabel.setBounds(bx, y + 2, 80, 20);
-    confidenceLabel.setBounds(area.getRight() - 44, y + 2, 44, 20);
-    bpmOriginalLabel.setBounds(area.getX() + 62, y + 26, 120, 14);
-    y += 32;
-    if (bpmOriginalLabel.isVisible()) y += 14;
-
-    // Action
-    actionLabel.setBounds(area.getX(), y, 100, 20);
-    y += 26;
-
-    matchTempoRadio.setBounds(area.getX(), y, 250, 22);
-    y += 28;
-
-    if (actionMode_ == kMatchTempo)
+    juce::Component& resultsParent = resultsScroll ? static_cast<juce::Component&>(scrollBody_) : *this;
+    if (resultsPanel_.getParentComponent() != &resultsParent)
     {
-        matchRefLabel.setBounds(area.getX() + 24, y + 2, 60, 18);
-        matchRefCombo.setBounds(area.getX() + 86, y, w - 86 + area.getX() - 16, 22);
-        y += 30;
-        targetBpmLabel.setBounds(area.getX() + 24, y + 2, 76, 18);
-        targetBpmEditor.setBounds(area.getX() + 100, y, 80, 22);
-        y += 30;
-        alignCheckbox.setBounds(area.getX() + 24, y, 280, 22);
-        y += 28;
+        const bool focused = waveformView.hasKeyboardFocus(true);
+        resultsParent.addChildComponent(resultsPanel_);
+        if (focused && waveformView.isShowing()) waveformView.grabKeyboardFocus();
     }
 
-    tempoMapRadio.setBounds(area.getX(), y, 250, 22);
-    y += 28;
+    // Controls keep their x: the scroll bar fits into the right margin
+    const int width = getWidth();
+    const auto rowArea = juce::Rectangle<int>(area.getX(), 0, area.getWidth(), 0);
+    resultsPanel_.setBounds(0, resultsScroll ? 0 : top, width, resultsH);
+    waveformView.setBounds(rowArea.withHeight(waveH));
+    bpmRowY_ = waveH + kWaveGap;
+    place(bpmRows, rowArea.withY(bpmRowY_));
 
-    if (actionMode_ == kTempoMap)
+    actionsPanel_.setBounds(0, contentH - actionsH, width, actionsH);
+    place(rows, rowArea);
+    scrollBody_.setSize(width - (scrolls ? kScrollBarW : 0), contentH);
+    viewport_.setBounds(0, viewY, width, viewH);
+    // The wheel scrolls then; it must not change the strength on the way
+    strengthSlider.setScrollWheelEnabled(!scrolls);
+
+    const int applyY = viewY + viewH + kApplyGap;
+    if (scrolls) footerLineY_ = viewY + viewH;
+    if (compact)
     {
-        tempoMapModeCombo.setBounds(area.getX() + 24, y, 200, 22);
-        y += 30;
+        applyButton.setBounds(area.getRight() - kCompactApplyW, bottom - kApplyH, kCompactApplyW, kApplyH);
+        layoutStatus(bottom - kStatusH, kCompactApplyW + 8);
     }
-
-    stretchRadio.setBounds(area.getX(), y, 250, 22);
-    y += 28;
-
-    if (actionMode_ == kStretchMarkers)
+    else
     {
-        markerModeCombo.setBounds(area.getX() + 24, y, 160, 22);
-        y += 30;
-        quantizeLabel.setBounds(area.getX() + 24, y + 2, 62, 18);
-        quantizeCombo.setBounds(area.getX() + 88, y, 150, 22);
-        y += 28;
-        if (strengthSlider.isVisible())
-        {
-            strengthLabel.setBounds(area.getX() + 24, y + 2, 62, 18);
-            strengthSlider.setBounds(area.getX() + 86, y, w - 86 + area.getX() - 16, 22);
-            y += 28;
-        }
-        stretchQualityCombo.setBounds(area.getX() + 24, y, 160, 22);
-        y += 30;
+        applyButton.setBounds(area.getX(), applyY, area.getWidth(), kApplyH);
+        layoutStatus(std::max(applyY + kApplyH + kApplyStatusGap, bottom - kStatusH), 0);
     }
+}
 
-    clickTrackRadio.setBounds(area.getX(), y, 250, 22);
-    y += 28;
+void MainComponent::reveal(int spanTop, int spanBottom)
+{
+    int y = viewport_.getViewPositionY();
+    const int h = viewport_.getViewHeight();
+    y = std::max(y, spanBottom + 6 - h);
+    y = std::min(y, spanTop);  // the top wins when the span is too high
+    viewport_.setViewPosition(0, y);
+}
 
-    if (actionMode_ == kClickTrack)
-    {
-        clickTrackHint.setBounds(area.getX() + 24, y, w - 24, 18);
-        y += 24;
-    }
+void MainComponent::reveal(const juce::Component& c)
+{
+    if (!scrollBody_.isParentOf(&c)) return;
+    const auto r = scrollBody_.getLocalArea(&c, c.getLocalBounds());
+    reveal(r.getY(), r.getBottom());
+}
 
-    // Apply (with breathing room above)
-    y += 8;
-    applyButton.setBounds(area.getX(), y, w, 28);
-
-    // Status (pinned to bottom edge, with minimum gap below Apply)
-    int statusY = std::max(y + 32, area.getBottom() - kStatusH);
-    statusLabel.setBounds(area.getX(), statusY, w - 76, kStatusH);
-    tooltipCheckbox.setBounds(area.getRight() - 72, statusY - 2, 72, 16);
+// The wheel also scrolls over the header and the footer
+void MainComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    viewport_.useMouseWheelMoveIfNeeded(e, wheel);
 }
 
 // --- Timer: poll selected item ---
@@ -1266,9 +1365,19 @@ void MainComponent::updateGrid()
                             detection_.beats.empty() ? 0.0f : detection_.beats.front());
 }
 
+static BeatData toBeatData(const DetectionResult& d, double tempo)
+{
+    return {d.beats, d.downbeats, static_cast<decltype(BeatData::tempo)>(tempo),
+            d.timeSigNum, d.timeSigDenom};
+}
+
+// Where the item plays: with a tempo map that is not the tempo at the start
 double MainComponent::projectTempo() const
 {
-    return ReaperActions::getProjectBpm();
+    if (!detected_ || !currentItemValid()) return ReaperActions::getProjectBpm();
+    return ReaperActions::projectBpmForItem(static_cast<MediaItem_Take*>(currentItem_.take),
+                                            static_cast<MediaItem*>(currentItem_.item),
+                                            toBeatData(detection_, bpm_));
 }
 
 void MainComponent::refreshTarget()
@@ -1499,7 +1608,8 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
 bool MainComponent::checkBpmField(juce::TextEditor& field)
 {
     if (isUsableBpmText(field.getText())) return true;
-    setStatus("BPM must be between 20 and 999", Colors::error);
+    setStatus(kBpmRangeText, Colors::error);
+    reveal(field);
     field.grabKeyboardFocus();
     return false;
 }
@@ -1509,12 +1619,6 @@ void MainComponent::requestApply()
     if (!checkBpmField(bpmEditor)) return;
     if (actionMode_ == kMatchTempo && !checkBpmField(targetBpmEditor)) return;
     applyAction();
-}
-
-static BeatData toBeatData(const DetectionResult& d, double tempo)
-{
-    return {d.beats, d.downbeats, static_cast<decltype(BeatData::tempo)>(tempo),
-            d.timeSigNum, d.timeSigDenom};
 }
 
 void MainComponent::applyAction()
@@ -1664,8 +1768,8 @@ void MainComponent::buttonClicked(juce::Button* button)
     else if (button == &bpmHalfBtn || button == &bpmDoubleBtn)
     {
         const double bpm = button == &bpmHalfBtn ? bpm_ / 2 : bpm_ * 2;
-        // Repeated clicks must not run the BPM out of any musical range
         if (bpm >= kMinBpm && bpm <= kMaxBpm) setBpm(bpm);
+        else setStatus(kBpmRangeText, Colors::warning);  // and keep the value
     }
     else if (button == &setSessionTempoBtn)
     {
@@ -1829,6 +1933,8 @@ void MainComponent::showResults(bool show)
     stretchRadio.setVisible(show);
     clickTrackRadio.setVisible(show);
     applyButton.setVisible(show);
+    resultsPanel_.setVisible(show);
+    viewport_.setVisible(show);
 
     if (!show)
     {
