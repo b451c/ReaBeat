@@ -9,18 +9,24 @@ V=2.0.4; OUT=/tmp/reabeat-$V
 gh release download v$V --repo b451c/ReaBeat -D $OUT/assets
 gh release download v2.0.0-model --repo b451c/ReaBeat -p beat_this_final0.onnx -D $OUT/model
 
-# REAPER 7.86+, all platforms, without and with the model
-LICENSES="--license LICENSE --license LICENSES/AGPL-3.0.txt --license THIRD_PARTY_NOTICES.md"
-python3 tools/make_reaper_pkg.py index.xml $V $OUT/assets --repo-root . $LICENSES -o $OUT/dist
-python3 tools/make_reaper_pkg.py index.xml $V $OUT/assets --repo-root . $LICENSES --model $OUT/model/beat_this_final0.onnx -o $OUT/dist
+# Each function builds its package, or only checks it with --verify
+pkg() { python3 tools/make_reaper_pkg.py index.xml $V $OUT/assets --repo-root . -o $OUT/dist \
+  --license LICENSE --license LICENSES/AGPL-3.0.txt --license THIRD_PARTY_NOTICES.md "$@"; }
+archive() { python3 tools/make_reapack_archive.py index.xml $V all $OUT/assets --repo-root . -o $OUT/dist \
+  --extra "ReaBeat toolbar icons" "$@"; }
 
-# ReaPack users, all platforms
-python3 tools/make_reapack_archive.py index.xml $V all $OUT/assets --repo-root . --extra "ReaBeat toolbar icons" -o $OUT/dist
-
-gh release upload v$V --repo b451c/ReaBeat $OUT/dist/*
+# REAPER 7.86+ without and with the model; ReaPack
+pkg && pkg --model $OUT/model/beat_this_final0.onnx && archive &&
+  gh release upload v$V --repo b451c/ReaBeat $OUT/dist/*
 ```
 
-The scripts stop when a file is missing, when a binary is listed for the wrong platform, or when two platforms would install different files under one name. The same input gives the same package.
+The scripts write nothing when a file is missing or is not a binary, when a binary is listed for the wrong platform, when the plugin is not of version `$V` (its window title contains the version), or when two platforms would install different files under one name. The same input gives the same package.
+
+Every build ends with a check: the package is opened again, and each file is listed with size and SHA-256 next to the file it came from. `--verify` runs only this check on an existing package and builds nothing. To check what users download, fetch the packages from the release into `$OUT/dist` and run `pkg --verify`, `pkg --verify --model ...` and `archive --verify`. GitHub's own checksums of the release files:
+
+```bash
+gh release view v$V --repo b451c/ReaBeat --json assets -q '.assets[] | .digest + "  " + .name'
+```
 
 ## `.ReaperPkg`
 

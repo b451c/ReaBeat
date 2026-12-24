@@ -85,6 +85,49 @@ def die(msg):
     sys.exit("error: " + msg)
 
 
+def check_binary(local, platform, version):
+    """Contents of a release binary. Stops unless it is one for this platform and,
+    for the plugin itself, of this version: its window title contains "v<version>"."""
+    data = local.read_bytes()
+    got = sniff_machine(data)
+    if got != platform:
+        die("%s is %s, listed for %s"
+            % (local, "a %s binary" % got if got else "not a binary", platform))
+    if local.name.startswith("reaper_") and b"v%s\0" % version.encode() not in data:
+        found = re.search(rb"\0v(\d+\.\d+\.\d+)\0", data)
+        die("%s is not version %s%s" % (local, version, ", it is version %s"
+            % found.group(1).decode() if found else ""))
+    return data
+
+
+def verify(package, expected):
+    """Compare a finished package with the files it was made from.
+    expected: name in the package -> (source as text, contents)"""
+    if not package.is_file():
+        die("missing file %s" % package)
+    bad = 0
+    with zipfile.ZipFile(package) as z:
+        names = z.namelist()
+        print("%s (%.1f MB)" % (package, package.stat().st_size / 1e6))
+        for name in names + sorted(set(expected) - set(names)):
+            data = z.read(name) if name in names else None
+            source, wanted = expected.get(name, ("nothing", None))
+            state = "ok" if data is not None and data == wanted else "BAD"
+            bad += state != "ok"
+            print("%-3s %s\n      %s\n   <- %s\n      %s"
+                  % (state, name, describe(data), source, describe(wanted)))
+        if len(names) != len(set(names)):
+            die("%s contains a name twice" % package)
+    if bad:
+        die("%d of the files in %s are wrong" % (bad, package))
+    print("verified: %d files" % len(names))
+
+
+def describe(data):
+    return "missing" if data is None else "%10d bytes  sha256 %s" % (
+        len(data), hashlib.sha256(data).hexdigest())
+
+
 def quoted(text):
     """std::quoted, used for the PACK fields (archive_tasks.cpp:67-71)."""
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -133,6 +176,16 @@ def find_asset(url, assets, repo_root):
     return candidate
 
 
+def write_zip(out, content, stamp):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, (_, data) in content.items():
+            info = zipfile.ZipInfo(name, stamp)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, data)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("index", type=Path)
@@ -151,6 +204,8 @@ def main():
                          "(e.g. the toolbar icons); repeatable")
     ap.add_argument("--repo-root", type=Path,
                     help="checkout used for sources that are repository files")
+    ap.add_argument("--verify", action="store_true",
+                    help="build nothing; compare the package in OUT_DIR with the assets")
     args = ap.parse_args()
 
     index_bytes = args.index.read_bytes()
@@ -212,10 +267,8 @@ def main():
                 count += 1
                 url = src.text.strip()
                 local = find_asset(url, args.assets, args.repo_root)
-                data = local.read_bytes()
-                got = sniff_machine(data)
-                if got and got != machine:
-                    die("%s is a %s binary, listed for %s" % (local, got, machine))
+                data = (check_binary(local, machine, args.version)
+                        if pkg.get("type") == "extension" else local.read_bytes())
                 digest = "1220" + hashlib.sha256(data).hexdigest()
                 if src.get("hash") and src.get("hash") != digest:
                     die("%s does not match its hash in the index" % local)
@@ -231,25 +284,15 @@ def main():
     stamp = time.strptime((versions[args.package][2].get("time")
                            or "2026-01-01T00:00:00Z")[:19], "%Y-%m-%dT%H:%M:%S")[:6]
     label = "all" if args.platform == "all" else "+".join(machines)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
     out = args.out_dir / ("%s-%s-%s.ReaPackArchive" % (repo, args.version, label))
 
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        def add(name, data):
-            info = zipfile.ZipInfo(name, stamp)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            z.writestr(info, data)
-
-        add("toc", ("\n".join(toc) + "\n").encode("utf-8"))
-        add("ReaPack/cache/%s.xml" % repo, index_bytes)
-        for target, local in files.items():
-            add(target, local.read_bytes())
-
-    print("%s (%.1f MB)" % (out, out.stat().st_size / 1e6))
+    content = {"toc": ("(generated)", ("\n".join(toc) + "\n").encode("utf-8")),
+               "ReaPack/cache/%s.xml" % repo: (args.index, index_bytes)}
+    content.update((target, (local, local.read_bytes())) for target, local in files.items())
+    if not args.verify:
+        write_zip(out, content, stamp)
     print("\n".join(toc))
-    for target, local in files.items():
-        print("  %s <- %s" % (target, local.name))
+    verify(out, content)
 
 
 if __name__ == "__main__":
