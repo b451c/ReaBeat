@@ -13,23 +13,29 @@ constexpr double kLength = 119.0;
 struct Track
 {
     std::vector<float> beats, downbeats;
+    std::vector<float> beatLogits = logitsWithPeaks({}, kLength);
 
-    // Tap from `start` up to `end` (exclusive), a downbeat on every perBar-th tap
-    Track& tap(double start, double end, double interval, int perBar)
+    // Tap from `start` up to `end` (exclusive), a downbeat on every perBar-th tap.
+    // height: how sure the network is of these beats
+    Track& tap(double start, double end, double interval, int perBar, float height = 4.0f)
     {
+        const size_t old = beats.size();
         for (int i = 0; start + i * interval < end - 0.01; ++i)
         {
             beats.push_back(static_cast<float>(start + i * interval));
             if (i % perBar == 0)
                 downbeats.push_back(beats.back());
         }
+        const auto added = logitsWithPeaks({beats.begin() + static_cast<long>(old), beats.end()}, kLength, height);
+        for (size_t i = 0; i < beatLogits.size(); ++i)
+            beatLogits[i] = std::max(beatLogits[i], added[i]);
         return *this;
     }
 
     DetectionResult analyse() const
     {
         DetectionResult result;
-        BeatDetector::analyseLogits(logitsWithPeaks(beats, kLength), logitsWithPeaks(downbeats, kLength), result);
+        BeatDetector::analyseLogits(beatLogits, logitsWithPeaks(downbeats, kLength), result);
         return result;
     }
 };
@@ -132,7 +138,66 @@ TEST(dottedChunk, "Level: 4 taps instead of 6 in bars of the same length")
     checkSteady(r, 0.0, 118.0, 0.4, 6);
 }
 
+TEST(strongSide, "Level: of two eighths the one the network is sure of is the beat")
+{
+    // Before and after the chunk the beats are on the other side
+    const auto r = Track().tap(0.0, 30.0, 0.6, 4).tap(30.3, 59.9, 0.6, 4, 9.0f).tap(30.0, 59.9, 0.6, 99, 1.0f)
+                       .tap(60.0, 118.0, 0.6, 4).analyse();
+    CHECK(countBetween(r.beats, 32.0, 58.0) >= 42);
+    for (float beat : r.beats)
+        if (beat > 32.0f && beat < 58.0f)
+            CHECK_NEAR(std::abs(std::remainder(beat - 0.3, 0.6)), 0.0, 0.011);
+}
+
+TEST(extraBeats, "Level: extra beats around an unbroken pulse are dropped")
+{
+    // The end of a song: a second attack 0.14 s after every beat
+    const auto r = Track().tap(0.0, 118.0, 0.68, 4).tap(110.3, 117.0, 0.68, 99, 1.0f).analyse();
+    checkSteady(r, 0.0, 118.0, 0.68, 4);
+}
+
+TEST(weakTaps, "Level: weak taps between beats the network is sure of")
+{
+    // Every 3rd beat is clear, one weak tap wanders between them
+    auto track = Track().tap(0.0, 59.4, 0.3, 6).tap(59.4, 90.0, 0.9, 2, 5.0f).tap(90.0, 118.0, 0.3, 6);
+    for (int i = 0; i < 33; i += 2)
+        track.tap(59.4 + i * 0.9 + (i % 4 == 0 ? 0.39 : 0.51), 59.4 + i * 0.9 + 0.6, 0.9, 99, 1.0f);
+    checkSteady(track.analyse(), 0.0, 118.0, 0.3, 6);
+}
+
+TEST(offbeatBreak, "Bridge: a short break tapped on the offbeat gets the pulse around it")
+{
+    const auto r = Track().tap(0.0, 48.0, 0.6, 4, 8.0f).tap(48.3, 54.5, 0.6, 4, 3.0f).tap(55.2, 118.0, 0.6, 4, 8.0f).analyse();
+    checkSteady(r, 0.0, 118.0, 0.6, 4);
+}
+
+TEST(confusedFill, "Bridge: irregular beats in a fill")
+{
+    auto track = Track().tap(0.0, 48.3, 0.6, 4, 6.0f).tap(52.8, 118.0, 0.6, 4, 6.0f);
+    for (double t : {48.42, 48.83, 49.2, 49.66, 49.9, 50.4, 50.62, 51.15, 51.6, 51.87, 52.42})
+        track.tap(t, t + 0.1, 0.6, 99, 1.0f);
+    const auto r = track.analyse();
+    CHECK(r.beats.size() == 197);
+    for (float beat : r.beats)
+        CHECK_NEAR(std::abs(std::remainder(static_cast<double>(beat), 0.6)), 0.0, 0.1);
+}
+
 // Everything below must stay as it was played
+
+TEST(halfBars, "Bridge: two added half beats survive when the network is sure")
+{
+    const auto r = Track().tap(0.0, 48.0, 0.6, 4, 8.0f).tap(48.3, 54.5, 0.6, 4, 8.0f).tap(55.2, 118.0, 0.6, 4, 8.0f).analyse();
+    CHECK(countBetween(r.beats, 48.2, 54.5) >= 10);
+    for (float beat : r.beats)
+        if (beat > 48.2f && beat < 54.0f)
+            CHECK_NEAR(std::abs(std::remainder(beat - 0.3, 0.6)), 0.0, 0.011);
+}
+
+TEST(slowBreak, "Bridge: a quiet passage with a tempo of its own survives")
+{
+    const auto r = Track().tap(0.0, 48.3, 0.6, 4, 8.0f).tap(48.8, 55.5, 0.8, 4, 2.0f).tap(56.4, 118.0, 0.6, 4, 8.0f).analyse();
+    CHECK(countBetween(r.beats, 48.7, 55.5) == 9);
+}
 
 TEST(tripletElsewhere, "Level: 3 against 2 away from the seams is left alone")
 {

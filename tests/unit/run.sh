@@ -20,7 +20,7 @@ flags=(-std=c++20 -O2 -Wall -DNOMINMAX "-DUNIT_TEST_DIR=\"$here\""
        "-I$src" "-I$here" "-I$vendor" "-I$vendor/reaper-sdk/sdk" "-I$vendor/WDL" "-I$vendor/WDL/WDL")
 core=()
 for name in BeatConsistency BeatDetector BeatInterpolator DownbeatCleaner FilenameParser \
-            MelSpectrogram MeterOverride MetricalLevel Postprocessor Resampler TempoEstimator TimeSigDetector; do
+            MelSpectrogram MeterOverride MetricalLevel Postprocessor PulseBridge Resampler TempoEstimator TimeSigDetector; do
     core+=("$src/$name.cpp")
 done
 

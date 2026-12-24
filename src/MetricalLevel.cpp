@@ -3,6 +3,7 @@
 #include "IntervalStats.h"
 
 #include <limits>
+#include <numeric>
 
 namespace
 {
@@ -75,10 +76,12 @@ float dominantInterval(const std::vector<float>& beats, const std::vector<double
 // Beats first..last (indices) that best follow a pulse of the given interval.
 // An open end is the start or the end of the piece: the pulse may begin or end
 // up to `reach` beats inside. Otherwise first and last are fixed.
-// Returns an empty list when the beats do not follow the pulse.
+// Returns an empty list when the beats do not follow the pulse: more than maxBreaks
+// breaks (and one more for every 16 beats, unless maxBreaks is 0).
 std::vector<size_t> followPulse(const std::vector<float>& beats, const std::vector<double>& strength,
                                 const std::vector<bool>& isDownbeat, size_t first, size_t last,
-                                bool openStart, bool openEnd, double reach, double interval)
+                                bool openStart, bool openEnd, double reach, double interval,
+                                size_t maxBreaks)
 {
     constexpr double kOffPulse = 0.25;  // of a beat
     constexpr double kBreakCost = 8.0;
@@ -100,8 +103,9 @@ std::vector<size_t> followPulse(const std::vector<float>& beats, const std::vect
         const double off = (steps - whole) / 0.12;
         return off * off + (whole - 1.0);
     };
-    // Small enough never to outweigh a break; decides where a break goes
-    auto bonus = [&](size_t i) { return 0.02 * std::min(strength[i], 10.0) + (isDownbeat[i] ? 0.1 : 0.0); };
+    // Decides where a break goes. Outweighs a break only when the network heard the
+    // other beats much better for a long time (some 20 beats)
+    auto bonus = [&](size_t i) { return 0.08 * std::min(strength[i], 10.0) + (isDownbeat[i] ? 0.1 : 0.0); };
 
     const size_t count = last - first + 1;
     std::vector<double> cost(count, kNone);
@@ -141,8 +145,49 @@ std::vector<size_t> followPulse(const std::vector<float>& beats, const std::vect
     }
     std::reverse(kept.begin(), kept.end());
 
-    if (breaks > 1 + kept.size() / 16)
+    if (breaks > maxBreaks + (maxBreaks > 0 ? kept.size() / 16 : 0))
         return {};
+    return kept;
+}
+
+// Beats first..last where every single beat of the pulse is there, with others in
+// between. Counted from beats[first], or back from beats[last] at the start of the
+// piece; the fixed end has to be reached, unless that is the end of the piece.
+// Returns an empty list when a beat is missing.
+std::vector<size_t> completePulse(const std::vector<float>& beats, size_t first, size_t last,
+                                  bool openStart, bool openEnd, double interval)
+{
+    constexpr double kOffPulse = 0.2;  // of a beat
+    if (openStart && openEnd)
+        return {};
+
+    const auto from = openStart ? last : first, to = openStart ? first : last;
+    std::vector<size_t> kept(1, from);
+    while (kept.back() != to)
+    {
+        const size_t at = kept.back();
+        size_t best = at;
+        double bestOff = kOffPulse;
+        for (size_t i = at; i != to;)
+        {
+            i = openStart ? i - 1 : i + 1;
+            const double off = std::abs(std::abs(beats[i] - beats[at]) / interval - 1.0);
+            if (off < bestOff)
+            {
+                best = i;
+                bestOff = off;
+            }
+        }
+        if (best == at)
+        {
+            if ((openStart || openEnd) && std::abs(beats[to] - beats[at]) < interval)
+                break;
+            return {};
+        }
+        kept.push_back(best);
+    }
+    if (openStart)
+        std::reverse(kept.begin(), kept.end());
     return kept;
 }
 } // namespace
@@ -244,8 +289,40 @@ MetricalLevel::Result MetricalLevel::normalise(const std::vector<float>& beats,
         const bool doubleTime = fast >= kMinFastGaps && fastTime >= 0.4 * offTime
             && fastTime + dottedTime >= 0.75 * offTime;
         const bool threeToTwo = triplet >= kMinTripletGaps && tripletTime >= 0.6 * offTime;
+        const auto use = [&](const std::vector<size_t>& kept)
+        {
+            for (size_t i = s.from; i <= s.to; ++i)
+                keep[i] = false;
+            for (size_t i : kept)
+                keep[i] = true;
+            result.sections.push_back({from, to, Outcome::normalised});
+        };
+
         if (!doubleTime && !threeToTwo)
         {
+            // The pulse goes on without a gap and there are more beats around it
+            const auto complete = completePulse(beats, s.from, s.to, s.from == 0, s.to == gaps.size(), interval);
+            if (complete.size() > kAnchorGaps)
+            {
+                use(complete);
+                continue;
+            }
+
+            // The network is sure of the beats on the pulse and hardly heard the others
+            const auto sure = followPulse(beats, strength, isDownbeat, s.from, s.to,
+                                          s.from == 0, s.to == gaps.size(), 1.0, interval, 0);
+            std::vector<double> on, off;  // both ends belong to the anchors
+            for (size_t i = s.from + 1; i < s.to; ++i)
+                (std::binary_search(sure.begin(), sure.end(), i) ? on : off).push_back(strength[i]);
+            const auto mean = [](const std::vector<double>& v)
+            {
+                return std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(v.size());
+            };
+            if (on.size() >= kAnchorGaps && !off.empty() && mean(off) < 0.5 * mean(on))
+            {
+                use(sure);
+                continue;
+            }
             if (offTime > 4.0 * interval)
                 result.sections.push_back({from, to, Outcome::otherTempo});
             continue;
@@ -280,14 +357,11 @@ MetricalLevel::Result MetricalLevel::normalise(const std::vector<float>& beats,
 
         // The beats both levels share are 2 or 3 intervals apart with triplets
         const auto kept = followPulse(beats, strength, isDownbeat, s.from, s.to,
-                                      s.from == 0, s.to == gaps.size(), doubleTime ? 1.0 : 3.0, interval);
-        result.sections.push_back({from, to, kept.empty() ? Outcome::brokenPulse : Outcome::normalised});
+                                      s.from == 0, s.to == gaps.size(), doubleTime ? 1.0 : 3.0, interval, 1);
         if (kept.empty())
-            continue;
-        for (size_t i = s.from; i <= s.to; ++i)
-            keep[i] = false;
-        for (size_t i : kept)
-            keep[i] = true;
+            result.sections.push_back({from, to, Outcome::brokenPulse});
+        else
+            use(kept);
     }
 
     result.beats.clear();
