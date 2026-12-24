@@ -5,7 +5,7 @@
 # Results in the work dir: tracks.csv, stretch.csv, tempo.csv, click.csv, match.csv, status.txt, raw/ (see batch.lua).
 # There is a runner for macOS only; batch.lua itself does not depend on the system.
 # Takes up to a minute per song. Own profile, no playback. Exit code 0 = every song was detected, every action
-# ended with a plain success text, and Match to Project left an item on its own tempo map as it was.
+# ended with a plain success text, Match to Project left an item on its own tempo map as it was and never cut one.
 set -u
 [ $# -eq 5 ] || { sed -n 2,8p "$0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)

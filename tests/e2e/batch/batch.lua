@@ -24,15 +24,17 @@ csv.tempo:write("track,action,markers,jumps_15,jumps_30,jumps_30_body,largest_ju
 csv.click:write("track,action,notes,beats,notes_on_beats,beats_with_note,worst_ms\n")
 csv.match:write("track,action,rate,item_moved,start_moved,length_change\n")
 
--- Every text ActionRunner.cpp has for plain success. Anything else - a warning, an error, a
--- remark added to a success - fails the check of that action.
+-- How every plain success text of ActionRunner.cpp begins; some have details behind it. Anything
+-- else - a warning, an error, the remark that only one pass of a loop was done - fails the check.
 local SUCCESS = {
-  "^Inserted %d+ stretch markers %(straight%)$", "^Inserted %d+ stretch markers %(bars%)$",
-  "^Inserted %d+ stretch markers %(project grid%)$", "^Inserted 1 tempo marker$", "^Inserted %d+ tempo markers$",
-  "^MIDI click track: %d+ notes %- add an instrument to hear it$",
-  "^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)$",
+  "^Inserted %d+ stretch markers %(straight%)", "^Inserted %d+ stretch markers %(bars%)",
+  "^Inserted %d+ stretch markers %(project grid%)", "^Inserted %d+ tempo markers?",
+  "^MIDI click track: %d+ notes %- add an instrument to hear it", "^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)",
 }
+-- Match had nothing to do. Nothing was applied, so the hook returns 0 (-1 in builds before that)
+local FOLLOWS = "The item already follows the project grid - nothing to change"
 local function plain_success(text)
+  if text:find("looped item", 1, true) then return false end
   for _, pattern in ipairs(SUCCESS) do if text:find(pattern) then return true end end
   return false
 end
@@ -70,8 +72,8 @@ end
 
 -- A new project with the song at 0. ids: item and take GUID of the detected item,
 -- so that the stored detection result belongs to this item as well.
-local function fresh(file, ids)
-  T.open({ items = {}, timebase = 1 })
+local function fresh(file, ids, tempo)
+  T.open({ items = {}, timebase = 1, tempo = tempo })
   r.SetMediaTrackInfo_Value(r.GetMasterTrack(0), "B_MUTE", 1)
   r.InsertTrackAtIndex(0, false)
   local item = r.AddMediaItemToTrack(r.GetTrack(0, 0))
@@ -225,25 +227,52 @@ local function song(id, file, title)
     local from = r.time_precise()
     local count = r.ReaBeat_Test_Apply(it, spec)
     status:write(string.format("%s %s -> %d  (%s)  %.2f s\n", id, action, count, T.status(), r.time_precise() - from)); status:flush()
-    T.check(id .. " " .. action, count > 0 and plain_success(T.status()), T.status())
-    return count > 0
+    local nothing_to_do = count <= 0 and spec:find("action=match", 1, true) and T.status() == FOLLOWS
+    T.check(id .. " " .. action, nothing_to_do or count > 0 and plain_success(T.status()), T.status())
+    return nothing_to_do or count > 0
   end
-  -- An item lying on a tempo map made from itself is in time with the project already:
-  -- Match to Project has nothing to do, with and without "Align first downbeat to bar"
+  local function match(it, action, align)
+    local was = T.info(it)
+    if not apply(it, action, "action=match;align=" .. align) then return end
+    local x = T.info(it)
+    row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len)
+    return x, was
+  end
+  local function prepared(what, ...)
+    local it, done = fresh(file, ids), true
+    for _, spec in ipairs({ ... }) do done = r.ReaBeat_Test_Apply(it, spec) > 0 and done end
+    T.check(id .. " before match on " .. what, done and #T.tempo_markers() > 0 and (select("#", ...) < 2 or #T.stretch(it) > 0),
+      string.format("%d tempo markers, %d stretch markers", #T.tempo_markers(), #T.stretch(it)))
+    return it
+  end
+  -- An item lying on a tempo map made from itself is in time with the project already: Match to
+  -- Project changes nothing, with and without "Align first downbeat to bar". After Project grid
+  -- the numbers are only written down: with alignment a song may move if most of its downbeats
+  -- are not on bar lines.
   local function match_after(mode)
     for align = 0, 1 do
-      local it, action = fresh(file, ids), "match-on-" .. mode .. (align == 1 and "-align" or "")
-      r.ReaBeat_Test_Apply(it, "action=tempomap;tempomode=" .. mode)
-      local was = T.info(it)
-      if apply(it, action, "action=match;align=" .. align) then
-        local x = T.info(it)
-        -- The start of the item may be cut instead of moved: the audio is early by that much too
-        local moved = x.pos - was.pos - (x.offs - was.offs) / x.rate
-        row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len)
-        T.near(id .. " " .. action .. ": rate", x.rate, 1, 0.005)
-        T.near(id .. " " .. action .. ": the audio stays in place", moved, 0, 0.005)
+      local suffix = mode .. (align == 1 and "-align" or "")
+      local it = prepared(suffix, "action=tempomap;tempomode=" .. mode)
+      local x, was = match(it, "match-on-" .. suffix, align)
+      if x then
+        local name = id .. " match-on-" .. suffix
+        T.near(name .. ": rate", x.rate, 1, 1e-9)
+        T.near(name .. ": position", x.pos, was.pos, 1e-9)
+        T.near(name .. ": start in the source", x.offs, was.offs, 1e-9)
+        T.near(name .. ": length", x.len, was.len, 1e-9)
       end
+      it = prepared(suffix .. " and grid", "action=tempomap;tempomode=" .. mode, "action=stretch;quantize=grid")
+      match(it, "match-after-grid-on-" .. suffix, align)
     end
+  end
+  -- In a project at another tempo the item is aligned, but its start is never cut
+  local function match_at(tempo)
+    local name = "match-at-" .. tempo .. "-align"
+    local x, was = match(fresh(file, ids, tempo), name, 1)
+    if not x then return end
+    T.check(id .. " " .. name .. ": not before the project start", x.pos >= 0, string.format("%.6f", x.pos))
+    T.near(id .. " " .. name .. ": start in the source", x.offs, was.offs, 1e-9)
+    T.near(id .. " " .. name .. ": plays the same part of the source", x.len * x.rate, was.len, 1e-6)
   end
   for _, mode in ipairs({ "straight", "bars" }) do
     local it = fresh(file, ids)
@@ -265,6 +294,7 @@ local function song(id, file, title)
     end
     match_after(mode)
   end
+  match_at(120); match_at(100)
   raw:close()
 end
 
