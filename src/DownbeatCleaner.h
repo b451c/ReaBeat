@@ -16,6 +16,11 @@ public:
                                     float tempo,
                                     int timeSigNum);
 
+    // False when most downbeats are only one beat apart: the network marked
+    // (nearly) every beat, as it does on a bare metronome, and says nothing
+    // about bars.
+    static bool showBars(const std::vector<float>& downbeats, const std::vector<float>& beats);
+
 private:
     static constexpr float kTooCloseRatio = 0.6f;   // < 60% of expected = erroneous extra
     static constexpr float kTooFarRatio = 1.35f;    // > 135% of expected = missing

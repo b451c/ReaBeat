@@ -286,7 +286,7 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
     result.timeSigNum = 4;
     result.timeSigDenom = 4;
     result.downbeats.clear();
-    if (downbeats.size() >= 2)
+    if (DownbeatCleaner::showBars(downbeats, result.beats))
     {
         const auto usual = MetricalLevel::outside(level.sections, downbeats);
         result.timeSigNum = TimeSigDetector::detect(result.beats, usual.size() >= 4 ? usual : downbeats);
@@ -295,8 +295,10 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
     }
     else
     {
-        // Fallback: every Nth beat
-        for (size_t i = 0; i < result.beats.size(); i += static_cast<size_t>(result.timeSigNum))
+        // Fallback: every Nth beat from the first downbeat, if there is one
+        const auto first = downbeats.empty() ? result.beats.begin()
+            : std::lower_bound(result.beats.begin(), result.beats.end(), downbeats.front());
+        for (auto i = static_cast<size_t>(first - result.beats.begin()); i < result.beats.size(); i += static_cast<size_t>(result.timeSigNum))
             result.downbeats.push_back(result.beats[i]);
     }
 

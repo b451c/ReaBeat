@@ -34,6 +34,8 @@ TEST(clickTrack, "Detector: click track at 120 BPM")
     CHECK(r.error.empty());
     CHECK_NEAR(r.tempo, 120.0, 0.2);
     CHECK(r.beats.size() > 50);
+    CHECK(r.timeSigNum == 4);
+    CHECK(r.downbeats.size() >= r.beats.size() / 4 && r.downbeats.size() <= r.beats.size() / 4 + 1);
 }
 
 // v2.0.3: one NaN sample made every logit of its 30 s chunk NaN.

@@ -9,6 +9,16 @@ static size_t nearestIndex(const std::vector<float>& sorted, float t)
     return static_cast<size_t>(it - sorted.begin());
 }
 
+bool DownbeatCleaner::showBars(const std::vector<float>& downbeats, const std::vector<float>& beats)
+{
+    if (downbeats.size() < 2 || beats.empty())
+        return false;
+    size_t single = 0;
+    for (size_t i = 1; i < downbeats.size(); ++i)
+        single += nearestIndex(beats, downbeats[i]) <= nearestIndex(beats, downbeats[i - 1]) + 1 ? 1 : 0;
+    return 2 * single <= downbeats.size() - 1;
+}
+
 size_t DownbeatCleaner::spuriousLeadingCount(const std::vector<float>& downbeats,
                                              const std::vector<float>& beats,
                                              int timeSigNum)
