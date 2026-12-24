@@ -82,6 +82,35 @@ public:
     }
 
     bool isVisible() const { return hwnd_ && IsWindowVisible(hwnd_); }
+
+#if defined(__linux__) || defined(__FreeBSD__)
+    // After a click that comes from another window GTK takes the focus for its
+    // own frame, some 20 ms after JUCE got it, and when JUCE gets it back the
+    // keys go to whatever had them before the click. Menus would close at once
+    // and typed text would be lost, so right after a click both are put right.
+    void keepFocusAfterClick()
+    {
+        auto* peer = content_ ? content_->getPeer() : nullptr;
+        if (!peer) return;
+        const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+        const auto age = juce::Time::getCurrentTime() - mouse.getLastMouseDownTime();
+        if (age > juce::RelativeTime::milliseconds(500)) return;
+
+        POINT pt;
+        RECT rc;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd_, &pt);
+        GetClientRect(hwnd_, &rc);
+        if (!PtInRect(&rc, pt)) return;  // on its way to another window
+
+        bool focused = false;
+        for (int i = juce::ComponentPeer::getNumPeers(); --i >= 0;)
+            focused = focused || juce::ComponentPeer::getPeer(i)->isFocused();
+        if (!focused) peer->grabFocus();
+
+        content_->giveKeysTo(mouse.getComponentUnderMouse());
+    }
+#endif
     bool isDocked() const { return isDocked_; }
     MainComponent* getContent() const { return content_.get(); }
     HWND getHwnd() const { return hwnd_; }

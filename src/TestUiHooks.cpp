@@ -245,6 +245,23 @@ struct UiTestAccess
 
     static void status(MC& mc, const juce::String& text) { mc.setStatus(text, MC::Colors::warning); }
 
+    // Menus and combo lists: separate desktop windows, reported also when the
+    // ReaBeat window is hidden or gone
+    static juce::String popups(const MC* mc)
+    {
+        juce::String popups;
+        if (juce::MessageManager::getInstanceWithoutCreating() == nullptr) return "-";  // no window yet
+        auto& desktop = juce::Desktop::getInstance();
+        for (int i = 0; i < desktop.getNumComponents(); ++i)
+        {
+            auto* c = desktop.getComponent(i);
+            if (c == nullptr || c == mc || !c->isVisible() || c->getPeer() == nullptr) continue;
+            const auto b = c->getPeer()->getBounds().toFloat() * platformScale(*c->getPeer());
+            popups << (popups.isEmpty() ? "" : "|") << rect(b);
+        }
+        return popups.isEmpty() ? juce::String("-") : popups;
+    }
+
     static void state(juce::StringPairArray& s, DockableWindow& win, MC& mc)
     {
         RECT cr{}, wr{};
@@ -263,6 +280,9 @@ struct UiTestAccess
             s.set("peer", juce::String(juce::roundToInt(b.getWidth())) + ","
                         + juce::String(juce::roundToInt(b.getHeight())));
             s.set("focused", peer->isFocused() ? "1" : "0");
+            const auto* keys = juce::Component::getCurrentlyFocusedComponent();
+            s.set("keysTo", keys == nullptr ? "-" : keys == &mc ? "window" : keys == &mc.waveformView ? "waveform"
+                            : keys == &mc.bpmEditor ? "bpm" : keys == &mc.targetBpmEditor ? "target" : "other");
             display(s, win.getHwnd(), *peer);
         }
 
@@ -334,17 +354,7 @@ struct UiTestAccess
         s.set("beats",         juce::String(static_cast<int>(mc.detection_.beats.size())));
         s.set("source",        mc.sourceLabel.getText());
 
-        // Menus and combo lists open as separate desktop windows
-        juce::String popups;
-        auto& desktop = juce::Desktop::getInstance();
-        for (int i = 0; i < desktop.getNumComponents(); ++i)
-        {
-            auto* c = desktop.getComponent(i);
-            if (c == nullptr || c == &mc || !c->isVisible() || c->getPeer() == nullptr) continue;
-            const auto b = c->getPeer()->getBounds().toFloat() * platformScale(*c->getPeer());
-            popups << (popups.isEmpty() ? "" : "|") << rect(b);
-        }
-        s.set("popups", popups.isEmpty() ? juce::String("-") : popups);
+        s.set("tooltip", mc.tooltipWindow_ ? control(mc, *mc.tooltipWindow_) : juce::String("-"));
         s.set("status", mc.statusLabel.getText());
     }
 
@@ -406,6 +416,7 @@ void uiState(char* buf, int bufSize)
     auto* mc = UiTestAccess::content();
     juce::StringPairArray s;
     s.set("open", mc ? "1" : "0");
+    s.set("popups", UiTestAccess::popups(mc));
     if (mc)
     {
         s.set("visible", win->isVisible() ? "1" : "0");

@@ -32,12 +32,26 @@ DockableWindow* getReaBeatWindow() { return g_window.get(); }
 // pump touches nothing of REAPER's.
 #if defined(__linux__) || defined(__FreeBSD__)
 #define REABEAT_NEEDS_JUCE_PUMP 1
+#include <juce_events/native/juce_EventLoopInternal_linux.h>
 
 static void juceMessagePump()
 {
-    // Only while the window is visible: queued messages wait for the next open
-    if (g_juceInitialised && g_window && g_window->isVisible())
+    // Only while the window is visible, and once more after that: a menu that was
+    // open has to leave the screen. Later messages wait for the next open.
+    static bool wasVisible = false;
+    if (!g_juceInitialised) return;
+    const bool visible = g_window && g_window->isVisible();
+    if (visible || wasVisible)
+    {
+        // JUCE reads X11 events only when new bytes arrive on the connection. An
+        // event that came along with the answer to some query (focus, geometry)
+        // is already in Xlib's queue: without this it waits for the next event.
+        for (int fd : juce::LinuxEventLoopInternal::getRegisteredFds())
+            juce::LinuxEventLoopInternal::invokeEventLoopCallbackForFd(fd);
+        if (g_window && g_window->isVisible()) g_window->keepFocusAfterClick();
         juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
+    }
+    wasVisible = visible;
 }
 #endif
 

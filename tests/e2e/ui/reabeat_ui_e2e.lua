@@ -205,15 +205,15 @@ local function main()
   snapshot("playing-125")
   reaper.Main_OnCommand(1016, 0); sleep(0.3)
 
-  -- Right double-click: two deletions, nothing added
+  -- Right double-click: the beat goes, its neighbour stays, nothing is added
   local w = rect(state().wave)
   if state().markerMode == "0" and w then
     local n0 = tonumber(state().beats)
     click(w.x + w.w * 0.5, w.y + w.h * 0.4, 2, 2)
     local n1 = tonumber(state().beats)
-    check("right double-click only deletes", n1 == n0 - 2, n0 .. " -> " .. n1)
+    check("right double-click deletes one beat", n1 == n0 - 1, n0 .. " -> " .. n1)
   else
-    check("right double-click only deletes", false, "not in beat mode: " .. state().markerMode)
+    check("right double-click deletes one beat", false, "not in beat mode: " .. state().markerMode)
   end
 
   -- The dialog destroyed from outside (js_ReaScriptAPI, optional)
