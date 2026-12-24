@@ -331,6 +331,7 @@ struct UiTestAccess
         return dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent());
     }
 
+    static juce::String help(MC& mc) { return mc.helpLabel.getText(); }
     static juce::TextEditor& bpmField(MC& mc) { return mc.bpmEditor; }
 };
 
@@ -344,7 +345,7 @@ struct TickCounter : juce::Timer
 };
 std::unique_ptr<TickCounter> g_ticks;
 int g_asyncPosted = 0, g_asyncDone = 0;
-juce::String g_lastHit = "none";
+juce::String g_lastHit = "none", g_lastHelp;  // under the pointer, and the help line with it there
 
 // One pointer event through the native peer, i.e. the path an OS event takes:
 // ComponentPeer::handleMouseEvent -> MouseInputSource -> findComponentAt.
@@ -396,6 +397,7 @@ void uiState(char* buf, int bufSize)
         ++g_asyncPosted;
         juce::MessageManager::callAsync([] { ++g_asyncDone; });
         s.set("hit", g_lastHit);
+        s.set("hitHelp", g_lastHelp);
     }
 
     juce::String line;
@@ -474,6 +476,7 @@ int uiClick(int x, int y, int button, int clicks)
     if (!inject(*mc, pos, up, clock)) return 0;
     if (auto* src = findSource())
         g_lastHit = UiTestAccess::nameOf(*mc, src->getComponentUnderMouse());
+    g_lastHelp = UiTestAccess::help(*mc);
     if (g_lastHit == "none"
         && mc->getLocalBounds().toFloat().contains(mc->getLocalPoint(nullptr, mc->getPeer()->localToGlobal(pos))))
     {

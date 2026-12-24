@@ -571,6 +571,7 @@ MainComponent::MainComponent()
 
     setupLabel(actionsPanel_, refNoteLabel,
                "Changes both items and the project tempo: one grid, stretch markers on both.", Colors::warning);
+    refNoteLabel.setMinimumHorizontalScale(1.0f);
 
     // The other lists remember what was chosen
     auto remember = [](juce::ComboBox& combo, const char* key, int fallback, std::function<void()> then = {})
@@ -1016,7 +1017,7 @@ void MainComponent::layoutEmptyScreen(juce::Rectangle<int> area)
     progressLabel.setBounds(area.getX(), area.getY() + 18, area.getWidth(), 16);
     if (progressBar->isVisible()) area.removeFromTop(40);
     constexpr int splashH = 82, gap = 24, lineH = 16;
-    auto text = area.withSizeKeepingCentre(std::min(area.getWidth(), 420), area.getHeight());
+    auto text = area.withSizeKeepingCentre(std::min(area.getWidth(), 460), area.getHeight());
     const int errorH = linesFor(emptyErrorLabel, text.getWidth()) * lineH;
     const int textH = linesFor(emptyLabel, text.getWidth()) * lineH;
     const int spacing = errorH > 0 && textH > 0 ? 6 : 0;

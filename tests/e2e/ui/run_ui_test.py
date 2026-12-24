@@ -57,11 +57,11 @@ def snapshot_checks(out):
             rect = state.get(control, "-")
             if rect == "-" or (control == "detect" and state.get("detectEnabled") == "0"):  # disabled = gray
                 continue
-            if control == "detect" and state.get("detected") == "1":
+            if control == "detect" and (state.get("detected") == "1" or state.get("detectText") == "Cancel"):
                 x, y, w, h = (float(v) * zoom for v in rect.split(","))
                 gray = not any(gold(x + w * f, y + 4) for f in (0.1, 0.5, 0.9))
                 ok &= gray
-                lines.append("%s  %s: Detect is gray next to a result" % ("PASS" if gray else "FAIL", name[:-10]))
+                lines.append("%s  %s: the Detect button is gray" % ("PASS" if gray else "FAIL", name[:-10]))
                 continue
             x, y, w, h = (float(v) * zoom for v in rect.split(","))
             inner = [(x + w * f, y + 4) for f in (0.1, 0.5, 0.9)] + [(x + w * f, y + h - 4) for f in (0.1, 0.5, 0.9)]

@@ -53,7 +53,14 @@ local function dockedWidth(want)
     reaper.ReaBeat_Test_UiResizeMain(want - w)
     sleep(0.8)
   end
-  return math.abs(nums(state().client)[1] - want) <= 1
+  -- Windows makes no window wider than the desktop: then as wide as that allows
+  local w = nums(state().client)[1]
+  local left, _, right = reaper.my_getViewport(0, 0, 0, 0, 0, 0, 0, 0, false)
+  if w < want - 1 and w >= right - left - 10 then
+    U.log("NOTE  " .. want .. " px wanted, the desktop allows " .. w)
+    return w
+  end
+  return math.abs(w - want) <= 1 and w
 end
 
 U.run(function()
@@ -122,10 +129,11 @@ U.run(function()
   for _, w in ipairs({ 1400, 700 }) do
     for _, pct in ipairs({ 100, 125, 150, 200 }) do
       reaper.ReaBeat_Test_UiSetScale(pct); sleep(0.3)
-      if check("docker " .. w .. " px wide", dockedWidth(w), state().client) then
+      local real = dockedWidth(w)
+      if check("docker " .. w .. " px wide", real, state().client) then
         s = state()
         check("docked " .. w .. " at " .. pct .. "%: about 260 px high", nums(s.client)[2] >= 230 and nums(s.client)[2] <= 280, s.client)
-        local two = w / pct * 100 - 32 >= 844
+        local two = real / pct * 100 - 32 >= 844
         U.setMode("match", "0")
         local wave, bpm = rect(state().wave), rect(state().bpm)
         if two then check("docked " .. w .. " at " .. pct .. "%: waveform left of the controls", bpm.x > wave.x + wave.w, state().wave .. " / " .. state().bpm) end

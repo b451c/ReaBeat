@@ -89,6 +89,7 @@ local function meterAndUndo(item)
   check("the gestures are listed", state().helpText:find("^Double%-click: add beat") ~= nil, state().helpText)
   local r, v = rect(s0.wave), nums(s0.view)
   click(r.x + (nums(s0.firstBeats)[2] - v[1]) / v[2] * r.w, r.y + r.h * 0.4, 1, 0)
+  check("over a beat: what the mouse does to it", state().hitHelp:find("^Drag: move   Double%-click: bar line on/off") ~= nil, state().hitHelp)
   keys("n")
   local view = state().view
   check("N zooms to the gap", view ~= s0.view, view)
