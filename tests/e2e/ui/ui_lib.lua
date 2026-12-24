@@ -184,6 +184,15 @@ local function selectOnly(item)
   sleep(0.5)  -- the window polls the selection
 end
 
+-- Another display: REABEAT_E2E_FLOATPOS="left top width height" is where the
+-- floating window opens (as saved by ReaBeat; on macOS y points up from the
+-- bottom of the main display and top is the title bar), REABEAT_E2E_BACKING the
+-- pixels per point it must have there
+U.FLOATPOS, U.BACKING = os.getenv("REABEAT_E2E_FLOATPOS"), tonumber(os.getenv("REABEAT_E2E_BACKING") or "")
+local function place(pos)
+  if pos then reaper.SetExtState("ReaBeat", "floatpos", pos, true) end
+end
+
 -- Runs the test as a coroutine, then quits REAPER with the window still open
 local function run(main)
   reaper.SetMediaTrackInfo_Value(reaper.GetMasterTrack(0), "B_MUTE", 1)  -- real audio device on macOS
@@ -214,6 +223,6 @@ end
 for name, f in pairs({ log = log, check = check, state = state, nums = nums, rect = rect, sleep = sleep,
                        waitFor = waitFor, points = points, click = click, wheel = wheel, reveal = reveal, clickOn = clickOn, detect = detect,
                        setMode = setMode, snapshot = snapshot, addItem = addItem, selectOnly = selectOnly,
-                       checkLayout = checkLayout, OPTIONS = OPTIONS, MODES = MODES, ALWAYS = ALWAYS,
+                       checkLayout = checkLayout, place = place, OPTIONS = OPTIONS, MODES = MODES, ALWAYS = ALWAYS,
                        run = run }) do U[name] = f end
 return U
