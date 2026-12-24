@@ -36,6 +36,13 @@ No practically-available model beats beat_this final0. BeatFM (arXiv 2508.09790,
 
 ## UX polish (forum feedback)
 
+### Linux: keys after a list opened from a BPM field
+**Symptom:** on Linux, about 1 in 80 times, the keyboard stays with the BPM field after a list opened from it closes, so
+Space does not play until the next click.
+**Cause:** GTK takes the focus for a moment after a click and JUCE then returns the keys to their previous owner.
+**Status:** a fix exists (the window remembers what the last click, Tab or Return chose). It changes the focus handling
+on every system, so it waits for tests with a real keyboard and mouse on macOS and Windows.
+
 ### Daodan #5 - Item persistence after deselect
 **Source:** Daodan post #2
 **Effort:** ~30 min + careful pointer-safety testing
