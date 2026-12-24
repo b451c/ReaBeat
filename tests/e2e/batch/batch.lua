@@ -17,9 +17,9 @@ local csv = { tracks = open("tracks.csv"), stretch = open("stretch.csv"), tempo 
 local status = open("status.txt")
 csv.tracks:write("track,file,length,detect_seconds,beats,downbeats,bpm,meter,confidence\n")
 csv.stretch:write("track,action,markers,share_outside_0.93_1.07,share_outside_0.7_1.3,longest_outside_0.93_1.07,",
-  "longest_outside_0.7_1.3,slowest,fastest,worst_10s_rate,worst_10s_at,largest_shift,largest_shift_at,last_shift\n")
+  "longest_outside_0.7_1.3,slowest,fastest,worst_10s_rate,worst_10s_at,largest_shift,largest_shift_at,last_shift,beats_on_grid\n")
 csv.tempo:write("track,action,markers,jumps_15,jumps_30,jumps_30_body,largest_jump,largest_jump_at,",
-  "downbeats_on_bars,beats_on_grid,item_moved,jumps_30_at\n")
+  "downbeats_on_bars,beats_on_grid,item_moved,jumps_30_at,signature,signature_share\n")
 csv.click:write("track,action,notes,beats,notes_on_beats,beats_with_note,worst_ms\n")
 
 local function row(file, ...)
@@ -72,7 +72,38 @@ local function fresh(file, ids)
   return item, { T.guid(item), select(2, r.GetSetMediaItemTakeInfo_String(take, "GUID", "", false)) }
 end
 
-local function measure_stretch(id, action, item, raw)
+-- Is a project time on a beat of REAPER's grid? parts = 2: or halfway between two
+local function on_beat(t, parts)
+  local num, den = r.TimeMap_GetTimeSigAtTime(0, t)
+  local _, bar = r.TimeMap2_timeToBeats(0, t + 1e-5)
+  local start = r.TimeMap2_beatsToTime(0, 0, bar)
+  local count = (r.TimeMap2_timeToQN(0, t) - r.TimeMap2_timeToQN(0, start)) * den / 4
+  -- beats of an x/8 meter are dotted quarters: any multiple of an eighth will do
+  local line = r.TimeMap2_QNToTime(0, r.TimeMap2_timeToQN(0, start) + math.floor(count * parts + 0.5) / parts * 4 / den)
+  return math.abs(line - t) <= ON_GRID
+end
+
+-- Share of the beats that are on the grid. times: where they are heard. Detected beats
+-- may be eighths at the BPM shown (above 185 per minute)
+local function share_on_grid(times)
+  if #times < 2 then return 0 end
+  local gaps = {}
+  for i = 2, #times do
+    local _, den = r.TimeMap_GetTimeSigAtTime(0, times[i])
+    gaps[#gaps + 1] = (r.TimeMap2_timeToQN(0, times[i]) - r.TimeMap2_timeToQN(0, times[i - 1])) * den / 4
+  end
+  table.sort(gaps)
+  local parts = gaps[#gaps // 2 + 1] < 0.75 and 2 or 1
+  return share(times, function(t) return on_beat(t, parts) end)
+end
+
+local function map(list, fn)
+  local t = {}
+  for i, v in ipairs(list) do t[i] = fn(v) end
+  return t
+end
+
+local function measure_stretch(id, action, item, raw, beats)
   local m, x = T.stretch(item), T.info(item)
   local time, wide, wild, run_wide, run_wild, long_wide, long_wild = 0, 0, 0, 0, 0, 0, 0
   local slow, fast, worst, worst_at, shift, shift_at = 1, 1, 1, 0, 0, 0
@@ -98,7 +129,8 @@ local function measure_stretch(id, action, item, raw)
     end
   end
   row(csv.stretch, id, action, #m, wide / x.len, wild / x.len, long_wide, long_wild, slow, fast, worst, worst_at,
-    shift, shift_at, #m > 0 and m[#m].pos - (m[#m].src - x.offs) or 0)
+    shift, shift_at, #m > 0 and m[#m].pos - (m[#m].src - x.offs) or 0,
+    share_on_grid(map(beats, function(b) return T.heard(item, b) end)))
 end
 
 local function measure_tempo(id, action, item, beats, downbeats, raw)
@@ -106,7 +138,7 @@ local function measure_tempo(id, action, item, beats, downbeats, raw)
   local first = x.pos + (beats[1] - x.offs) / x.rate
   for _, v in ipairs(T.tempo_markers()) do
     -- Not part of the map: the project's old tempo before the first beat and behind the item
-    local old = v.t < x.pos + 1e-6 and first > x.pos + 0.005 and v.bpm == 120
+    local old = v.t < x.pos + 1e-6 and v.bpm == 120 and (first > x.pos + 0.005 or action == "map-constant")
     if not old and v.t > x.pos - 1e-6 and v.t < x.pos + x.len - 1e-3 then m[#m + 1] = v end
   end
   raw:write(action, ".time"); for _, v in ipairs(m) do raw:write(string.format(" %.6f", v.t)) end
@@ -124,19 +156,20 @@ local function measure_tempo(id, action, item, beats, downbeats, raw)
     if jump > worst then worst, worst_at = jump, m[i].t end
   end
   local function heard(t) return x.pos + (t - x.offs) / x.rate end
-  local function on_beat(t)
-    local num, den = r.TimeMap_GetTimeSigAtTime(0, t)
-    local _, bar = r.TimeMap2_timeToBeats(0, t + 1e-5)
-    local start = r.TimeMap2_beatsToTime(0, 0, bar)
-    local count = (r.TimeMap2_timeToQN(0, t) - r.TimeMap2_timeToQN(0, start)) * den / 4
-    -- beats of an x/8 meter are dotted quarters: any multiple of an eighth will do
-    local line = r.TimeMap2_QNToTime(0, r.TimeMap2_timeToQN(0, start) + math.floor(count + 0.5) * 4 / den)
-    return math.abs(line - t) <= ON_GRID
+  -- The signature at most of the downbeats
+  local signature, most, counts = "", 0, {}
+  for _, d in ipairs(downbeats) do
+    local num, den = r.TimeMap_GetTimeSigAtTime(0, heard(d) + 1e-4)
+    local s = num .. "/" .. den
+    counts[s] = (counts[s] or 0) + 1
+    if counts[s] > most then signature, most = s, counts[s] end
   end
+  raw:write(action, ".sig"); for _, v in ipairs(m) do raw:write(string.format(" %d/%d", v.num, v.den)) end; raw:write("\n")
   row(csv.tempo, id, action, #m, j15, j30, body, worst, worst_at,
     share(downbeats, function(d) return T.bar_distance(heard(d)) <= ON_GRID end),
-    share(beats, function(b) return on_beat(heard(b)) end),
-    math.max(math.abs(x.pos), math.abs(x.rate - 1)), table.concat(where, " "))
+    share_on_grid(map(beats, heard)),
+    math.max(math.abs(x.pos), math.abs(x.rate - 1)), table.concat(where, " "),
+    signature, #downbeats > 0 and most / #downbeats or 0)
 end
 
 local function measure_click(id, action, item, beats, raw)
@@ -181,18 +214,20 @@ local function song(id, file, title)
   end
   for _, mode in ipairs({ "straight", "bars" }) do
     local it = fresh(file, ids)
-    if apply(it, mode, "action=stretch;quantize=" .. mode) then measure_stretch(id, mode, it, raw) end
+    if apply(it, mode, "action=stretch;quantize=" .. mode) then measure_stretch(id, mode, it, raw, beats) end
   end
   local it = fresh(file, ids)
   if apply(it, "map-constant", "action=tempomap;tempomode=constant") then
     measure_tempo(id, "map-constant", it, beats, downbeats, raw)
-    if apply(it, "grid", "action=stretch;quantize=grid") then measure_stretch(id, "grid", it, raw) end
+    if apply(it, "grid", "action=stretch;quantize=grid") then measure_stretch(id, "grid", it, raw, beats) end
   end
   for _, mode in ipairs({ "beats", "bars" }) do
     it = fresh(file, ids)
     if apply(it, "map-" .. mode, "action=tempomap;tempomode=" .. mode) then
       measure_tempo(id, "map-" .. mode, it, beats, downbeats, raw)
       if mode == "bars" and apply(it, "click", "action=click") then measure_click(id, "click", it, beats, raw) end
+      local grid = "grid-on-" .. mode
+      if apply(it, grid, "action=stretch;quantize=grid") then measure_stretch(id, grid, it, raw, beats) end
     end
   end
   raw:close()

@@ -28,4 +28,9 @@ private:
 
     // Least-squares beat interval, or 0 when it cannot be fitted.
     static double fitInterval(const std::vector<double>& beats, double interval);
+
+    // The interval within 1 % of `interval` whose even grid most beats of the piece are
+    // on, if that is a clear majority and many more than on the given one; else `interval`.
+    static double commonGrid(const std::vector<double>& beats, double interval);
+    static constexpr size_t kMaxGridBeats = 3000;  // the search is quadratic: not for hours of audio
 };

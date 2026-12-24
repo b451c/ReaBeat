@@ -77,6 +77,45 @@ double TempoEstimator::fitInterval(const std::vector<double>& beats, double inte
     return sxx > 0.0 ? sxy / sxx : 0.0;
 }
 
+double TempoEstimator::commonGrid(const std::vector<double>& beats, double interval)
+{
+    // Share of the beats within 30 ms of the best placed grid of this interval
+    constexpr double kNear = 0.03;
+    std::vector<double> phase;
+    auto best = [&](double step)
+    {
+        phase.clear();
+        for (double b : beats)
+            phase.push_back(b - std::floor(b / step) * step);
+        std::sort(phase.begin(), phase.end());
+        const size_t n = phase.size();
+        size_t most = 0;
+        for (size_t i = 0, end = 0; i < n; ++i)
+        {
+            while (end < i + n && (end < n ? phase[end] : phase[end - n] + step) - phase[i] <= 2 * kNear)
+                ++end;
+            most = std::max(most, end - i);
+        }
+        return static_cast<double>(most) / static_cast<double>(n);
+    };
+
+    const double now = best(interval);
+    if (now >= 0.8 || beats.size() > kMaxGridBeats)
+        return interval;
+    double found = now, result = interval;
+    // One step moves the last beat by half the tolerance against the first
+    const double steps = std::max(1.0, (beats.back() - beats.front()) / interval);
+    const double fine = 0.5 * kNear / steps;
+    for (double d = fine; d <= 0.01 * interval; d += fine)
+        for (double candidate : {interval - d, interval + d})
+            if (const double share = best(candidate); share > found)
+            {
+                found = share;
+                result = candidate;
+            }
+    return found >= 0.6 && found >= now + 0.2 ? result : interval;
+}
+
 float TempoEstimator::compute(const std::vector<float>& beats)
 {
     if (beats.size() < 2)
@@ -121,5 +160,8 @@ float TempoEstimator::compute(const std::vector<float>& beats)
     const bool singleTempo = fitted > 0.0
         && std::abs(fitted - typical) <= kMaxFitDeviation * typical;
 
-    return octaveCorrect(static_cast<float>(60.0 / (singleTempo ? fitted : typical)));
+    // Steps of the tempo or a passage read wrongly bend the fit. If most beats of the
+    // piece are on one even grid, that grid is the tempo
+    const std::vector<double> all(beats.begin(), beats.end());
+    return octaveCorrect(static_cast<float>(60.0 / commonGrid(all, singleTempo ? fitted : typical)));
 }
