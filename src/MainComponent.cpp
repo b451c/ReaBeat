@@ -1203,7 +1203,22 @@ void MainComponent::setHostVisible(bool visible)
         timerCallback();  // show the current selection at once
     }
     else
+    {
         stopTimer();
+        juce::PopupMenu::dismissAllActiveMenus();  // they are windows of their own
+    }
+}
+
+void MainComponent::giveKeysTo(juce::Component* clicked)
+{
+    while (clicked && !(clicked->getWantsKeyboardFocus() && clicked->isEnabled()))
+        clicked = clicked->getParentComponent();
+    if (!clicked || clicked->hasKeyboardFocus(false) || !(clicked == this || isParentOf(clicked))
+        || clicked->isCurrentlyBlockedByAnotherModalComponent()) return;
+    // Apply sends the user back to a field with an unusable number
+    for (auto* field : {&bpmEditor, &targetBpmEditor})
+        if (clicked == this && field->hasKeyboardFocus(true) && !isUsableBpmText(field->getText())) return;
+    clicked->grabKeyboardFocus();
 }
 
 void MainComponent::timerCallback()
@@ -2014,10 +2029,26 @@ void MainComponent::showOptionsMenu(juce::Component& target)
     });
 }
 
+// On Linux JUCE takes the program for inactive while a window of REAPER itself
+// has the focus, as after a click on an item, and would show no tooltips
+struct Tooltips : juce::TooltipWindow
+{
+    using juce::TooltipWindow::TooltipWindow;
+#if JUCE_LINUX || JUCE_BSD
+    juce::String getTipFor(juce::Component& c) override
+    {
+        auto* client = dynamic_cast<juce::TooltipClient*>(&c);
+        if (!client || c.isCurrentlyBlockedByAnotherModalComponent()
+            || juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()) return {};
+        return client->getTooltip();
+    }
+#endif
+};
+
 void MainComponent::setTooltipsEnabled(bool enabled)
 {
     if (!enabled) tooltipWindow_.reset();
-    else if (!tooltipWindow_) tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 600);
+    else if (!tooltipWindow_) tooltipWindow_ = std::make_unique<Tooltips>(this, 600);
 }
 
 void MainComponent::setUiScale(float scale)

@@ -39,6 +39,7 @@ public:
 
     // Polling and playhead timers run only while the window is on screen
     void setHostVisible(bool visible);
+    void giveKeysTo(juce::Component* clicked);  // see DockableWindow::keepFocusAfterClick
 
     void paint(juce::Graphics& g) override;
     void resized() override;
