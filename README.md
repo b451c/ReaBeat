@@ -12,7 +12,7 @@ Neural beat detection and tempo mapping for [REAPER](https://www.reaper.fm/). St
 
 ## Why ReaBeat?
 
-REAPER has no built-in beat detection. ReaBeat adds it as a native extension: the plugin and the ONNX Runtime library next to it in UserPlugins, plus a neural network model (79 MB) that it downloads once. It uses [beat-this](https://github.com/CPJKU/beat_this) (CPJKU, ISMIR 2024) - the neural network with the best published F1 scores for beat and downbeat tracking.
+REAPER has no built-in beat detection. ReaBeat adds it as a native extension: the plugin and the ONNX Runtime library next to it in UserPlugins, plus a neural network model (79 MB) that it downloads once. It uses [beat-this](https://github.com/CPJKU/beat_this) (CPJKU, ISMIR 2024) - a neural network with some of the best published F1 scores for beat and downbeat tracking.
 
 **No Python. No server. Everything runs on your computer.**
 
@@ -25,27 +25,26 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 ### Detection
 - **Neural beat detection** - beat-this model (ISMIR 2024, state-of-the-art accuracy)
 - **Automatic downbeat detection** - neural downbeats, not naive every-4th-beat
-- **Time signature** - detected from downbeat spacing, plus a manual override dropdown (Auto / 2/4 / 3/4 / 4/4 / 6/8 / 9/8 / 12/8) that recomputes bars - use it when compound meters get detected as 4/4
+- **Time signature** - detected from downbeat spacing, plus a manual override dropdown (Auto / 2/4 / 3/4 / 4/4 / 6/8 / 9/8 / 12/8) that recomputes bars. Pick the meter there when Auto is wrong: 6/8, 9/8 and 12/8 are not detected, and a 3/4 dance can come out as 2/4. A recording without a recognisable meter (a bare click, for example) gets 4/4 bars from its first beat
 - **Cancellable** - the Detect button turns into Cancel while detection runs
 - **BPM from filename** - parses "120bpm" patterns, shows hint if different from detected
 - **Per-item cache** - switch items without re-detecting; the status shows "Earlier result"
 
 ### Four Action Modes
 - **Match Tempo** - adjust playrate to target BPM (pitch preserved). Match to project tempo or to another detected item for multi-track sync.
-<!-- v2.0.4: confirm wording -->
-- **Insert Tempo Map** - sync REAPER's grid to audio. Constant, variable-bars, or variable-beats (follows every tempo change in the performance). Only tempo markers inside the item are replaced; markers elsewhere in the project are preserved. No audio item in the project is moved or stretched when the grid changes.
+- **Insert Tempo Map** - sync REAPER's grid to audio. Constant, variable-bars, or variable-beats (follows every tempo change in the performance). Only tempo markers inside the item are replaced; markers elsewhere in the project are preserved. No audio item in the project is moved or stretched when the grid changes. A variable map follows the detected beats literally: one uneven interval shows as a tempo jump, so use Constant for steady material or correct the beat first.
 - **Insert Stretch Markers** - quantize audio to a grid:
   - **Straight** - mathematical grid from detected BPM (default, best for modern music)
   - **Bars** - downbeat subdivision with variable bar lengths (live recordings)
-  - **Project grid** - snap to REAPER's project grid (multi-track sync)
+  - **Project grid** - beat by beat onto REAPER's project grid (multi-track sync)
   - **Off** - markers at the detected beats, nothing is moved
   - **Strength** slider (0-100%) - partial quantization, industry standard
-<!-- v2.0.4: confirm wording -->
+  - Projects made with 2.0.3 on items trimmed at the start: Apply again, 2.0.3 wrote those markers in the wrong place
 - **MIDI Click Track** - creates a track below the item with one MIDI note on every detected beat, downbeats on a different note and louder. It follows the timing of the recording without changing the project tempo. Add an instrument to the new track to hear it.
 
 ### Interactive Waveform Editor
 - **Beat editing** - drag, add (double-click), delete (right-click), toggle downbeat
-- **Marker editing** - after Apply, edit individual stretch markers directly in REAPER; the **BEATS | MARKERS** switch in the corner goes back to the beats
+- **Marker editing** - after Apply, edit individual stretch markers directly in REAPER; the **BEATS | MARKERS** switch in the corner goes back to the beats. The numbers between the markers show the playback rate, as REAPER does
 - **Gap highlighting** - red tint over missing-beat regions with teal suggestion lines at the strongest transients; the line under the waveform counts them, **N** jumps to the next one
 - **Seek** - click waveform to set REAPER cursor (accounts for stretch markers)
 - **Zoom/scroll** - mouse wheel zoom, shift+scroll / trackpad swipe / middle-mouse drag to pan, clickable+draggable scroll thumb at the bottom edge
@@ -58,7 +57,8 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 - Single Ctrl+Z undoes the entire operation
 
 ### Quality
-- **Onset refinement** - snaps each beat to nearest audio transient (+/-30ms, sample-level precision). Currently disabled past 10 minutes of audio to avoid a multi-gigabyte spectral buffer; the neural model alone still gives ~20 ms precision in that case. A streaming rewrite that lifts the length cap is on the [roadmap](docs/roadmap.md).
+- **Beats between the model's frames** - the network works in steps of 20 ms; each beat is placed between them by interpolation, at any length of audio
+- **One beat level** - passages that the model reads in double time or 3 against 2 are brought in line with the rest of the song
 - **Beat interpolation** - fills gaps in quiet sections using sub-threshold model hints
 - **Consistency pass** - removes isolated false-positive beats
 - **Octave correction** - [/2] [x2] buttons, 78-185 BPM range
@@ -151,11 +151,11 @@ Most desktop distributions already have them. `libcurl4` is needed only for the 
 
 ### First Run
 
-The first time its window opens, ReaBeat downloads the neural network model (~79MB) to `~/.reabeat/models/`. A progress bar in the plugin window shows the download status; the **Detect Beats** button is replaced with **Downloading model...** until the download completes. This happens once; subsequent launches use the cached model.
+The first time its window opens, ReaBeat downloads the neural network model (~79MB) to `~/.reabeat/models/`. A progress bar in the plugin window shows the download status; until it completes the **Detect Beats** button reads **Cancel** and stops the download. If the download fails, click **Try again**. This happens once; subsequent launches use the cached model.
 
 **Portable / offline install:** if `~/.reabeat/models/` is not usable (portable REAPER, restricted network), place `beat_this_final0.onnx` directly in your UserPlugins folder next to the plugin binary. ReaBeat will load the model from there and skip the download. The file is available from the [v2.0.0-model release](https://github.com/b451c/ReaBeat/releases/tag/v2.0.0-model).
 
-**Long items:** detection has been tested on 30+ minute drum stems and full-length classical material. Items beyond 10 minutes skip per-transient refinement (which would otherwise demand multi-gigabyte spectral buffers) - the neural model alone already gives ~20 ms beat precision.
+**Long items:** detection has been tested on 30+ minute drum stems and full-length classical material. Items of any length are analysed the same way. If the memory is not enough, ReaBeat says so: split the item and detect the parts.
 
 ### Uninstall
 
@@ -169,7 +169,7 @@ Remove ReaBeat the way you installed it: in ReaPack, with **Remove all files in 
 
 ### Open ReaBeat
 
-**Actions > Show action list**, search for "ReaBeat" and run **ReaBeat: Show/Hide Window**. From there you can also assign a shortcut or a toolbar button. The same entry is in the **Extensions** menu (since 2.0.4).
+**Actions > Show action list**, search for "ReaBeat" and run **ReaBeat: Show/Hide Window**. From there you can also assign a shortcut or a toolbar button. The same entry is in the **Extensions** menu (since 2.1.0).
 
 ### Steps
 
@@ -178,7 +178,7 @@ Remove ReaBeat the way you installed it: in ReaPack, with **Remove all files in 
 3. Click **Detect Beats**
 4. Review beats on the waveform - edit if needed (drag, double-click, right-click)
 5. Choose an action: Match Tempo, Tempo Map, Stretch Markers or MIDI Click Track
-6. Adjust settings (quantize mode, strength, quality)
+6. Adjust settings (quantize mode, strength, stretch mode)
 7. Click **Apply**
 8. In marker edit mode: fine-tune individual stretch markers directly
 
@@ -209,19 +209,22 @@ reaper_reabeat.dylib / .dll / .so
     +-- JUCE UI                   Window, controls, waveform editor
     +-- MelSpectrogram            PocketFFT, Slaney mel, matching torchaudio
     +-- ONNX Inference            Chunked, 50fps, beat-this model
-    +-- Postprocessing            Peak detection, interpolation, onset refinement
+    +-- Postprocessing            Peak detection, one beat level, gap filling, tempo, bars
     +-- REAPER API                Direct calls (no TCP, no Lua wrapper)
 ```
 
 | Module | Purpose |
 |--------|---------|
 | `BeatDetector` | High-level detection orchestration |
+| `Resampler` | Band-limited conversion to 22050 Hz |
 | `MelSpectrogram` | FFT + mel filterbank (PocketFFT) |
 | `InferenceProcessor` | ONNX chunked inference with overlap |
 | `Postprocessor` | Peak detection + deduplication |
-| `TempoEstimator` | Phase-aware BPM (circular mean + regression) |
+| `MetricalLevel`, `PulseBridge` | One beat level for the whole piece, steady pulse across breaks and fills |
 | `BeatInterpolator` | Fill missing beats in quiet sections |
-| `OnsetRefinement` | Snap to audio transients (+/-30ms) |
+| `BeatConsistency` | Remove isolated false-positive beats |
+| `TempoEstimator` | BPM from the even grid that most beats are on |
+| `TimeSigDetector`, `DownbeatCleaner` | Time signature and bars |
 | `ReaperActions` | All REAPER API operations (undo blocks) |
 | `OrtRuntime` | Loads ReaBeat's own copy of ONNX Runtime by full path and reports why it did not load |
 | `MainComponent` | Full UI with waveform editor |
