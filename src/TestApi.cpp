@@ -190,7 +190,9 @@ int apply(MediaItem* item, const char* specText)
 
     const auto result = run(item, take, stored->second, o, ref.item ? &ref : nullptr);
     g_status = result.message;
-    return result.count > 0 ? result.count : -1;
+    if (result.count > 0)
+        return result.count;
+    return result.level == Level::kSuccess ? 0 : -1;  // 0 = there was nothing to change
 }
 
 void* applyVararg(void** a, int n)
@@ -203,7 +205,8 @@ void* applyVararg(void** a, int n)
 
 const char kApplyDef[] =
     "int\0MediaItem*,const char*\0item,spec\0"
-    "ReaBeat test hook: run an action like the Apply button. spec is key=value;key=value.\0";
+    "ReaBeat test hook: run an action like the Apply button. spec is key=value;key=value. "
+    "Returns what the action made (markers, notes or 1), 0 = nothing to change, -1 = refused or failed.\0";
 
 // --- ReaBeat_Test_GetStatus ---
 

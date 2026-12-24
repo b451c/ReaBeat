@@ -21,7 +21,8 @@ return function(T)
 
   local function untouched(tag, item, spec)
     local before, undo = T.snapshot(), r.Undo_CanUndo2(0)
-    T.apply(item, spec)
+    local n = T.apply(item, spec)
+    T.check(tag .. "returns 0, not an error", n == 0, tostring(n))
     T.check(tag .. "nothing changed", T.snapshot() == before)
     T.check(tag .. "no undo point", r.Undo_CanUndo2(0) == undo, tostring(r.Undo_CanUndo2(0)))
     T.check(tag .. "says so", T.status() == TEXT, T.status())
@@ -55,6 +56,12 @@ return function(T)
     local tag = string.format("x item at %g BPM, project %g, %d beats: ", own, project, #e)
     T.near(tag .. "rate", T.info(item).rate, project / own, 1e-6)
     T.near(tag .. "downbeats on bar lines", T.max_dev(ed, function(x) return T.bar_distance(T.heard(item, x)) end), 0, 0.001)
+  end
+  -- a refusal still returns -1
+  do
+    local item = T.open({ items = { { file = silent, len = 40 } } }); T.set(item, steady, steady_d, 120)
+    r.SetMediaItemInfo_Value(item, "C_LOCK", 1)
+    T.check("x locked item: -1", T.apply(item, "action=match") == -1, T.status())
   end
   -- a typed target is always applied
   do

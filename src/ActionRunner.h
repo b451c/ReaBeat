@@ -40,7 +40,7 @@ namespace ActionRunner
 
     struct Result
     {
-        int count = 0;              // markers / notes / 1; 0 = nothing was changed
+        int count = 0;              // markers / notes / 1; 0 = nothing was changed (with kSuccess: nothing to change)
         Level level = Level::kError;
         std::string message;
     };
