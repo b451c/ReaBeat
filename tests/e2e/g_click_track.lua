@@ -1,5 +1,5 @@
 -- (g) MIDI click track: one note per beat, where the beat is heard, also after tempo edits.
--- New in v2.0.4. RED without the "ignore project tempo" setting: the notes follow the grid
+-- New in v2.1.0. RED without the "ignore project tempo" setting: the notes follow the grid
 -- when the tempo changes later (5.33 -> 6.30 s).
 local r = reaper
 return function(T)

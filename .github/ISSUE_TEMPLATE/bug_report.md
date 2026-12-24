@@ -20,7 +20,7 @@ What should have happened.
 **Environment:**
 - OS and processor: [e.g. macOS 15.1 Apple Silicon, Windows 11 x64, Ubuntu 24.04 x86_64]
 - REAPER version: [e.g. 7.85]
-- ReaBeat version: [shown next to the title in its window, e.g. 2.0.4]
+- ReaBeat version: [shown next to the title in its window, e.g. 2.1.0]
 - Installed with: [ReaPack / manually]
 
 **If ReaBeat does not load or cannot detect:**
