@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <optional>
@@ -324,6 +325,18 @@ double nearestBarLine(double pos)
     const int m = measureAt(pos);
     const double a = barLineTime(m), b = barLineTime(m + 1);
     return std::abs(pos - a) <= std::abs(pos - b) ? a : b;
+}
+
+// Bar number as the ruler shows it, with the measure offset of the project settings.
+std::optional<int> barNumber(double barLine)
+{
+    char text[64] = {};
+    format_timestr_pos(barLine + 1e-4, text, sizeof(text), 2);  // measures.beats
+    char* end = nullptr;
+    const long number = std::strtol(text, &end, 10);
+    if (end == text || *end != '.')
+        return std::nullopt;
+    return static_cast<int>(number);
 }
 
 // The beat lines of the project grid, numbered from an anchor, with the spacing
@@ -1888,8 +1901,11 @@ bool ReaperActions::followsProject(MediaItem_Take* take, MediaItem* item, const 
 }
 
 bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
-                               double bpm, double targetQuarterBpm, bool alignDownbeat)
+                               double bpm, double targetQuarterBpm, bool alignDownbeat,
+                               std::optional<int>* onBar)
 {
+    if (onBar)
+        onBar->reset();
     if (!take || !item || bpm <= 0 || targetQuarterBpm <= 0)
         return false;
 
@@ -1927,18 +1943,35 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
             {
                 // One tempo: where most beats fit, not where the first downbeat happens to
                 // be. On a map with many there is no such grid, only its own bar lines
-                double down = beats[firstDownbeat(beats)].time;
-                if (const Bar meter = barOf(data, bpm); meter.fits && !tempoUnder(beats).varies)
-                    down = fittedBarLine(beats, data, 60.0 / bpm * meter.factor / rate);
+                const Beat& first = beats[firstDownbeat(beats)];
+                double down = first.time;
+                const auto project = tempoUnder(beats);
+                if (const Bar meter = barOf(data, bpm); meter.fits && !project.varies)
+                {
+                    const double interval = 60.0 / bpm * meter.factor / rate;
+                    down = fittedBarLine(beats, data, interval);
+                    // A typed tempo that is not the project's: only one bar line of the item
+                    // can be on one of the project, and that is the one of the first downbeat
+                    if (const double bar = static_cast<double>(beatsPerBar(data)) * interval;
+                        bar > 0 && std::abs(targetQuarterBpm / project.bpm - 1.0) > 1e-6)
+                        down += std::round((first.time - down) / bar) * bar;
+                }
                 const double bar = nearestBarLine(down);
                 double pos = map.itemStart() + (bar - down);
                 // The item cannot start before 0. A few ms are accepted as they are, else it
                 // goes to a later bar. Its start is never cut
+                const bool besideBar = pos < -0.001 && pos > -0.030;
                 if (pos < 0 && pos > -0.030)
                     pos = 0;
                 for (int m = measureAt(bar + 1e-4), i = 0; pos < 0 && i < 64; ++i)
                     pos = map.itemStart() + (barLineTime(++m) - down);
                 SetMediaItemInfo_Value(item, "D_POSITION", pos);
+
+                // In a song that drifts the fitted grid can leave the first downbeat off the bar
+                const double lands = first.time + pos - map.itemStart();
+                const double line = nearestBarLine(lands);
+                if (onBar && first.downbeat && !besideBar && std::abs(lands - line) < 0.030)
+                    *onBar = barNumber(line);
             }
         }
         UpdateItemInProject(item);

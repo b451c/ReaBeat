@@ -25,6 +25,7 @@
 #define REAPERAPI_WANT_DockWindowActivate
 #define REAPERAPI_WANT_DockWindowAddEx
 #define REAPERAPI_WANT_DockWindowRemove
+#define REAPERAPI_WANT_format_timestr_pos
 #define REAPERAPI_WANT_GetActiveTake
 #define REAPERAPI_WANT_GetExtState
 #define REAPERAPI_WANT_GetItemStateChunk

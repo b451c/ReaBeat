@@ -59,13 +59,13 @@ function T.wav(name, times, dur)
 end
 
 -- Open a generated project. o: tempo, timebase (1 = beats), tempoenv (1 = beats),
--- markers = {{time, bpm}, ...}, items = {{file, pos, len, offs, rate, extra}, ...}
+-- measoffs (measure offset of the project), markers = {{time, bpm}, ...}, items = {{file, pos, len, offs, rate, extra}, ...}
 -- (one track per item). Returns the items.
 function T.open(o)
   local tb = o.timebase or 0
   local L = { '<REAPER_PROJECT 0.1 "7.0" 1700000000', "  TIMELOCKMODE " .. tb,
     "  TEMPOENVLOCKMODE " .. (o.tempoenv or 0), "  SAMPLERATE 44100 1 0",
-    string.format("  TEMPO %.10f 4 4", o.tempo or 120) }
+    string.format("  PROJOFFS 0 %d 0", o.measoffs or 0), string.format("  TEMPO %.10f 4 4", o.tempo or 120) }
   if o.markers then
     L[#L + 1] = "  <TEMPOENVEX\n    ACT 1 -1\n    VIS 1 0 1\n    DEFSHAPE 1 -1 -1"
     for _, m in ipairs(o.markers) do L[#L + 1] = string.format("    PT %.10f %.10f 1", m[1], m[2]) end

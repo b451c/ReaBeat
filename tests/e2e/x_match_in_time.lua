@@ -63,11 +63,47 @@ return function(T)
     r.SetMediaItemInfo_Value(item, "C_LOCK", 1)
     T.check("x locked item: -1", T.apply(item, "action=match") == -1, T.status())
   end
+  -- The status names the bar of the first downbeat, as the ruler does; only if it is on one
+  local function bar_at(t)      -- counted by hand: bar lines up to t
+    local n = 0
+    while r.TimeMap2_beatsToTime(0, 0, n) < t + 0.001 do n = n + 1 end
+    return n
+  end
+  local function says(tag, bar)
+    local text = T.status()
+    local want = bar and ", first downbeat on bar " .. bar or ""
+    T.check(tag .. ": status ends with '" .. want .. "'", text:match("^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)(.*)$") == want, text)
+  end
+  for _, c in ipairs({
+    { "downbeat at 0.1", first = 0.1, bar = 2 }, { "downbeat at 0", first = 0, bar = 1 },
+    { "downbeat at 0.01, stays beside bar 1", first = 0.01 }, { "downbeat at 0.03, stays beside bar 1", first = 0.03 },
+    { "no Align", first = 0.1, spec = "action=match" }, { "no downbeats", first = 0.1, plain = true },
+    { "in the middle of the project", first = 0.7, pos = 61.3, bar = 32 },
+    { "typed target", first = 0.7, pos = 61.3, spec = "action=match;align=1;target=110", bar = 32 },
+    { "measure offset 4", first = 0.1, measoffs = 4, bar = 6 }, { "measure offset -3", first = 0.1, measoffs = -3, bar = -1 },
+    { "first downbeat 8 ms off its grid", first = 0.7, pos = 61.3, off = 0.008, bar = 32 },
+    { "first downbeat 90 ms off its grid", first = 0.7, pos = 61.3, off = 0.09 },
+  }) do
+    local e, ed = T.beats(c.first, 0.6, 40, 4)
+    if c.off then e[1] = e[1] + c.off; ed[1] = e[1] end
+    local item = T.open({ measoffs = c.measoffs, items = { { file = silent, pos = c.pos, len = 24 } } })
+    T.set(item, e, c.plain and {} or ed, 100)
+    T.apply(item, c.spec or "action=match;align=1")
+    says("x " .. c[1], c.bar)
+    if c.bar then T.check("x " .. c[1] .. ": it is there", bar_at(T.heard(item, ed[1] - (c.off or 0))) == c.bar - (c.measoffs or 0)) end
+  end
   -- a typed target is always applied
   do
     local item = T.open({ items = { { file = silent, len = 40 } } }); T.set(item, steady, steady_d, 120)
     T.apply(item, "action=match;target=60"); T.near("x typed target an octave away: applied", T.info(item).rate, 0.5, 1e-6)
   end
+  -- at another tempo than the project only one bar can be on a bar line: the first
+  for _, target in ipairs({ 60, 97, 110, 131.5 }) do for _, pos in ipairs({ 0, 61.3 }) do
+    local e, ed = T.beats(0.7, 0.6, 60, 4)
+    local item = T.open({ items = { { file = silent, pos = pos, len = 37 } } }); T.set(item, e, ed, 100)
+    T.apply(item, "action=match;align=1;target=" .. target)
+    T.near(string.format("x typed target %g, item at %g: first downbeat on a bar line", target, pos), T.bar_distance(T.heard(item, ed[1])), 0, 0.001)
+  end end
 
   -- somebody else's variable map: the first downbeat goes to the bar line nearest to it
   for _, pos in ipairs({ 6, 20.7 }) do
@@ -81,6 +117,7 @@ return function(T)
     table.sort(bars, function(x, y) return math.abs(x - lands) < math.abs(y - lands) end)
     T.apply(other, "action=match;align=1")
     T.near("x on another item's map, at " .. pos .. ": first downbeat on the nearest bar line", T.heard(other, ed[1]), bars[1], 0.001)
+    says("x on another item's map, at " .. pos, bar_at(bars[1]))
   end
 
   -- start of the project: up to 30 ms are left, more goes to the next bar; nothing is cut

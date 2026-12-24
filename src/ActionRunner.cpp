@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <optional>
 
 namespace
 {
@@ -190,11 +191,14 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 return fail(Level::kWarning, format(
                     "%.1f to %.1f BPM is too far (%.1fx). Try /2 or x2.",
                     quarterBpm, target, ratio));
-            if (!ReaperActions::matchTempo(take, item, data, bpm, target, options.alignDownbeat))
+            std::optional<int> bar;
+            if (!ReaperActions::matchTempo(take, item, data, bpm, target, options.alignDownbeat, &bar))
                 return fail(Level::kError, "Could not change the item's playback rate");
             result.count = 1;
             result.level = Level::kSuccess;
             result.message = format("Item now plays at %.1f BPM (rate %.3fx)", target, ratio);
+            if (bar)
+                result.message += format(", first downbeat on bar %d", *bar);
             break;
         }
 

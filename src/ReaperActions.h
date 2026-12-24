@@ -2,6 +2,7 @@
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -74,9 +75,11 @@ public:
                               const BeatData& data, TempoMapMode mode, double bpm);
 
     // Set the item's playrate so that bpm (beats) plays at targetQuarterBpm.
-    // alignDownbeat moves the item so its first audible downbeat is on a bar line.
+    // alignDownbeat moves the item so its first audible downbeat is on a bar line; onBar gets
+    // the number of that bar as REAPER's ruler shows it, or nothing if the downbeat is beside it.
     static bool matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
-                           double bpm, double targetQuarterBpm, bool alignDownbeat);
+                           double bpm, double targetQuarterBpm, bool alignDownbeat,
+                           std::optional<int>* onBar = nullptr);
 
     // Reference defines the grid; both items get stretch markers on it.
     // Returns the number of stretch markers on the slave.
