@@ -16,7 +16,7 @@ return function(T)
     local item = T.open({ markers = { { 0, 120 }, { 60, 90 } }, items = { { file = T.wav("lp", b, 9.6), pos = 4, len = 28.8 } } })
     r.SetMediaItemInfo_Value(item, "B_LOOPSRC", 1); T.set(item, b, d, 100)
     T.apply(item, "action=tempomap;tempomode=constant")
-    T.check("q looped item: says so", T.status():find("first pass only") ~= nil, T.status())
+    T.check("q looped item: says so", T.status():find("only the first pass was done") ~= nil, T.status())
     T.near("q looped item: first pass on bar lines", T.max_dev(d, function(t) return T.bar_distance(4 + t) end), 0, 0.001)
     T.near("q looped item: later marker at its bar", T.grid(60).off, 0, 0.001)
   end

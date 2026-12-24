@@ -100,8 +100,9 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
         if (ReaperActions::hasTempoMap())
             return fail(Level::kWarning, "Project has a tempo map - use Insert Tempo Map instead");
         if (!ReaperActions::setSessionTempo(quarterBpm))
-            return fail(Level::kError, "Could not set the session tempo");
-        return {1, Level::kSuccess, format("Session tempo set to %.1f BPM", quarterBpm)};
+            return fail(Level::kError, "Could not set the project tempo");
+        return {1, Level::kSuccess, format("Project tempo set to %.1f BPM%s", quarterBpm,
+                                                data.timeSigDenom == 8 ? " (quarter notes)" : "")};
     }
 
     if (auto problem = unsupportedSource(take); !problem.empty())
@@ -119,7 +120,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
         {
             if (data.beats.empty() || (options.downbeatsOnly && data.downbeats.empty()))
                 return fail(Level::kError, options.downbeatsOnly
-                    ? "No downbeats detected - try 'Every beat' mode"
+                    ? "No downbeats found. Set Markers to Every beat."
                     : "No beats detected - run detection first");
 
             ReaperActions::StretchParams params;
@@ -130,7 +131,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             params.downbeatsOnly = options.downbeatsOnly;
             result.count = ReaperActions::insertStretchMarkers(take, item, data, params);
             if (result.count <= 0)
-                return fail(Level::kError, "Failed to insert stretch markers - check item state");
+                return fail(Level::kError, "Could not insert stretch markers in this item");
 
             static const char* modeNames[] = {"", "", " (straight)", " (bars)", " (project grid)"};
             const int q = options.quantize;
@@ -147,7 +148,8 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 {
                     result.level = Level::kWarning;
                     result.message = format(
-                        "%d markers, but the session tempo (%.0f) is not the item's (%.0f) - insert a tempo map first",
+                        "Inserted %d markers, but the project is at %.0f BPM and the item at %.0f. "
+                        "Undo, then Insert Tempo Map first.",
                         result.count, gridBpm, played);
                 }
             }
@@ -165,7 +167,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             if (result.count == 0)
                 return fail(Level::kError, "No tempo markers inserted - no beats inside the item");
             result.level = Level::kSuccess;
-            result.message = format("Inserted %d tempo marker(s)", result.count);
+            result.message = format("Inserted %d tempo marker%s", result.count, result.count == 1 ? "" : "s");
             break;
         }
 
@@ -176,20 +178,20 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             const double ratio = target / quarterBpm;
             if (extremeRatio(ratio))
                 return fail(Level::kWarning, format(
-                    "Tempo ratio too extreme: %.1f -> %.1f BPM (%.1fx) - try /2 or x2",
+                    "%.1f to %.1f BPM is too far (%.1fx). Try /2 or x2.",
                     quarterBpm, target, ratio));
             if (!ReaperActions::matchTempo(take, item, data, bpm, target, options.alignDownbeat))
-                return fail(Level::kError, "Match tempo failed - check item selection");
+                return fail(Level::kError, "Could not change the item's playback rate");
             result.count = 1;
             result.level = Level::kSuccess;
-            result.message = format("Matched %.1f -> %.1f BPM (%.2fx)", quarterBpm, target, ratio);
+            result.message = format("Item now plays at %.1f BPM (rate %.3fx)", target, ratio);
             break;
         }
 
         case Action::kSync:
         {
             if (!reference || reference->data.beats.empty() || data.beats.empty())
-                return fail(Level::kWarning, "Sync failed: detect both tracks first");
+                return fail(Level::kWarning, "Detect beats in both items first");
             if (!ReaperActions::isValid(reference->item, reference->take) || reference->item == item)
                 return fail(Level::kWarning,
                     "Sync failed: reference item not found (deleted, or another take is active)");
@@ -202,7 +204,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 * GetMediaItemTakeInfo_Value(reference->take, "D_PLAYRATE");
             if (extremeRatio(effective / bpm))
                 return fail(Level::kWarning, format(
-                    "Tempo ratio too extreme: %.1f -> %.1f BPM (%.1fx)", bpm, effective, effective / bpm));
+                    "%.1f to %.1f BPM is too far (%.1fx). Try /2 or x2.", bpm, effective, effective / bpm));
 
             const double gridBpm = Meter::toQuarterBpm(effective, reference->data.timeSigDenom);
             if (tempoOutOfRange(gridBpm))
@@ -213,8 +215,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             if (result.count <= 0)
                 return fail(Level::kWarning, "Sync failed: no beats inside one of the items");
             result.level = Level::kSuccess;
-            result.message = format("Synced: tempo map + %.1f BPM + %d markers",
-                gridBpm, result.count);
+            result.message = format("Both items now follow one %.1f BPM grid", gridBpm);
             break;
         }
 
@@ -234,7 +235,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
     if (result.level == Level::kSuccess && playsPastSourceEnd(item, take))
     {
         result.level = Level::kWarning;
-        result.message += " - looped item: first pass only";
+        result.message += " - looped item: only the first pass was done";
     }
     return result;
 }
