@@ -4,8 +4,8 @@
   run_ui_test.py --reaper REAPER_BINARY --plugin PLUGIN --ort ORT_LIB --model MODEL.onnx --out DIR
                  [--script reabeat_ui_e2e.lua] [--set key=value ...] [--timeout 600]
 
-On macOS REAPER_BINARY is REAPER.app/Contents/MacOS/REAPER; ORT_LIB keeps its
-file name there, because the plugin links to that name.
+On macOS REAPER_BINARY is REAPER.app/Contents/MacOS/REAPER. ORT_LIB may have
+any file name; it is installed under the name the plugin looks for.
 
 DIR receives results.txt, the window snapshots and their state lines. The
 profile (its own reaper.ini and UserPlugins) lives in DIR/profile and is
@@ -128,7 +128,9 @@ def main():
     os.makedirs(os.path.join(prof, "Scripts"))
     shutil.copy(a.plugin, plugins)
     if a.ort:
-        ort_name = {"win32": "onnxruntime.dll", "darwin": os.path.basename(a.ort)}.get(sys.platform, "libonnxruntime.so.1")
+        # installed next to the plugin under the name ReaBeat looks for first
+        arch = os.path.splitext(os.path.basename(a.plugin))[0].replace("reaper_reabeat-", "")
+        ort_name = "%sreabeat_onnxruntime-%s%s" % ("" if sys.platform == "win32" else "lib", arch, os.path.splitext(a.plugin)[1])
         shutil.copy(a.ort, os.path.join(plugins, ort_name))
     if a.model:
         shutil.copy(a.model, os.path.join(plugins, "beat_this_final0.onnx"))

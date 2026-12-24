@@ -11,7 +11,7 @@ static BeatDetector& detector()
 {
     // Never destroyed: a static session would outlive ONNX Runtime's own statics
     static auto* d = new BeatDetector;
-    OrtRuntime::preload();  // Windows: takes onnxruntime.dll from the folder of the test
+    OrtRuntime::preload();  // takes the library from the folder of the test
     static const bool loaded = d->loadModel(std::getenv("REABEAT_MODEL"));
     CHECK(loaded);
     return *d;
