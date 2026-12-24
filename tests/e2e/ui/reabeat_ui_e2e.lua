@@ -24,7 +24,8 @@ local function clearMarkers()
 end
 
 local function workAreaHeight()
-  local _, t, _, b = reaper.my_getViewport(0, 0, 0, 0, 0, 0, 0, 0, true)
+  local w = rect(state().window)
+  local _, t, _, b = reaper.my_getViewport(0, 0, 0, 0, w.x, w.y, w.x + w.w, w.y + w.h, true)
   return math.abs(b - t)
 end
 
@@ -108,6 +109,7 @@ local function main()
   reaper.SetMediaItemSelected(item, true)
   reaper.UpdateArrange()
 
+  U.place(U.FLOATPOS)
   local cmd = reaper.NamedCommandLookup("_ReaBeat_ShowWindow")
   reaper.Main_OnCommand(cmd, 0)
   check("window opens", state().open == "1" and state().visible == "1", state().raw)
@@ -136,6 +138,11 @@ local function main()
           math.abs(c[2] - 710 * scale) <= 3 or (710 * scale > limit - 60 and wnd.h <= limit), s.client .. " limit " .. limit)
     check(tag .. " content covers the client area", math.abs(p[1] - c[1]) <= 1 and math.abs(p[2] - c[2]) <= 1, s.peer .. " vs " .. s.client)
 
+    if U.BACKING then
+      check(tag .. " on the display asked for", tonumber(s.backing) == U.BACKING and tonumber(s.layerScale) == U.BACKING,
+            "window " .. tostring(s.backing) .. " layer " .. tostring(s.layerScale) .. " display " .. tostring(s.display))
+    end
+
     clicksHitControls(tag, scale)
 
     s = state()
@@ -143,6 +150,7 @@ local function main()
     c = nums(s.client)
     check(tag .. " Apply is inside the window", r and r.y + r.h <= c[2] and r.x + r.w <= c[1], tostring(s.apply) .. " in " .. s.client)
     snapshot("scale-" .. pct)
+    if U.BACKING then snapshot("scale-" .. pct .. "-pixels", U.BACKING) end
   end
 
   -- BPM field through the real key path

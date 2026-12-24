@@ -783,6 +783,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <h3>No beats detected</h3>
 <p>Ensure the selected item contains audio (not an empty item or MIDI). Check that the model file exists at <code>~/.reabeat/models/beat_this_final0.onnx</code>. If it is missing or damaged, delete the models folder and restart REAPER; ReaBeat downloads it again when its window opens.</p>
 
+<h3>Beats of an older version of the file</h3>
+<p>If a file was replaced on disk while REAPER has it open, set the item offline and online again or reopen the project before detecting again.</p>
+
 <h3>Model download fails</h3>
 <p>If the automatic download fails (firewall, network issues), download <code>beat_this_final0.onnx</code> from the <a href="https://github.com/b451c/ReaBeat/releases/tag/v2.0.0-model">model release</a> and place it in <code>~/.reabeat/models/</code> or next to the plugin in UserPlugins. On Linux the automatic download needs <code>libcurl4</code>.</p>
 
