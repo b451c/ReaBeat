@@ -2113,6 +2113,23 @@ double ReaperActions::projectBpmForItem(MediaItem_Take* take, MediaItem* item, c
     return bpm > 0 ? bpm : getProjectBpm();
 }
 
+double ReaperActions::typicalProjectBpm(MediaItem_Take* take, MediaItem* item, const BeatData& data)
+{
+    if (!take || !item)
+        return getProjectBpm();
+    const auto beats = audibleBeats(data, SourceMap(take, item));
+    if (beats.size() < 2)
+        return projectBpmForItem(take, item, data);
+    std::vector<double> tempos;
+    for (size_t i = 0; i + 1 < beats.size(); ++i)   // a map made from the item ends at the last beat
+    {
+        double bpm = 0;
+        TimeMap_GetTimeSigAtTime(nullptr, beats[i].time + 1e-4, nullptr, nullptr, &bpm);
+        tempos.push_back(bpm);
+    }
+    return lowerMedian(tempos);
+}
+
 // ============================================================
 //  Single stretch marker operations (marker edit mode)
 // ============================================================

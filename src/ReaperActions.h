@@ -100,6 +100,11 @@ public:
     // "Match to: Project". Use this for the UI label too.
     static double projectBpmForItem(MediaItem_Take* take, MediaItem* item, const BeatData& data);
 
+    // Project tempo under most of the item's audible beats. For judging whether the item
+    // and the grid belong together: on a map made from an item every single beat or bar
+    // has a tempo of its own.
+    static double typicalProjectBpm(MediaItem_Take* take, MediaItem* item, const BeatData& data);
+
     // --- Single stretch marker operations (marker edit mode) ---
 
     // Add one stretch marker. Returns REAPER marker index, or -1 on failure.
