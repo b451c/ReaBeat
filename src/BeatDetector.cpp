@@ -274,8 +274,11 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
     // isolated false positives
     auto level = MetricalLevel::normalise(neural.beatTimes, neural.downbeatTimes, neural.beatLogits, kFps);
     PulseBridge::apply(level, neural.beatLogits, kFps);
-    result.beats = BeatConsistency::removeOutliers(
-        BeatInterpolator::interpolate(level.beats, neural.beatLogits, kFps, level.interval));
+    // Twice: where every other beat is missing for a while, the usual gap shows
+    // only after the first ones are filled
+    auto filled = BeatInterpolator::interpolate(level.beats, neural.beatLogits, kFps, level.interval);
+    filled = BeatInterpolator::interpolate(filled, neural.beatLogits, kFps, level.interval);
+    result.beats = BeatConsistency::removeOutliers(filled);
 
     std::vector<float> downbeats;  // those on the beats that were kept
     std::set_intersection(neural.downbeatTimes.begin(), neural.downbeatTimes.end(),

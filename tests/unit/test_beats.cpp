@@ -232,6 +232,27 @@ TEST(someExtraDown, "Analysis: bars survive extra downbeats")
     CHECK(r.downbeats.size() == 15);
 }
 
+// A slower section where every other beat is missing for a while: its own tempo is
+// no multiple of the song's, so only the filled gaps around show what is missing.
+TEST(missingInSlowPart, "Analysis: every other beat missing in a slower section is filled")
+{
+    auto beats = steadyBeats(0.5, 0.375, 120);
+    std::vector<float> heard = beats;
+    // Beats from one heard beat to the next
+    for (int steps : {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 2, 2, 2, 1, 2, 2, 1, 2, 2, 2, 1, 2, 2,
+                      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1})
+    {
+        for (int k = 0; k < steps; ++k)
+            beats.push_back(beats.back() + 0.475f);
+        heard.push_back(beats.back());
+    }
+    DetectionResult r;
+    BeatDetector::analyseLogits(logitsWithPeaks(heard, 80.0),
+                                std::vector<float>(static_cast<size_t>(80 * 50), -8.0f), r);
+    CHECK(r.beats.size() == beats.size());
+    CHECK(longestGap(r.beats) < 0.6);
+}
+
 TEST(wholeChain, "Analysis: steady track end to end")
 {
     const auto beats = steadyBeats(0.507, 60.0 / 123.0, 120);
