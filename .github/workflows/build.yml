@@ -123,7 +123,13 @@ jobs:
             exit 1
           fi
           case "$ARCHIVE" in
-            *.zip) unzip -q "$ARCHIVE" -d ort-extract ;;
+            *.zip)
+              # Git Bash on the Windows runner has no unzip
+              if command -v unzip >/dev/null; then
+                unzip -q "$ARCHIVE" -d ort-extract
+              else
+                powershell -NoProfile -Command "Expand-Archive -LiteralPath '$ARCHIVE' -DestinationPath 'ort-extract' -Force"
+              fi ;;
             *)     tar -xzf "$ARCHIVE" -C ort-extract ;;
           esac
           # Archive layout differs by ORT version: 1.16.3 ships entries with a
