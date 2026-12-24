@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <optional>
 
 namespace
@@ -469,6 +470,11 @@ private:
 // Two spacings belong to the same tempo when they are at most a quarter apart.
 constexpr double kSameTempo = 1.25;
 
+// Fewer downbeats than this behind a run at another tempo do not tell where the bars are.
+constexpr size_t kMinDowns = 4;
+// Grid beats the audio may be moved for the sake of the bars, all runs together.
+constexpr double kMaxAhead = 1.5;
+
 bool sameTempo(double ratio) { return ratio * kSameTempo > 1.0 && ratio < kSameTempo; }
 
 // The spacing most beats of an item have, whatever level or other tempo parts of it
@@ -576,10 +582,13 @@ double wholeBeats(double total, double ahead)
 // grid: the grid the pin is on at place 0. A run ends at the line nearest to where the
 // audio gets at the speed it had before the run. In a project of one tempo that is the
 // same as counting; on a tempo map that follows the item, runs stay where they are.
+// isBar: is there a bar line at a place? With it a run may end one line earlier or later,
+// if that puts the downbeats behind it on bar lines.
 constexpr size_t kNoPin = static_cast<size_t>(-1);
 
 Pulse countPulse(const std::vector<Beat>& all, double interval, bool fixedTempo,
-                 size_t pin = kNoPin, GridLines* grid = nullptr)
+                 size_t pin = kNoPin, GridLines* grid = nullptr,
+                 const std::function<bool(long)>& isBar = {})
 {
     Pulse out;
     out.interval = interval;
@@ -704,6 +713,49 @@ Pulse countPulse(const std::vector<Beat>& all, double interval, bool fixedTempo,
         const double speed = source > 0 ? played / source : grid->typicalLength() / interval;
         return std::abs(grid->placeOf(from + (all[b].src - all[a].src) * speed, place[a]) - place[a]);
     };
+    // Grid beats for a run from beat a to beat b: `nearest`, or one less or more if most
+    // of the downbeats up to the next run are on bar lines then, and not with `nearest`.
+    // The run is stretched no further than wholeBeats does it, and several runs in a row
+    // do not add up: the audio never gets more than kMaxAhead beats away.
+    auto toBar = [&](size_t a, size_t b, double total, double nearest, double ahead)
+    {
+        const bool forward = b > a;
+        const double sign = forward ? 1.0 : -1.0;
+        std::vector<double> downs;      // their places, relative to b
+        double rel = 0, parts = 0;
+        for (size_t i = b;; i = forward ? i + 1 : i - 1)
+        {
+            const bool end = i == (forward ? n : 0);
+            const size_t next = forward ? i : i - 1;    // gap
+            if (parts > 0 && (end || kind[next] != Kind::part))
+            {
+                rel += wholeBeats(parts, 0);
+                parts = 0;
+            }
+            if (all[i].downbeat && parts == 0)
+                downs.push_back(sign * rel);
+            if (end || kind[next] == Kind::off)
+                break;
+            (kind[next] == Kind::part ? parts : rel) += steps[next];
+        }
+        auto onBars = [&](double count)
+        {
+            return std::count_if(downs.begin(), downs.end(), [&](double d)
+            {
+                const double at = place[a] + sign * count + d;
+                return std::abs(at - std::round(at)) < 0.01 && isBar(std::lround(at));
+            });
+        };
+        const auto half = static_cast<long>(downs.size() / 2);
+        if (downs.size() < kMinDowns || onBars(nearest) > half)
+            return nearest;
+        const double limit = total < 8 ? 0.7 : 0.5 + 0.05 * total;
+        for (double count : {nearest - 1, nearest + 1})
+            if (count >= 1 && std::abs(count - total) < limit
+                && std::abs(ahead + count - total) < kMaxAhead && onBars(count) > half)
+                return count;
+        return nearest;
+    };
     auto layOut = [&](const Segment& run, bool forward, double& ahead)
     {
         const double sign = forward ? 1.0 : -1.0;
@@ -718,7 +770,9 @@ Pulse countPulse(const std::vector<Beat>& all, double interval, bool fixedTempo,
         {
             // At the ends of the item there is no beat to come back to the grid for
             const double total = runLength(a, b, counted);
-            const double count = open ? total : wholeBeats(total, ahead);
+            double count = open ? total : wholeBeats(total, ahead);
+            if (isBar && !open && run.kind == Kind::off)
+                count = toBar(a, b, total, count, ahead);
             ahead += count - total;
             scale = count / counted;
         }
@@ -1385,46 +1439,58 @@ static Pulse gridPulse(const std::vector<Beat>& beats, const BeatData& data, con
     if (ownAnchor)
         if (auto followed = followedPulse(beats, map, anchor, beatSrc, *lines); !followed.beats.empty())
             return followed;
-    auto pulse = countPulse(beats, beatSrc, false, anchor, &*lines);
-    if (!ownAnchor || !first.downbeat)
-        return pulse;
-
-    // The first downbeat may be the odd one out: go by most of them. shift: how many
-    // lines later than on its nearest bar line the first downbeat would be
-    std::vector<long> downs;
-    for (size_t i = 0; i < pulse.beats.size(); ++i)
-        if (pulse.beats[i].downbeat && isAudible(pulse.beats[i], map))
-            downs.push_back(std::lround(pulse.place[i]));
-    auto timeOf = [&](long line) { return lines->at(static_cast<double>(line)); };
-    auto onBars = [&](long shift)
+    auto count = [&]
     {
-        return static_cast<long>(std::count_if(downs.begin(), downs.end(), [&](long n)
-        {
-            return timeOf(n + shift) > -kSameTime && lines->isBar(n + shift);
-        }));
+        return countPulse(beats, beatSrc, false, anchor, &*lines, [&](long line) { return lines->isBar(line); });
+    };
+    if (!ownAnchor || !first.downbeat)
+        return count();
+
+    // The first downbeat may be the odd one out: go by most of them. Every line within a
+    // bar of it is tried
+    struct Candidate { double distance, time; size_t onBars; Pulse pulse; };
+    size_t downs = 0;
+    auto candidate = [&](double time)
+    {
+        lines.emplace(time, beatLen, steady);
+        Candidate c{std::abs(time - first.time), time, 0, count()};
+        downs = 0;
+        for (size_t i = 0; i < c.pulse.beats.size(); ++i)
+            if (c.pulse.beats[i].downbeat && isAudible(c.pulse.beats[i], map))
+            {
+                const long line = std::lround(c.pulse.place[i]);
+                ++downs;
+                c.onBars += lines->at(static_cast<double>(line)) > -kSameTime && lines->isBar(line);
+            }
+        return c;
     };
     const int measure = measureAt(anchorTime + 1e-6);
     const double barLen = barLineTime(measure + 1) - barLineTime(measure);
-    struct Candidate { double distance; long shift, count; };
+    std::vector<double> times;
+    for (int shift = -64; shift <= 64; ++shift)
+        if (const double t = lines->at(shift); std::abs(t - first.time) < barLen)
+            times.push_back(t);
+    auto best = candidate(anchorTime);
+    if (best.onBars == downs)
+        return best.pulse;
     std::vector<Candidate> candidates;
-    for (long shift = -64; shift <= 64; ++shift)
-        if (const double distance = std::abs(timeOf(shift) - first.time); distance < barLen)
-            candidates.push_back({distance, shift, onBars(shift)});
+    for (double t : times)
+        candidates.push_back(candidate(t));
     std::sort(candidates.begin(), candidates.end(),
-              [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
-    long most = 0;
+              [](const Candidate& x, const Candidate& y) { return x.distance < y.distance; });
+    const size_t margin = downs / 20;
+    size_t most = 0;
     for (const auto& c : candidates)
-        most = std::max(most, c.count);
-    const long margin = static_cast<long>(downs.size()) / 20;
-    if (most <= onBars(0) + margin)
-        return pulse;
-    for (const auto& c : candidates)    // of nearly equal ones the nearest
-        if (c.count + std::max(1L, margin) >= most)
-        {
-            lines.emplace(timeOf(c.shift), beatLen, steady);
-            return countPulse(beats, beatSrc, false, anchor, &*lines);
-        }
-    return pulse;
+        most = std::max(most, c.onBars);
+    if (most > best.onBars + margin)
+        for (auto& c : candidates)      // of nearly equal ones the nearest
+            if (c.onBars + std::max<size_t>(1, margin) >= most)
+            {
+                best = std::move(c);
+                break;
+            }
+    lines.emplace(best.time, beatLen, steady);
+    return best.pulse;
 }
 
 int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
@@ -1802,23 +1868,29 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
     // reference's one belongs, judged by the beats behind it
     const size_t refDown = firstDownbeat(refBeats), down = firstDownbeat(beats);
     const SourceMap map(take, item, true);
-    auto countFrom = [](const std::vector<Beat>& all, const BeatData& source, double shownBpm, double src)
+    const Bar bar = barOf(ref, ref.tempo);
+    const double quartersPerBeat = Meter::quartersPerBeat(ref.timeSigDenom);
+    const double octave = Meter::octaveFactor(bpm, data.beats);
+    // factor: displayed beats per detected beat. The bars are those of the map below
+    auto countFrom = [&](const std::vector<Beat>& all, const BeatData& source, double shownBpm, double src, double factor)
     {
         const double beat = usualInterval(all, Meter::medianInterval(source.beats), shownBpm);
-        return countPulse(all, beat, false, beatAt(all, src));
+        return countPulse(all, beat, false, beatAt(all, src), nullptr, [&](long place)
+        {
+            const double bars = static_cast<double>(place) * factor * quartersPerBeat / bar.quarters;
+            return std::abs(bars - std::round(bars)) < 1e-6;
+        });
     };
-    const auto refPulse = countFrom(collectBeats(ref, refMap, -1), ref, ref.tempo, refBeats[refDown].src);
-    const auto pulse = countFrom(collectBeats(data, map, -1), data, bpm, beats[down].src);
+    const auto refPulse = countFrom(collectBeats(ref, refMap, -1), ref, ref.tempo, refBeats[refDown].src, bar.factor);
+    const auto pulse = countFrom(collectBeats(data, map, -1), data, bpm, beats[down].src, octave);
     const double downTime = refBeats[refDown].time + timingError(refPulse, refPulse.pin) / refMap.playrate();
     const double downSrc = beats[down].src + timingError(pulse, pulse.pin);
 
-    const Bar bar = barOf(ref, ref.tempo);
     const double quarterBpm = Meter::toQuarterBpm(effectiveBpm, ref.timeSigDenom);
     const double beatLen = 60.0 / effectiveBpm;
     const double barLen = bar.detected * 60.0 / quarterBpm;
 
     // Grid beats before the common downbeat and from it to the end, in displayed beats
-    const double octave = Meter::octaveFactor(bpm, data.beats);
     auto gridBeats = [](const Pulse& p, const SourceMap& m, bool behind)
     {
         double n = 0;
@@ -1832,7 +1904,6 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
     const double behind = std::max(gridBeats(refPulse, refMap, true) * bar.factor,
                                    gridBeats(pulse, map, true) * octave);
 
-    const double quartersPerBeat = Meter::quartersPerBeat(ref.timeSigDenom);
     auto points = constantTempoPoints(downTime, pickup * quartersPerBeat, quartersPerBeat, quarterBpm, bar);
     if (!validPoints(points))
         return 0;
