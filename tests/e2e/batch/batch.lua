@@ -254,7 +254,7 @@ local function song(id, file, title)
       T.check(id .. " " .. action .. ": the bar in the status", tail == "" or (align == 1 and said == bar and math.abs(off) < ON_GRID),
         string.format("first downbeat %.1f ms from bar %d, status '%s'", off * 1000, bar, text))
     end
-    return x, was
+    return x, was, off, said
   end
   local function prepared(what, ...)
     local it, done = fresh(file, ids), true
@@ -287,11 +287,18 @@ local function song(id, file, title)
   -- typed: the BPM to play at, given by the user instead of the project's
   local function match_at(tempo, pos, typed)
     local name = "match-" .. (typed and "typed" or "at-" .. tempo) .. (pos and "-from-" .. pos or "") .. "-align"
-    local x, was = match(fresh(file, ids, tempo, pos), name, 1, typed and string.format(";target=%.6f", typed))
+    local x, was, off, said = match(fresh(file, ids, tempo, pos), name, 1, typed and string.format(";target=%.6f", typed))
     if not x then return end
     T.check(id .. " " .. name .. ": not before the project start", x.pos >= 0, string.format("%.6f", x.pos))
     T.near(id .. " " .. name .. ": start in the source", x.offs, was.offs, 1e-9)
     T.near(id .. " " .. name .. ": plays the same part of the source", x.len * x.rate, was.len, 1e-6)
+    if typed and downbeats[1] then
+      -- Only one bar can be on a line of the project: that of the first downbeat. An item that
+      -- would begin up to 30 ms before the project stays at 0, and the status names no bar.
+      local held = x.pos == 0 and off > 0.001 and off < ON_GRID and not said
+      T.check(id .. " " .. name .. ": first downbeat on a bar line", held or math.abs(off) <= 0.002 and said ~= nil,
+        string.format("%.1f ms%s, status '%s'", off * 1000, held and ", item left at 0" or "", T.status()))
+    end
   end
   for _, mode in ipairs({ "straight", "bars" }) do
     local it = fresh(file, ids)
