@@ -194,6 +194,44 @@ static DetectionResult analyse(const std::vector<float>& beats, double seconds)
     return result;
 }
 
+// A bare metronome: the network calls (nearly) every beat a downbeat. Was one
+// bar per beat, shown as 4/4.
+TEST(everyBeatDown, "Analysis: a downbeat on every beat is no bar line")
+{
+    const auto beats = steadyBeats(0.5, 0.5, 61);
+    auto run = [&](const std::vector<float>& downbeats)
+    {
+        DetectionResult r;
+        BeatDetector::analyseLogits(logitsWithPeaks(beats, 32.0), logitsWithPeaks(downbeats, 32.0), r);
+        return r;
+    };
+    auto some = beats;                   // the first beat and one in the middle not marked
+    some.erase(some.begin() + 30);
+    some.erase(some.begin());
+    const auto all = run(beats), most = run(some);
+    CHECK(all.timeSigNum == 4 && most.timeSigNum == 4);
+    CHECK(all.downbeats.size() == 16);
+    CHECK(most.downbeats.size() == 15);
+    for (size_t i = 0; i < all.downbeats.size(); ++i)
+        CHECK_NEAR(all.downbeats[i], beats[4 * i], 0.001);
+    for (size_t i = 0; i < most.downbeats.size(); ++i)
+        CHECK_NEAR(most.downbeats[i], beats[4 * i + 1], 0.001);
+}
+
+// The other side: extra downbeats here and there leave the bars alone
+TEST(someExtraDown, "Analysis: bars survive extra downbeats")
+{
+    const auto beats = steadyBeats(0.5, 0.5, 60);
+    std::vector<float> downbeats;
+    for (size_t i = 0; i < beats.size(); ++i)
+        if (i % 4 == 0 || (i % 4 == 1 && i < 16))
+            downbeats.push_back(beats[i]);
+    DetectionResult r;
+    BeatDetector::analyseLogits(logitsWithPeaks(beats, 32.0), logitsWithPeaks(downbeats, 32.0), r);
+    CHECK(r.timeSigNum == 4);
+    CHECK(r.downbeats.size() == 15);
+}
+
 TEST(wholeChain, "Analysis: steady track end to end")
 {
     const auto beats = steadyBeats(0.507, 60.0 / 123.0, 120);
