@@ -120,12 +120,14 @@ To update, import the newer file the same way. To remove ReaBeat, import the fil
 | Linux x86_64 | `reaper_reabeat-x86_64.so`<br>`libonnxruntime.so.1-Linux-x86_64` | `~/.config/REAPER/UserPlugins/` |
 | Linux aarch64 | `reaper_reabeat-aarch64.so`<br>`libonnxruntime.so.1-Linux-aarch64` | `~/.config/REAPER/UserPlugins/` |
 
-If you downloaded the files with a web browser, macOS may block them. Remove the quarantine flag from both:
+**macOS blocks files downloaded with a web browser.** When REAPER starts, macOS reports that `reaper_reabeat-*.dylib` was not opened, and ReaBeat is missing from the action list. Click **Done**, not Move to Trash. Then remove the quarantine flag from both files and restart REAPER:
 
 ```bash
 cd ~/Library/Application\ Support/REAPER/UserPlugins
-xattr -d com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime*.dylib
+xattr -dr com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime*.dylib
 ```
+
+ReaPack and both offline packages do not need this step.
 
 **Names of the ONNX Runtime file.** ReaBeat loads its own copy from the folder it is in and uses the first of these names it finds:
 

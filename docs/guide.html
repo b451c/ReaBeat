@@ -302,7 +302,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <div class="note">
   <strong>macOS</strong>
-  Files downloaded with a web browser may be blocked. In Terminal, go to the UserPlugins folder and run <code>xattr -d com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime*.dylib</code>.
+  macOS blocks files downloaded with a web browser: when REAPER starts, it reports that <code>reaper_reabeat-&hellip;.dylib</code> was not opened, and ReaBeat is missing from the Actions list. Click <strong>Done</strong>, not Move to Trash. In Terminal, go to the UserPlugins folder, run <code>xattr -dr com.apple.quarantine reaper_reabeat-*.dylib libonnxruntime*.dylib</code> and restart REAPER. ReaPack and the offline packages do not need this step.
 </div>
 
 <div class="note">
@@ -758,14 +758,14 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <h2 id="troubleshooting">Troubleshooting</h2>
 
 <h3>ReaBeat is not in the Actions list</h3>
-<p>Check that REAPER is version 7.0 or newer and that both files (the plugin and the ONNX Runtime library) are in the UserPlugins folder under the exact names from the <a href="#installation">installation table</a>. On macOS remove the quarantine flag, on Linux check the required packages. Then restart REAPER.</p>
+<p>Check that REAPER is version 7.0 or newer and that both files (the plugin and the ONNX Runtime library) are in the UserPlugins folder under the exact names from the <a href="#installation">installation table</a>. On macOS, if you copied the files yourself, remove the quarantine flag (see the macOS note under the installation table). On Linux check the required packages. Then restart REAPER.</p>
 
 <h3>A message about the ONNX Runtime file</h3>
 <p>ReaBeat opens, but the status line names a file with <code>onnxruntime</code> in its name and beats cannot be detected:</p>
 <ul>
   <li><strong>is missing from UserPlugins</strong> &mdash; only the plugin was copied. Install ReaBeat again with ReaPack, or copy the second file from the <a href="#installation">installation table</a>. It must be in the same folder as the plugin.</li>
   <li><strong>is damaged or not made for this system</strong> &mdash; an incomplete download or the file of another platform: download it again</li>
-  <li><strong>is damaged or blocked by macOS</strong> &mdash; remove the quarantine flag (see Manual install); if that does not help, download the file again</li>
+  <li><strong>is damaged or blocked by macOS</strong> &mdash; remove the quarantine flag (see the macOS note under the <a href="#installation">installation table</a>); if that does not help, download the file again</li>
   <li><strong>is too old</strong> &mdash; left over from an earlier version or from another extension: install both files of the same ReaBeat release</li>
   <li><strong>did not load</strong> (Windows) &mdash; install the <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ 2015-2022 x64 runtime</a></li>
 </ul>
