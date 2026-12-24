@@ -13,7 +13,8 @@ local EDGE = 10        -- seconds at both ends that count as intro / ending
 local ON_GRID = 0.030  -- seconds
 
 local function open(name) return assert(io.open(out .. name, "w")) end
-local csv = { tracks = open("tracks.csv"), stretch = open("stretch.csv"), tempo = open("tempo.csv"), click = open("click.csv") }
+local csv = { tracks = open("tracks.csv"), stretch = open("stretch.csv"), tempo = open("tempo.csv"), click = open("click.csv"),
+  match = open("match.csv") }
 local status = open("status.txt")
 csv.tracks:write("track,file,length,detect_seconds,beats,downbeats,bpm,meter,confidence\n")
 csv.stretch:write("track,action,markers,share_outside_0.93_1.07,share_outside_0.7_1.3,longest_outside_0.93_1.07,",
@@ -21,6 +22,20 @@ csv.stretch:write("track,action,markers,share_outside_0.93_1.07,share_outside_0.
 csv.tempo:write("track,action,markers,jumps_15,jumps_30,jumps_30_body,largest_jump,largest_jump_at,",
   "downbeats_on_bars,beats_on_grid,item_moved,jumps_30_at,signature,signature_share\n")
 csv.click:write("track,action,notes,beats,notes_on_beats,beats_with_note,worst_ms\n")
+csv.match:write("track,action,rate,item_moved,start_moved,length_change\n")
+
+-- Every text ActionRunner.cpp has for plain success. Anything else - a warning, an error, a
+-- remark added to a success - fails the check of that action.
+local SUCCESS = {
+  "^Inserted %d+ stretch markers %(straight%)$", "^Inserted %d+ stretch markers %(bars%)$",
+  "^Inserted %d+ stretch markers %(project grid%)$", "^Inserted 1 tempo marker$", "^Inserted %d+ tempo markers$",
+  "^MIDI click track: %d+ notes %- add an instrument to hear it$",
+  "^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)$",
+}
+local function plain_success(text)
+  for _, pattern in ipairs(SUCCESS) do if text:find(pattern) then return true end end
+  return false
+end
 
 local function row(file, ...)
   local t = { ... }
@@ -210,7 +225,25 @@ local function song(id, file, title)
     local from = r.time_precise()
     local count = r.ReaBeat_Test_Apply(it, spec)
     status:write(string.format("%s %s -> %d  (%s)  %.2f s\n", id, action, count, T.status(), r.time_precise() - from)); status:flush()
-    return T.check(id .. " " .. action, count > 0, T.status())
+    T.check(id .. " " .. action, count > 0 and plain_success(T.status()), T.status())
+    return count > 0
+  end
+  -- An item lying on a tempo map made from itself is in time with the project already:
+  -- Match to Project has nothing to do, with and without "Align first downbeat to bar"
+  local function match_after(mode)
+    for align = 0, 1 do
+      local it, action = fresh(file, ids), "match-on-" .. mode .. (align == 1 and "-align" or "")
+      r.ReaBeat_Test_Apply(it, "action=tempomap;tempomode=" .. mode)
+      local was = T.info(it)
+      if apply(it, action, "action=match;align=" .. align) then
+        local x = T.info(it)
+        -- The start of the item may be cut instead of moved: the audio is early by that much too
+        local moved = x.pos - was.pos - (x.offs - was.offs) / x.rate
+        row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len)
+        T.near(id .. " " .. action .. ": rate", x.rate, 1, 0.005)
+        T.near(id .. " " .. action .. ": the audio stays in place", moved, 0, 0.005)
+      end
+    end
   end
   for _, mode in ipairs({ "straight", "bars" }) do
     local it = fresh(file, ids)
@@ -221,6 +254,7 @@ local function song(id, file, title)
     measure_tempo(id, "map-constant", it, beats, downbeats, raw)
     if apply(it, "grid", "action=stretch;quantize=grid") then measure_stretch(id, "grid", it, raw, beats) end
   end
+  match_after("constant")
   for _, mode in ipairs({ "beats", "bars" }) do
     it = fresh(file, ids)
     if apply(it, "map-" .. mode, "action=tempomap;tempomode=" .. mode) then
@@ -229,6 +263,7 @@ local function song(id, file, title)
       local grid = "grid-on-" .. mode
       if apply(it, grid, "action=stretch;quantize=grid") then measure_stretch(id, grid, it, raw, beats) end
     end
+    match_after(mode)
   end
   raw:close()
 end

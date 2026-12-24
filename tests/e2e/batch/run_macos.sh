@@ -2,11 +2,12 @@
 # Detect real songs in a real REAPER, apply every action and measure what REAPER holds afterwards (macOS).
 # usage: run_macos.sh <REAPER.app> <reaper_reabeat-*.dylib> <libonnxruntime> <new work dir> <folder | list.txt>
 # The last argument is a folder with audio files or a text file with one path per line.
-# Results in the work dir: tracks.csv, stretch.csv, tempo.csv, click.csv, status.txt, raw/ (see batch.lua).
+# Results in the work dir: tracks.csv, stretch.csv, tempo.csv, click.csv, match.csv, status.txt, raw/ (see batch.lua).
 # There is a runner for macOS only; batch.lua itself does not depend on the system.
-# Takes up to a minute per song. Own profile, no playback. Exit code 0 = every song was detected and every action ran.
+# Takes up to a minute per song. Own profile, no playback. Exit code 0 = every song was detected, every action
+# ended with a plain success text, and Match to Project left an item on its own tempo map as it was.
 set -u
-[ $# -eq 5 ] || { sed -n 2,7p "$0"; exit 2; }
+[ $# -eq 5 ] || { sed -n 2,8p "$0"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir "$4" || exit 2
 OUT=$(cd "$4" && pwd); mkdir "$OUT/media" "$OUT/raw"
