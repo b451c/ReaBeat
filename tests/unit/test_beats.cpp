@@ -253,6 +253,30 @@ TEST(missingInSlowPart, "Analysis: every other beat missing in a slower section 
     CHECK(longestGap(r.beats) < 0.6);
 }
 
+// A passage read with one beat too many bends a line through all beats. The rest of
+// the piece is on one grid, and that is its tempo.
+TEST(tempoOfTheGrid, "Tempo: one wrong passage does not bend the tempo of the grid")
+{
+    const double interval = 60.0 / 123.0;
+    auto beats = steadyBeats(0.5, interval, 160);
+    const double from = 0.5 + 159 * interval;
+    for (int i = 1; i <= 41; ++i)       // 41 beats in the time of 40
+        beats.push_back(static_cast<float>(from + i * interval * 40 / 41));
+    for (int i = 1; i <= 120; ++i)
+        beats.push_back(static_cast<float>(from + (40 + i) * interval));
+    CHECK_NEAR(TempoEstimator::compute(beats), 123.0, 0.05);
+}
+
+// Two tempos of equal weight: neither has a clear majority, nothing is preferred
+TEST(tempoOfTwoHalves, "Tempo: without a common grid the fit stands")
+{
+    auto beats = steadyBeats(0.5, 0.5, 100);
+    for (int i = 0; i < 100; ++i)
+        beats.push_back(beats.back() + 0.504f);
+    const float bpm = TempoEstimator::compute(beats);
+    CHECK(bpm > 119.1f && bpm < 119.9f);
+}
+
 TEST(wholeChain, "Analysis: steady track end to end")
 {
     const auto beats = steadyBeats(0.507, 60.0 / 123.0, 120);
