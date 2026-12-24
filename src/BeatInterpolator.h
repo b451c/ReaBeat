@@ -13,11 +13,13 @@ public:
     // beatLogits: raw model logits per frame (optional, for sub-threshold hints)
     // fps: model frame rate (50.0 for beat-this)
     // usualInterval: beat interval of the piece; 0 = the median of the beats
+    // tolerance: fill only gaps this close to a whole number of beats (in beats)
     static std::vector<float> interpolate(
         const std::vector<float>& beats,
         const std::vector<float>& beatLogits = {},
         float fps = 50.0f,
-        float usualInterval = 0.0f);
+        float usualInterval = 0.0f,
+        float tolerance = 0.5f);
 
 private:
     static constexpr float kGapThreshold = 1.35f;    // gap > 1.35x expected = missing beats
