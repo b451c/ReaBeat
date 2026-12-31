@@ -507,6 +507,52 @@ local function keyboard()
   keys(" "); waitFor(function() return state().detecting == "0" end, 90)
 end
 
+-- A project that is closed gives its memory back, and REAPER may create an item of the next one
+-- at the same address. The window kept the old recording then, and Apply wrote its beats into the
+-- new item. A changed GUID in place is the same for the window; so is another file in the take.
+local function otherRecording(item)
+  U.selectOnly(nil); U.selectOnly(item)
+  if state().detected ~= "1" and not check("(detected)", detect(), state().status) then return end
+  setMode("stretch", "1")
+  local take = reaper.GetActiveTake(item)
+  local source, beats = state().source, state().beats
+  local function markers() return reaper.GetTakeNumStretchMarkers(take) end
+  local before = markers()
+
+  local _, guid = reaper.GetSetMediaItemInfo_String(item, "GUID", "", false)
+  reaper.GetSetMediaItemInfo_String(item, "GUID", reaper.genGuid(""), true); sleep(0.5)
+  check("a new item at the old address has no beats yet", state().detected == "0" and state().source == source, state().status)
+  clickOn("apply")
+  check("and Apply writes nothing into it", markers() == before, markers() .. " markers, before " .. before)
+  reaper.GetSetMediaItemInfo_String(item, "GUID", guid, true); sleep(0.5)
+  check("the first item still has its beats", state().detected == "1" and state().beats == beats, state().status)
+
+  local old, others = reaper.GetMediaItemTake_Source(take), {}
+  local from = assert(io.open(U.WAV, "rb")); local wav = from:read("a"); from:close()
+  local function play(name, content)
+    local path = U.OUT .. U.SEP .. name .. ".wav"
+    local to = assert(io.open(path, "wb")); to:write(content); to:close()
+    others[#others + 1] = { reaper.PCM_Source_CreateFromFile(path), path }
+    reaper.SetMediaItemTake_Source(take, others[#others][1]); reaper.UpdateArrange(); sleep(0.5)
+    return state()
+  end
+  local s = play("renamed", wav)
+  check("a renamed file keeps its beats", s.detected == "1" and s.beats == beats and s.source:find("renamed", 1, true) ~= nil, s.source)
+  local half = (#wav - 44) // 4 * 2  -- the first half of the samples
+  s = play("other recording", wav:sub(1, 4) .. string.pack("<I4", half + 36) .. wav:sub(9, 40) .. string.pack("<I4", half) .. wav:sub(45, 44 + half))
+  check("another recording in the take has no beats yet", s.detected == "0" and s.source:find("other recording", 1, true) ~= nil,
+        s.source .. " / " .. s.status)
+  reaper.SetMediaItemTake_Source(take, old); reaper.UpdateArrange(); sleep(0.5)
+  check("with its own file they are back", state().detected == "1" and state().beats == beats and state().source == source, state().source)
+  for _, other in ipairs(others) do reaper.PCM_Source_Destroy(other[1]); os.remove(other[2]) end
+
+  reaper.Main_OnCommand(40440, 0); sleep(0.5)  -- Item: Set selected media temporarily offline
+  s = state()
+  check("offline media keeps its beats", s.detected == "1" and s.beats == beats and s.source == source, s.source .. " / " .. s.status)
+  reaper.Main_OnCommand(40439, 0); sleep(0.5)  -- Item: Set selected media online
+  check("and online again", state().detected == "1" and state().source == source, state().source)
+end
+
 U.run(function()
   U.log("REAPER " .. reaper.GetAppVersion())
   local b = U.addItem()
@@ -523,5 +569,6 @@ U.run(function()
   target(a, b)
   meterLabel()
   keyboard()
+  otherRecording(a)
   remembered()
 end)

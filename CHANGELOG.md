@@ -2,6 +2,14 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.3] - 2026-12-31
+
+### Fixed
+- **The window could keep the recording of a project that was closed** - after another project was opened in the same tab, ReaBeat sometimes still showed the previous file, Detect analysed that file, and Apply wrote its beats into the item of the new project. It happened when REAPER gave the new item the memory address of the old one. ReaBeat now also compares the identity of the item and the length of its recording. If you worked on several projects in a row, look at the markers or tempo map written there: beats that do not fit the audio at all come from this; undo or remove them and detect again.
+- The same for an item whose file was replaced by another recording: its old beats are no longer shown. A file that was only renamed or moved keeps them.
+
+Detection and actions are the same as in 2.1.2.
+
 ## [2.1.2] - 2026-12-31
 
 Follow-up to 2.1.1 for pieces that speed up or slow down a lot.

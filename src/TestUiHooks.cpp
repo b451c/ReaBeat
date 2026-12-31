@@ -258,7 +258,7 @@ struct UiTestAccess
         result.tempo = static_cast<decltype(result.tempo)>(bpm);
         result.timeSigNum = num;
         result.timeSigDenom = denom;
-        mc.onDetectionComplete(result, mc.currentItem_.guid, mc.currentItem_.name);
+        mc.onDetectionComplete(result, mc.currentItem_);
         return true;
     }
 

@@ -234,7 +234,7 @@ reaper_reabeat.dylib / .dll / .so
 
 ## Tested On
 
-Version 2.1.2, with the automated suites in `tests/` (detection, every action and the window in a real REAPER, real songs):
+Version 2.1.3, with the automated suites in `tests/` (detection, every action and the window in a real REAPER, real songs):
 
 | Platform | OS | Architecture | REAPER |
 |----------|----|-------------|--------|

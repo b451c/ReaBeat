@@ -113,20 +113,17 @@ static juce::String meterText(TimeSignature m)
 class MainComponent::DetectionThread : public juce::Thread
 {
 public:
-    DetectionThread(MainComponent& owner, const std::string& filePath,
-                    const std::string& itemGuid, const std::string& itemName)
+    DetectionThread(MainComponent& owner, const ItemState& item)
         : juce::Thread("ReaBeat Detection"),
           safeOwner_(&owner),
-          filePath_(filePath),
-          itemGuid_(itemGuid),
-          itemName_(itemName),
+          item_(item),
           detector_(owner.beatDetector_) {}
 
     void run() override
     {
         // shouldCancel makes stopThread() cooperative - without it the
         // destructor's timeout would killThread() mid Ort::Run
-        auto result = detector_.detectFile(filePath_,
+        auto result = detector_.detectFile(item_.audioPath,
             [this](const std::string& msg, float frac)
             {
                 auto safe = safeOwner_;
@@ -143,18 +140,16 @@ public:
 
         auto safe = safeOwner_;
         juce::MessageManager::callAsync(
-            [safe, result = std::move(result), guid = itemGuid_, name = itemName_]()
+            [safe, result = std::move(result), item = item_]()
         {
             if (auto* owner = safe.getComponent())
-                owner->onDetectionComplete(result, guid, name);
+                owner->onDetectionComplete(result, item);
         });
     }
 
 private:
     juce::Component::SafePointer<MainComponent> safeOwner_;
-    std::string filePath_;
-    std::string itemGuid_;
-    std::string itemName_;
+    ItemState item_;
     BeatDetector& detector_;
 };
 
@@ -1347,12 +1342,34 @@ void MainComponent::timerCallback()
     setGold(metronomeBtn, GetToggleCommandState(40364) == 1);
 }
 
+static std::string sourcePath(MediaItem_Take* take)
+{
+    char path[1024] = {};
+    if (auto* source = GetMediaItemTake_Source(take))
+        GetMediaSourceFileName(source, path, sizeof(path));
+    return path;
+}
+
+static double sourceLength(MediaItem_Take* take)
+{
+    bool isQN = false;
+    auto* source = GetMediaItemTake_Source(take);
+    const double length = source ? GetMediaSourceLength(source, &isQN) : 0.0;
+    return isQN ? 0.0 : length;
+}
+
+static std::string fileName(const std::string& path)
+{
+    const auto lastSlash = path.find_last_of("/\\");
+    return lastSlash != std::string::npos ? path.substr(lastSlash + 1) : path;
+}
+
 void MainComponent::updateSelectedItem()
 {
     if (!CountSelectedMediaItems || !GetSelectedMediaItem)
         return;
 
-    // Nothing selected, an empty item, or the analysed item/take was deleted:
+    // Nothing selected, an empty item, or the analysed item/take is gone:
     // keep the edits in the cache and reset the UI
     auto clearCurrentItem = [this]()
     {
@@ -1383,7 +1400,17 @@ void MainComponent::updateSelectedItem()
     // Another take of the same item is different audio, so switching takes
     // ("T" in REAPER) counts as switching items
     if (item == currentItem_.item && take == currentItem_.take)
+    {
+        if (const auto path = sourcePath(take); !path.empty() && path != currentItem_.audioPath)
+        {
+            currentItem_.audioPath = path;
+            currentItem_.name = fileName(path);
+            updateControls();
+        }
+        if (currentItem_.sourceLength <= 0)
+            currentItem_.sourceLength = sourceLength(take);  // was offline
         return;
+    }
 
     const std::string guid = ReaperActions::itemKey(item, take);
     saveCurrentItemState();
@@ -1395,17 +1422,9 @@ void MainComponent::updateSelectedItem()
     lastStretchMarkerCount_ = -1; // force re-read of REAPER stretch markers
     currentItem_.duration = static_cast<float>(GetMediaItemInfo_Value(item, "D_LENGTH"));
 
-    auto* source = GetMediaItemTake_Source(take);
-    if (source)
-    {
-        char pathBuf[1024] = {};
-        GetMediaSourceFileName(source, pathBuf, sizeof(pathBuf));
-        currentItem_.audioPath = pathBuf;
-
-        std::string path(pathBuf);
-        auto lastSlash = path.find_last_of("/\\");
-        currentItem_.name = (lastSlash != std::string::npos) ? path.substr(lastSlash + 1) : path;
-    }
+    currentItem_.audioPath = sourcePath(take);
+    currentItem_.name = fileName(currentItem_.audioPath);
+    currentItem_.sourceLength = sourceLength(take);
 
     detectError_.clear();
     discardConfirmUntil_ = 0;
@@ -1453,11 +1472,12 @@ bool MainComponent::showCachedResult()
 {
     const auto it = cache_.find(currentItem_.guid);
     if (it == cache_.end()) return false;
+    auto& info = cacheInfo_[currentItem_.guid];
+    if (!sameRecording(info.sourceLength, currentItem_.sourceLength)) return false;
 
     detection_ = it->second;
     detected_ = true;
 
-    auto& info = cacheInfo_[currentItem_.guid];
     autoDownbeats_ = info.autoDownbeats;
     autoTimeSigNum_ = info.autoTimeSigNum;
     autoTimeSigDenom_ = info.autoTimeSigDenom;
@@ -1484,10 +1504,22 @@ bool MainComponent::showCachedResult()
     return true;
 }
 
+// Pointers alone do not tell: after a project was closed, REAPER can create an item of the
+// next one at the same address. And a take can get another file.
 bool MainComponent::currentItemValid() const
 {
-    return ReaperActions::isValid(static_cast<MediaItem*>(currentItem_.item),
-                                  static_cast<MediaItem_Take*>(currentItem_.take));
+    auto* item = static_cast<MediaItem*>(currentItem_.item);
+    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+    return ReaperActions::isValid(item, take)
+        && ReaperActions::itemKey(item, take) == currentItem_.guid
+        && sameRecording(sourceLength(take), currentItem_.sourceLength);
+}
+
+// By the length, not the name: a file that is renamed or moved while the user works on its
+// beats stays the same recording. 0 = unknown, e.g. media set offline.
+bool MainComponent::sameRecording(double sourceLength, double otherLength)
+{
+    return sourceLength <= 0 || otherLength <= 0 || std::abs(sourceLength - otherLength) < 0.001;
 }
 
 void MainComponent::setBpm(double bpm)
@@ -1611,7 +1643,8 @@ void MainComponent::saveCurrentItemState()
     cache_[currentItem_.guid] = detection_;
     // Preserve the user's BPM correction (/2, x2, typed) - restoring the raw
     // detection_.tempo would silently revert it on every click away and back
-    cacheInfo_[currentItem_.guid] = {currentItem_.name, bpm_, detection_.confidence, meterId_,
+    cacheInfo_[currentItem_.guid] = {currentItem_.name, currentItem_.sourceLength, bpm_,
+                                     detection_.confidence, meterId_,
                                      autoDownbeats_, autoTimeSigNum_, autoTimeSigDenom_,
                                      waveformView.isMarkerEditMode(), waveformView.isEdited()};
 }
@@ -1665,15 +1698,15 @@ void MainComponent::startDetection()
     updateControls();
     progressLabel.setText("Starting...", juce::dontSendNotification);
 
-    detectionThread_ = std::make_unique<DetectionThread>(
-        *this, currentItem_.audioPath, currentItem_.guid, currentItem_.name);
+    detectionThread_ = std::make_unique<DetectionThread>(*this, currentItem_);
     detectionThread_->startThread();
 }
 
-void MainComponent::onDetectionComplete(const DetectionResult& result,
-                                        const std::string& forGuid,
-                                        const std::string& forName)
+void MainComponent::onDetectionComplete(const DetectionResult& result, const ItemState& startedFor)
 {
+    const auto& forGuid = startedFor.guid;
+    const bool isCurrent = forGuid == currentItem_.guid
+                           && sameRecording(startedFor.sourceLength, currentItem_.sourceLength);
     detecting_ = false;
     if (detectionThread_)
     {
@@ -1687,7 +1720,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     progressLabel.setVisible(false);
 
     // No new result: the item keeps the one it had, with all manual edits
-    if (!result.error.empty() && forGuid == currentItem_.guid && !detected_ && currentItemValid())
+    if (!result.error.empty() && isCurrent && !detected_ && currentItemValid())
     {
         if (!showCachedResult() && result.error != BeatDetector::kCancelledError)
             detectError_ = fromUtf8(result.error);  // may contain a file path
@@ -1709,17 +1742,17 @@ void MainComponent::onDetectionComplete(const DetectionResult& result,
     // The user may have selected a DIFFERENT item (or none) while detection
     // ran - displaying or caching the result under the current item would
     // attach item A's beats to item B. Cache under the original GUID only.
-    if (forGuid != currentItem_.guid)
+    if (!isCurrent)
     {
         if (!forGuid.empty())
         {
             cache_[forGuid] = result;
-            cacheInfo_[forGuid] = {forName, result.tempo, result.confidence, 1,
+            cacheInfo_[forGuid] = {startedFor.name, startedFor.sourceLength, result.tempo, result.confidence, 1,
                                    result.downbeats, result.timeSigNum, result.timeSigDenom};
             rebuildMatchRefCombo();
         }
         updateControls();
-        setStatus("'" + shortened(fromUtf8(forName), 50) + "' is ready. Select it to see the result.", Colors::text);
+        setStatus("'" + shortened(fromUtf8(startedFor.name), 50) + "' is ready. Select it to see the result.", Colors::text);
         return;
     }
 
@@ -1890,6 +1923,11 @@ void MainComponent::applyAction()
 bool MainComponent::runAction(const ActionRunner::Options& options,
                               const ActionRunner::Reference* reference)
 {
+    if (!currentItemValid())  // replaced since the last look at the selection
+    {
+        updateSelectedItem();
+        return false;
+    }
     const auto result = ActionRunner::run(static_cast<MediaItem*>(currentItem_.item),
                                           static_cast<MediaItem_Take*>(currentItem_.take),
                                           toBeatData(detection_, detection_.tempo), options, reference);

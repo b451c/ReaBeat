@@ -184,6 +184,7 @@ private:
         std::string name;
         float duration = 0;
         std::string audioPath;
+        double sourceLength = 0;  // seconds, 0 = unknown
     };
     ItemState currentItem_;
 
@@ -227,6 +228,7 @@ private:
     // Reference item info for "Match to:" dropdown
     struct CachedItemInfo {
         std::string name;
+        double sourceLength = 0;       // tells whether the take still plays the same recording
         double tempo = 0;              // incl. the user's correction
         float confidence = 0;
         int meterId = 1;
@@ -318,6 +320,7 @@ private:
 
     void updateSelectedItem();
     bool currentItemValid() const;
+    static bool sameRecording(double sourceLength, double otherLength);
     void setBpm(double bpm);           // state + field + hint
     void updateBpmHint();
     void finishTyping(juce::TextEditor& field);  // show the number as all others are
@@ -334,11 +337,9 @@ private:
     // Remember edits, BPM, meter and reference choice of the current item
     void saveCurrentItemState();
     void startDetection();
-    // forGuid/forName identify the item the detection was STARTED for -
-    // the user may have selected a different item while it ran
-    void onDetectionComplete(const DetectionResult& result,
-                             const std::string& forGuid,
-                             const std::string& forName);
+    // startedFor: the item as it was then - the user may have selected a
+    // different one while the detection ran
+    void onDetectionComplete(const DetectionResult& result, const ItemState& startedFor);
     // User entry point (Apply button, Enter): validates the fields, then applies
     void requestApply();
     void applyAction();
