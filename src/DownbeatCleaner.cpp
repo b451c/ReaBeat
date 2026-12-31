@@ -68,6 +68,66 @@ std::vector<float> DownbeatCleaner::snapToBeats(const std::vector<float>& downbe
     return result;
 }
 
+std::vector<float> DownbeatCleaner::countBars(const std::vector<float>& downbeats,
+                                              const std::vector<float>& beats,
+                                              int timeSigNum)
+{
+    if (downbeats.empty())
+        return {};
+    const auto perBar = static_cast<size_t>(timeSigNum);
+    const size_t last = perBar - 1, shortest = std::max<size_t>(2, (perBar + 1) / 2);
+    const size_t firstMark = nearestIndex(beats, downbeats.front()), lastMark = nearestIndex(beats, downbeats.back());
+
+    // Best way to give every beat its place in a bar (0 = downbeat): one point for a downbeat
+    // of the network on place 0, one off for one elsewhere, kIrregular off for a bar that
+    // begins too early or goes on for a beat too long
+    std::vector<int> points(perBar, 0);
+    std::vector<std::vector<size_t>> before(lastMark + 1, std::vector<size_t>(perBar, 0));
+    size_t mark = 0;
+    for (size_t i = firstMark; i <= lastMark; ++i)
+    {
+        if (i > firstMark)
+        {
+            std::vector<int> next(perBar);
+            for (size_t place = 0; place < perBar; ++place)
+            {
+                size_t from = place == 0 ? last : place - 1;
+                int best = points[from];
+                const auto consider = [&](size_t other)
+                {
+                    if (points[other] - kIrregular > best)
+                    {
+                        best = points[other] - kIrregular;
+                        from = other;
+                    }
+                };
+                if (place == 0)
+                    for (size_t early = shortest - 1; early < last; ++early)
+                        consider(early);
+                if (place == last)
+                    consider(last);
+                next[place] = best;
+                before[i][place] = from;
+            }
+            points = next;
+        }
+        if (mark < downbeats.size() && beats[i] == downbeats[mark])
+        {
+            for (size_t place = 0; place < perBar; ++place)
+                points[place] += place == 0 ? 1 : -1;
+            ++mark;
+        }
+    }
+
+    std::vector<float> result;
+    auto place = static_cast<size_t>(std::max_element(points.begin(), points.end()) - points.begin());
+    for (size_t i = lastMark + 1; i-- > firstMark; place = before[i][place])
+        if (place == 0)
+            result.push_back(beats[i]);
+    std::reverse(result.begin(), result.end());
+    return result;
+}
+
 std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats,
                                           const std::vector<float>& beats,
                                           float tempo,
@@ -76,6 +136,9 @@ std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats
 {
     if (rawDownbeats.size() < 2 || beats.size() < 2)
         return rawDownbeats;
+
+    if (drifting && timeSigNum > 1)
+        return countBars(snapToBeats(rawDownbeats, beats), beats, timeSigNum);
 
     // Expected bar duration: e.g. 4/4 at 120 BPM = 60*4/120 = 2.0s
     const float expectedBar = tempo > 0.0f ? 60.0f * static_cast<float>(timeSigNum) / tempo : 0.0f;
@@ -109,18 +172,10 @@ std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats
     }
     cleaned.push_back(rawDownbeats[first]);
 
-    const auto intervals = intervalsOf(beats);
-    const auto barAround = [&](float time)
-    {
-        const float local = drifting ? localMedian(intervals, nearestIndex(beats, time)) : 0.0f;
-        return local > 0.0f ? local * static_cast<float>(timeSigNum) : refInterval;
-    };
-
     for (size_t i = first + 1; i < rawDownbeats.size(); ++i)
     {
         const float last = cleaned.back();
-        const float bar = barAround(0.5f * (last + rawDownbeats[i]));
-        const float ratio = (rawDownbeats[i] - last) / bar;
+        const float ratio = (rawDownbeats[i] - last) / refInterval;
 
         if (ratio < kTooCloseRatio)
             continue;  // too close - erroneous extra
@@ -130,7 +185,7 @@ std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats
             // Too far - fill in missing downbeats
             const int nMissing = static_cast<int>(std::round(ratio)) - 1;
             for (int j = 1; j <= nMissing; ++j)
-                cleaned.push_back(last + bar * static_cast<float>(j));
+                cleaned.push_back(last + refInterval * static_cast<float>(j));
         }
         cleaned.push_back(rawDownbeats[i]);
     }

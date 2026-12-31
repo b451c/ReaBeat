@@ -11,7 +11,7 @@ public:
     // beats: final beat list; every returned downbeat equals one of these
     // tempo: detected BPM
     // timeSigNum: beats per bar (3, 4, etc.)
-    // drifting: the tempo changes a lot, so a bar is as long as the beats around it say
+    // drifting: the tempo changes a lot, so bars are counted in beats, not measured in seconds
     static std::vector<float> clean(const std::vector<float>& rawDownbeats,
                                     const std::vector<float>& beats,
                                     float tempo,
@@ -33,6 +33,13 @@ private:
     static size_t spuriousLeadingCount(const std::vector<float>& downbeats,
                                        const std::vector<float>& beats,
                                        int timeSigNum);
+
+    // Bars of timeSigNum beats, placed where most of the given downbeats (all of them beats)
+    // begin one. A shorter or longer bar needs kIrregular downbeats that speak for it.
+    static std::vector<float> countBars(const std::vector<float>& downbeats,
+                                        const std::vector<float>& beats,
+                                        int timeSigNum);
+    static constexpr int kIrregular = 4;
 
     // Move each downbeat onto its nearest beat; drop those without one.
     static std::vector<float> snapToBeats(const std::vector<float>& downbeats,

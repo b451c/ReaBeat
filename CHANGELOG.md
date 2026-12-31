@@ -8,7 +8,7 @@ Follow-up to 2.1.1 for pieces that speed up or slow down a lot.
 
 ### Fixed
 - **BPM at half of the beats** (2.1.1) - a piece that ends above 185 BPM showed half of its tempo (92.7 instead of 185.4 in the second half of "In the Hall of the Mountain King", with 2/4 instead of 4/4), and Match Tempo to a typed BPM used that number. The beats themselves were right. Such pieces now show the tempo of their beats.
-- **Bars of two beats** where the model marks half bars in one part of the piece and whole bars in another. The bar length now comes from the beats and the time signature.
+- **Bars of two, three or five beats** where the model marks half bars, or one wrong bar line at the start. The bars of such a piece are now counted in beats, in the position that fits most of the bar lines the model found.
 - **False "gaps - press N"** - the slow part of a piece that speeds up was marked red as if beats were missing. An interval is now compared with the beats around it as well.
 - **An extra beat right behind the last one** at the end of a recording is removed.
 

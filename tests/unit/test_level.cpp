@@ -409,3 +409,29 @@ TEST(driftHalfBars, "Path: half bars from the network do not become bars")
     }
     CHECK(DownbeatCleaner::clean(marked, all, 122.0f, 4, true) == bars);
 }
+
+TEST(driftFirstBar, "Path: one wrong downbeat at the start does not shift the first bars")
+{
+    // The Mountain King from 0:56: the network marks beat 1 and then every other beat from
+    // beat 3 on. Counted from the first one, the piece began with two bars of three
+    const auto all = speedingUp(0.55, 0.33);
+    std::vector<float> marked{all[1], all[3], all[4], all[5]}, bars;
+    for (size_t i = 7; i < all.size(); i += i < 27 ? 2 : 4)
+        marked.push_back(all[i]);
+    for (size_t i = 3; i < all.size(); i += 4)
+        bars.push_back(all[i]);
+    CHECK(DownbeatCleaner::clean(marked, all, 150.0f, 4, true) == bars);
+}
+
+TEST(driftIrregularBar, "Path: a bar of two or five beats stays when the bars after it agree")
+{
+    const auto all = speedingUp(0.62, 0.33);
+    for (const size_t odd : {2u, 5u})
+    {
+        std::vector<float> bars;
+        for (size_t i = 0, k = 0; i < all.size(); i += ++k == 20 ? odd : 4)
+            bars.push_back(all[i]);
+        const auto found = DownbeatCleaner::clean(bars, all, 122.0f, 4, true);
+        CHECK(found == bars);
+    }
+}
