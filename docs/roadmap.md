@@ -2,7 +2,7 @@
 
 Tracking deferred fixes and feature requests by user/source. Anything actionable lives here so it doesn't fall out of memory between sessions.
 
-Updated: 2026-12-24
+Updated: 2026-12-31
 
 ## Done in v2.0.3 (released 2026-07-31, see CHANGELOG)
 
@@ -25,6 +25,10 @@ Updated: 2026-12-24
 - UI scale through JUCE's desktop scale factor instead of `setTransform`, which JUCE ignores for mouse clicks in the top-level window
 - Unit tests in `tests/unit`, tests of the actions and the window in a real REAPER in `tests/e2e`
 - Audio is read and resampled in blocks; the full-rate signal is never in memory as a whole
+
+## Done in v2.1.1 (see CHANGELOG)
+
+- One beat level in pieces that speed up or slow down a lot (`LevelPath`). Open: places where the model loses the pulse for more than 16 beats, or for more than 4 where the beat level changes
 
 ## Model research (2026-07-30)
 

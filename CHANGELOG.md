@@ -2,6 +2,17 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.1] - 2026-12-31
+
+Detection of pieces that speed up or slow down a lot. Nothing else has changed.
+
+### Fixed
+- **Every other beat was missing after a long accelerando** - above some 170 BPM the model may tap only every second beat (Grieg's "In the Hall of the Mountain King" from 2:00 on, for example), and ReaBeat left it that way when the tempo of the piece had changed a lot before. The pulse is now followed from place to place, so a piece that speeds up or slows down far keeps one beat from start to end, and the bars are counted on. The same for a fast beginning that slows down.
+- **The slow part of a piece that speeds up or slows down a lot could get twice as many beats, or its fast part half of them**, although the model had found them all.
+- **Bar lines in such pieces** could lie one or two beats apart where the tempo was far from the one shown. A bar is now as long as the beats around it say.
+
+Pieces without large changes of tempo give the same beats, bars and BPM as before (checked on 53 songs).
+
 ## [2.1.0] - 2026-12-24
 
 A full review of the actions, the detection pipeline, the window and the packaging, checked by an automated suite that drives a real REAPER on macOS, Windows and Linux (`tests/e2e`, about 1500 checks, REAPER 7.0 to 7.86) and by a run over 53 real songs. New: MIDI Click Track, offline packages, a tidier window.
