@@ -45,6 +45,9 @@ No practically-available model beats beat_this final0. BeatFM (arXiv 2508.09790,
 
 ## UX polish (forum feedback)
 
+### Linux, REAPER 7.0: size of the floating window
+On REAPER 7.0 for Linux a changed window size is not saved on quit (7.79 and 7.86 save it). Same in 2.1.1; the window opens at its usual size.
+
 ### Linux: keys after a list opened from a BPM field
 **Symptom:** on Linux, about 1 in 80 times, the keyboard stays with the BPM field after a list opened from it closes, so
 Space does not play until the next click.
