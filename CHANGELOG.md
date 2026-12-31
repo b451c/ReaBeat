@@ -10,6 +10,7 @@ All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](
 - The progress bar of a second detection started where the last one had ended.
 - The percentage was gold on the gold part of the progress bar.
 - Beat lines ran through the bar numbers.
+- A click in the waveform right after a detection could move the edit cursor to a wrong place.
 - Loud recordings were drawn with flat tops in the waveform. The loudest place now sets the height; only a click far above everything else is cut off.
 
 ### Changed

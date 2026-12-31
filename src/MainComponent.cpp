@@ -1260,13 +1260,9 @@ void MainComponent::timerCallback()
     // Keep waveform item position in sync (user may move item on timeline)
     if (detected_ && currentItem_.item && currentItem_.take)
     {
-        auto* mi = static_cast<MediaItem*>(currentItem_.item);
         auto* mt = static_cast<MediaItem_Take*>(currentItem_.take);
-        double takeOffset = GetMediaItemTakeInfo_Value(mt, "D_STARTOFFS");
-        waveformView.setItemInfo(
-            GetMediaItemInfo_Value(mi, "D_POSITION"),
-            takeOffset,
-            GetMediaItemTakeInfo_Value(mt, "D_PLAYRATE"));
+        const double takeOffset = GetMediaItemTakeInfo_Value(mt, "D_STARTOFFS");
+        placeWaveform();
 
         // Poll REAPER stretch markers - update waveform if changed.
         // Skip during ANY active mouse gesture (including the pre-threshold
@@ -1454,6 +1450,16 @@ void MainComponent::updateSelectedItem()
     updateControls();
 }
 
+void MainComponent::placeWaveform()
+{
+    if (!currentItemValid()) return;
+    auto* item = static_cast<MediaItem*>(currentItem_.item);
+    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+    waveformView.setItemInfo(GetMediaItemInfo_Value(item, "D_POSITION"),
+                             GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+                             GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
+}
+
 void MainComponent::checkPart()
 {
     if (!currentItemValid()) return;
@@ -1535,13 +1541,10 @@ bool MainComponent::showCachedResult()
     setMeterFields(info.meterId);
     barsCounted();
 
-    auto* item = static_cast<MediaItem*>(currentItem_.item);
     auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
     waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats,
                          detection_.from, detection_.to, meterKey(), info.edited);
-    waveformView.setItemInfo(GetMediaItemInfo_Value(item, "D_POSITION"),
-                             GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
-                             GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
+    placeWaveform();
     lastStretchMarkerCount_ = -1;
     if (info.markerMode && GetTakeNumStretchMarkers(take) > 0)
         waveformView.setMarkerEditMode(true);
@@ -1834,6 +1837,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result, const Ite
 
     // Waveform with beat overlay + grid BPM for overlay
     waveformView.setData(result.peaks, result.beats, result.downbeats, result.from, result.to, meterKey());
+    placeWaveform();  // now, not with the next timer: a click can come first
     barsCounted();
 
     targetTyped_ = false;

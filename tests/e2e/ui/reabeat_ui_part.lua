@@ -57,6 +57,11 @@ U.run(function()
   U.waitFor(function() return state().detectEnabled == "1" and state().detectText == "Detect Beats" end, 60)  -- the model loads
   if not check("detected", detectAgain()) then return U.log("NOTE  " .. state().raw) end
   local s = state()
+  local r = U.rect(s.wave)
+  U.click(r.x + r.w * 0.75, r.y + r.h * 0.45); sleep(0.4)
+  check("a click right after the detection seeks to the right place", near(reaper.GetCursorPosition(), 5 + 24 * 0.75, 0.15),
+        string.format("%.3f", reaper.GetCursorPosition()))
+  s = state()
   local part, view = nums(s.part), nums(s.view)
   check("the result is that of the part", near(part[1], 75, 0.01) and near(part[2], 99, 0.01), s.part)
   check("the waveform shows the part", near(view[1], 75, 0.01) and near(view[2], 24, 0.01), s.view)
@@ -66,7 +71,6 @@ U.run(function()
   U.snapshot("part", 2)
 
   -- The mouse: a click seeks to the place clicked, on the waveform and on the ruler
-  local r = U.rect(s.wave)
   for _, at in ipairs({ { 0.5, 0.45, "waveform" }, { 0.25, 0.97, "ruler" } }) do
     U.click(r.x + r.w * at[1], r.y + r.h * at[2]); sleep(0.4)
     local cursor = reaper.GetCursorPosition()

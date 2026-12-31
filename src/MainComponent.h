@@ -191,6 +191,8 @@ private:
     };
     ItemState currentItem_;
 
+    void placeWaveform();  // where the item is, for clicks and the playhead
+
     // After a detection the item can be made longer, or cut to a part with another tempo.
     // Then the status line says that the result no longer fits
     void checkPart();
