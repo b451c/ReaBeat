@@ -16,8 +16,12 @@ mkdir -p "$P/UserPlugins" "$P/Scripts" "$WORK/novst"
 ARCH=$(lipo -archs "$2") && cp "$2" "$P/UserPlugins/" || exit 2
 if [ "$3" = none ]; then export REABEAT_E2E_NO_ORT=1
 else cp "$3" "$P/UserPlugins/libreabeat_onnxruntime-$ARCH.dylib" || exit 2; fi
-# A plug-in cache from an earlier run (profile/reaper-vstplugins*.ini) saves that scan.
-[ -z "${REABEAT_E2E_VSTCACHE:-}" ] || cp "$REABEAT_E2E_VSTCACHE" "$P/reaper-vstplugins$([ "$ARCH" = arm64 ] && echo _arm64 || echo 64).ini" || exit 2
+# The list of plug-ins REAPER has scanned already: without it the new profile makes REAPER scan every plug-in of this
+# Mac again, at every start. Default: a copy of the one in your own REAPER profile, or REABEAT_E2E_VSTCACHE=<file>.
+LIST=reaper-vstplugins$([ "$ARCH" = arm64 ] && echo _arm64 || echo 64).ini
+CACHE=${REABEAT_E2E_VSTCACHE:-$HOME/Library/Application Support/REAPER/$LIST}
+if [ -f "$CACHE" ]; then cp "$CACHE" "$P/$LIST" || exit 2
+else echo "no plug-in list ($CACHE): REAPER will scan all plug-ins of this Mac now" >&2; fi
 if [ $# -ge 7 ]; then
   # REAPER loads extensions in directory order, which is not alphabetical here: take a name that comes before ReaBeat
   for i in $(seq 50); do

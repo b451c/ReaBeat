@@ -137,10 +137,15 @@ def main():
     for p in a.extra_plugin:
         shutil.copy(p, plugins)
     shutil.copy(a.script, os.path.join(prof, "Scripts", "__startup.lua"))
-    # macOS: a plug-in cache from an earlier run (profile/reaper-vstplugins*.ini) saves scanning the machine's VST3 folder
-    cache = os.environ.get("REABEAT_E2E_VSTCACHE")
-    if cache and sys.platform == "darwin":
-        shutil.copy(cache, prof)
+    # macOS: the list of plug-ins REAPER has scanned already, by default from the user's own profile. Without it the
+    # new profile makes REAPER scan every plug-in of this Mac again, at every start.
+    if sys.platform == "darwin":
+        name = "reaper-vstplugins%s.ini" % ("64" if "x86_64" in os.path.basename(a.plugin) else "_arm64")
+        cache = os.environ.get("REABEAT_E2E_VSTCACHE") or os.path.expanduser("~/Library/Application Support/REAPER/" + name)
+        if os.path.isfile(cache):
+            shutil.copy(cache, os.path.join(prof, name))
+        else:
+            print("no plug-in list (%s): REAPER will scan all plug-ins of this Mac now" % cache, file=sys.stderr)
     novst = os.path.join(out, "novst")  # do not scan the plugins of this machine
     os.makedirs(novst)
     with open(os.path.join(prof, "reaper.ini"), "w") as f:
