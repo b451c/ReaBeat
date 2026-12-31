@@ -224,6 +224,27 @@ Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 
         <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.2/reaper_reabeat-aarch64.so</source>
         <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.2/libonnxruntime.so.1-Linux-aarch64</source>
       </version>
+      <version name="2.1.3" author="b451c" time="2026-12-31T18:22:45Z">
+        <changelog><![CDATA[ReaBeat 2.1.3 - the window always shows the item of the open project
+
+Fixed:
+- After another project was opened in the same tab, the window could keep the previous recording and Apply wrote its beats into the new item
+- An item whose file was replaced by another recording no longer shows its old beats
+
+Detection and actions are the same as in 2.1.2.
+
+Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 runtime. Full list: CHANGELOG.md in the repository.]]></changelog>
+        <source platform="darwin-arm64" file="reaper_reabeat-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/reaper_reabeat-arm64.dylib</source>
+        <source platform="darwin-arm64" file="libreabeat_onnxruntime-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/libonnxruntime-macOS-arm64.dylib</source>
+        <source platform="darwin64" file="reaper_reabeat-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/reaper_reabeat-x86_64.dylib</source>
+        <source platform="darwin64" file="libreabeat_onnxruntime-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/libonnxruntime-macOS-x86_64.dylib</source>
+        <source platform="win64" file="reaper_reabeat-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/reaper_reabeat-x64.dll</source>
+        <source platform="win64" file="reabeat_onnxruntime-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/onnxruntime.dll</source>
+        <source platform="linux64" file="reaper_reabeat-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/reaper_reabeat-x86_64.so</source>
+        <source platform="linux64" file="libreabeat_onnxruntime-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/libonnxruntime.so.1-Linux-x86_64</source>
+        <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/reaper_reabeat-aarch64.so</source>
+        <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.3/libonnxruntime.so.1-Linux-aarch64</source>
+      </version>
     </reapack>
   </category>
   <category name="Toolbar Icons">
