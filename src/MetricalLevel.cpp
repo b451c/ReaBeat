@@ -195,7 +195,8 @@ std::vector<size_t> completePulse(const std::vector<float>& beats, size_t first,
 MetricalLevel::Result MetricalLevel::normalise(const std::vector<float>& beats,
                                                const std::vector<float>& downbeats,
                                                const std::vector<float>& beatLogits,
-                                               float fps)
+                                               float fps,
+                                               const std::vector<Section>& settled)
 {
     Result result;
     result.beats = beats;
@@ -253,6 +254,13 @@ MetricalLevel::Result MetricalLevel::normalise(const std::vector<float>& beats,
     std::vector<bool> keep(beats.size(), true);
     for (const auto& s : stretches)
     {
+        if (std::any_of(settled.begin(), settled.end(), [&](const Section& known)
+                { return beats[s.from] < known.to && beats[s.to] > known.from; }))
+        {
+            result.sections.push_back({beats[s.from], beats[s.to], Outcome::otherTempo});
+            continue;
+        }
+
         // The usual interval around here
         std::vector<float> around;
         for (size_t i = s.from - std::min(s.from, size_t{16}); i < std::min(gaps.size(), s.to + 16); ++i)
@@ -371,12 +379,17 @@ MetricalLevel::Result MetricalLevel::normalise(const std::vector<float>& beats,
     return result;
 }
 
+static bool isCorrected(const MetricalLevel::Section& s)
+{
+    return s.outcome == MetricalLevel::Outcome::normalised || s.outcome == MetricalLevel::Outcome::halfTime;
+}
+
 std::vector<float> MetricalLevel::outside(const std::vector<Section>& sections, const std::vector<float>& times)
 {
     std::vector<float> result;
     for (float time : times)
         if (std::none_of(sections.begin(), sections.end(), [time](const Section& s)
-                { return s.outcome == Outcome::normalised && time > s.from && time < s.to; }))
+                { return isCorrected(s) && time > s.from && time < s.to; }))
             result.push_back(time);
     return result;
 }
@@ -394,8 +407,46 @@ std::vector<float> MetricalLevel::continueBars(const std::vector<Section>& secti
     std::vector<float> result = downbeats;
     for (const auto& s : sections)
     {
-        if (s.outcome != Outcome::normalised)
+        if (!isCorrected(s))
             continue;
+        if (s.outcome == Outcome::halfTime && beatsPerBar > 0)
+        {
+            // The place in the bar that most of the eight bars before the section agree on; at
+            // the start of the piece the bars after it. Where the network changes over it can
+            // mark every beat, so of the two bars next to the section only that place counts.
+            const auto first = indexOf(s.from), last = indexOf(s.to);
+            const auto placeOf = [&](std::ptrdiff_t beat) { return beat % beatsPerBar; };
+            const auto countVotes = [&](std::ptrdiff_t from, std::ptrdiff_t to)
+            {
+                std::vector<int> votes(static_cast<size_t>(beatsPerBar), 0);
+                for (float d : result)
+                    if (indexOf(d) >= from && indexOf(d) < to)
+                        ++votes[static_cast<size_t>(placeOf(indexOf(d)))];
+                return votes;
+            };
+            auto votes = countVotes(first - 8 * beatsPerBar, first + 1);
+            const bool forward = *std::max_element(votes.begin(), votes.end()) > 0;
+            if (!forward)
+                votes = countVotes(last, last + 8 * beatsPerBar);
+            const auto most = std::max_element(votes.begin(), votes.end());
+            if (*most == 0)
+                continue;
+            const std::ptrdiff_t place = most - votes.begin();
+
+            const auto reach = 2 * beatsPerBar;
+            const auto from = forward ? first - reach : first, to = forward ? last : last + reach;
+            std::vector<float> counted;
+            for (float d : result)
+                if (indexOf(d) < from || (indexOf(d) < first && placeOf(indexOf(d)) == place))
+                    counted.push_back(d);
+            for (auto k = first + (place - placeOf(first) + beatsPerBar) % beatsPerBar; k < last; k += beatsPerBar)
+                counted.push_back(beats[static_cast<size_t>(k)]);
+            for (float d : result)
+                if (indexOf(d) >= to || (indexOf(d) >= last && placeOf(indexOf(d)) == place))
+                    counted.push_back(d);
+            result = std::move(counted);
+            continue;
+        }
 
         // The bars that touch the section, from the last downbeat before it to
         // the first one after it

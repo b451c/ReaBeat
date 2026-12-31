@@ -6,6 +6,7 @@
 #include "TimeSigDetector.h"
 #include "BeatInterpolator.h"
 #include "BeatConsistency.h"
+#include "LevelPath.h"
 #include "MetricalLevel.h"
 #include "PulseBridge.h"
 #include "IntervalStats.h"
@@ -272,13 +273,20 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
 
     // One pulse for the whole piece, then fill gaps in quiet sections and drop
     // isolated false positives
-    auto level = MetricalLevel::normalise(neural.beatTimes, neural.downbeatTimes, neural.beatLogits, kFps);
+    const auto path = LevelPath::follow(neural.beatTimes);
+    auto level = MetricalLevel::normalise(path.beats, neural.downbeatTimes, neural.beatLogits, kFps, path.settled);
     PulseBridge::apply(level, neural.beatLogits, kFps);
     // Twice: where every other beat is missing for a while, the usual gap shows
-    // only after the first ones are filled. Then only gaps of whole beats count
-    auto filled = BeatInterpolator::interpolate(level.beats, neural.beatLogits, kFps, level.interval);
-    filled = BeatInterpolator::interpolate(filled, neural.beatLogits, kFps, level.interval, 0.1f);
-    result.beats = BeatConsistency::removeOutliers(filled);
+    // only after the first ones are filled. Then only gaps of whole beats count.
+    // Where the tempo drifts far, twice the usual interval can be the tempo there
+    const float usual = path.settled.empty() ? level.interval : path.slowest;
+    auto filled = BeatInterpolator::interpolate(level.beats, neural.beatLogits, kFps, usual);
+    filled = BeatInterpolator::interpolate(filled, neural.beatLogits, kFps, usual, 0.1f);
+    const auto rest = LevelPath::fillRest(filled);
+    result.beats = BeatConsistency::removeOutliers(rest.beats);
+    for (const auto* found : {&path, &rest})
+        level.sections.insert(level.sections.end(), found->sections.begin(), found->sections.end());
+    std::sort(level.sections.begin(), level.sections.end(), [](const auto& a, const auto& b) { return a.from < b.from; });
 
     std::vector<float> downbeats;  // those on the beats that were kept
     std::set_intersection(neural.downbeatTimes.begin(), neural.downbeatTimes.end(),
@@ -294,7 +302,8 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
         const auto usual = MetricalLevel::outside(level.sections, downbeats);
         result.timeSigNum = TimeSigDetector::detect(result.beats, usual.size() >= 4 ? usual : downbeats);
         downbeats = MetricalLevel::continueBars(level.sections, downbeats, result.beats, result.timeSigNum);
-        result.downbeats = DownbeatCleaner::clean(downbeats, result.beats, result.tempo, result.timeSigNum);
+        result.downbeats = DownbeatCleaner::clean(downbeats, result.beats, result.tempo, result.timeSigNum,
+                                                  !path.settled.empty());
     }
     else
     {
@@ -305,7 +314,10 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
             result.downbeats.push_back(result.beats[i]);
     }
 
-    result.confidence = computeConfidence(level.beats, result.beats.size());
+    std::vector<float> tapped;  // by the network, and kept
+    std::set_intersection(neural.beatTimes.begin(), neural.beatTimes.end(),
+                          level.beats.begin(), level.beats.end(), std::back_inserter(tapped));
+    result.confidence = computeConfidence(tapped, result.beats.size());
 }
 
 // --- Detection ---

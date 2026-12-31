@@ -32,6 +32,24 @@ struct Track
         return *this;
     }
 
+    // Tap those of the given beats from `first` to `last` (indices, exclusive) that are `every`
+    // apart, a downbeat on every perBar-th tap
+    Track& tapBeats(const std::vector<float>& all, size_t first, size_t last, size_t every, int perBar, float height = 4.0f)
+    {
+        std::vector<float> taps;
+        for (size_t i = first; i < last; i += every)
+        {
+            if (taps.size() % static_cast<size_t>(perBar) == 0)
+                downbeats.push_back(all[i]);
+            taps.push_back(all[i]);
+        }
+        beats.insert(beats.end(), taps.begin(), taps.end());
+        const auto added = logitsWithPeaks(taps, kLength, height);
+        for (size_t i = 0; i < beatLogits.size(); ++i)
+            beatLogits[i] = std::max(beatLogits[i], added[i]);
+        return *this;
+    }
+
     DetectionResult analyse() const
     {
         DetectionResult result;
@@ -49,6 +67,41 @@ void checkSteady(const DetectionResult& r, double start, double end, double inte
     CHECK(r.timeSigNum == perBar);
     for (size_t i = 0; i < r.downbeats.size(); ++i)
         CHECK_NEAR(r.downbeats[i], start + static_cast<double>(i) * interval * perBar, 0.011);
+}
+
+// Beats whose interval goes from `slow` to `fast` seconds between beat 40 and beat 140
+std::vector<float> speedingUp(double slow, double fast)
+{
+    std::vector<float> beats;
+    double t = 0.2;
+    for (int i = 0; t < 117.0; ++i)
+    {
+        beats.push_back(static_cast<float>(t));
+        t += slow + (fast - slow) * std::clamp((i - 40) / 100.0, 0.0, 1.0);
+    }
+    return beats;
+}
+
+// The same backwards: the piece slows down
+std::vector<float> slowingDown(double fast, double slow)
+{
+    auto beats = speedingUp(slow, fast);
+    std::reverse(beats.begin(), beats.end());
+    for (float& beat : beats)
+        beat = 117.4f - beat;
+    return beats;
+}
+
+// Exactly these beats, and bars of four from the first one
+void checkAll(const DetectionResult& r, const std::vector<float>& all, size_t firstDownbeat = 0)
+{
+    CHECK(r.beats.size() == all.size());
+    for (size_t i = 0; i < std::min(r.beats.size(), all.size()); ++i)
+        CHECK_NEAR(r.beats[i], all[i], 0.015);
+    CHECK(r.timeSigNum == 4);
+    CHECK(r.downbeats.size() == (all.size() - firstDownbeat + 3) / 4);
+    for (size_t i = 0; i < r.downbeats.size() && firstDownbeat + 4 * i < all.size(); ++i)
+        CHECK_NEAR(r.downbeats[i], all[firstDownbeat + 4 * i], 0.015);
 }
 
 int countBetween(const std::vector<float>& times, double from, double to)
@@ -222,4 +275,90 @@ TEST(tempoElsewhere, "Level: other tempo changes survive anywhere")
             const auto r = Track().tap(0.0, cut, 0.6, 4).tap(start, 118.0, interval, 4).analyse();
             CHECK(std::abs(countBetween(r.beats, start - 0.01, 118.0) - std::ceil((118.0 - 0.01 - start) / interval)) <= 1);
         }
+}
+
+// --- Tempo that drifts a long way ---
+
+TEST(driftAlone, "Path: a piece that speeds up is left alone")
+{
+    const auto all = speedingUp(0.62, 0.33);
+    checkAll(Track().tapBeats(all, 0, all.size(), 1, 4).analyse(), all);
+}
+
+TEST(driftToHalf, "Path: half time after a long accelerando is filled")
+{
+    // Grieg, In the Hall of the Mountain King: from 180 BPM on only beats 2 and 4 are
+    // tapped, so the bars there begin on beats the network never saw
+    const auto all = speedingUp(0.62, 0.33);
+    const auto r = Track().tapBeats(all, 0, 170, 1, 4).tapBeats(all, 171, all.size() - 1, 2, 2).analyse();
+    checkAll(r, {all.begin(), all.begin() + static_cast<long>(170 + 2 * ((all.size() - 172) / 2) + 2)});
+}
+
+TEST(driftFromHalf, "Path: half time before a long ritardando is filled")
+{
+    const auto all = slowingDown(0.33, 0.62);
+    const size_t change = all.size() - 170 - all.size() % 2;
+    const auto r = Track().tapBeats(all, 0, change, 2, 4).tapBeats(all, change, all.size(), 1, 4).analyse();
+    checkAll(r, all, change % 4);
+}
+
+TEST(driftHalfAndBack, "Path: half time in the fast part, then every beat again")
+{
+    const auto all = speedingUp(0.62, 0.33);
+    const auto r = Track().tapBeats(all, 0, 152, 1, 4).tapBeats(all, 152, 192, 2, 4).tapBeats(all, 192, all.size(), 1, 4).analyse();
+    checkAll(r, all);
+}
+
+TEST(smallDriftHalf, "Path: half time in a piece that speeds up a little")
+{
+    // Half of the new tempo is 1.8 usual intervals: BeatInterpolator does not take it for half time
+    std::vector<float> all;
+    for (double t = 0.2, interval = 0.36; t < 117.0; t += interval)
+    {
+        all.push_back(static_cast<float>(t));
+        interval = t < 60.0 ? 0.36 : std::max(0.32, 0.36 - 0.002 * (t - 60.0));
+    }
+    const auto r = Track().tapBeats(all, 0, 196, 1, 4).tapBeats(all, 196, all.size(), 2, 4).analyse();
+    CHECK(r.beats.size() + 1 >= all.size() && r.beats.size() <= all.size());
+    for (size_t i = 0; i < r.beats.size(); ++i)
+        CHECK_NEAR(r.beats[i], all[i], 0.015);
+}
+
+TEST(fastIntro, "Path: a fast, unsure start does not double the whole piece")
+{
+    const auto r = Track().tap(0.0, 6.0, 0.26, 4, 1.0f).tap(6.1, 118.0, 0.45, 4).analyse();
+    CHECK(countBetween(r.beats, 10.0, 110.0) <= 223);
+}
+
+TEST(driftBreak, "Path: a long unclear passage does not end the path")
+{
+    // 14 beats without any tap in the middle of the accelerando
+    const auto all = speedingUp(0.62, 0.33);
+    const auto r = Track().tapBeats(all, 0, 100, 1, 4).tapBeats(all, 113, 173, 1, 4).tapBeats(all, 173, all.size(), 2, 4).analyse();
+    const auto from = [](const std::vector<float>& beats, float time) { return std::lower_bound(beats.begin(), beats.end(), time); };
+    const float again = all[113] - 0.02f;
+    CHECK(std::distance(from(r.beats, again), r.beats.end()) + 1 >= std::distance(from(all, again), all.end()));
+    for (auto beat = from(r.beats, again); beat != r.beats.end(); ++beat)
+        CHECK_NEAR(*beat, *(from(all, *beat - 0.02f)), 0.015);
+    for (size_t i = 0; i + 1 < r.beats.size(); ++i)
+        CHECK(r.beats[i + 1] - r.beats[i] > 0.3f);
+}
+
+TEST(driftDouble, "Path: of double time the beats stay that go on with the pulse")
+{
+    // Every half beat for a while, beginning and ending between two beats
+    const auto all = speedingUp(0.62, 0.40);
+    std::vector<float> doubled;
+    for (size_t i = 60; i < 75; ++i)
+    {
+        doubled.push_back(0.5f * (all[i] + all[i + 1]));
+        if (i < 74)
+            doubled.push_back(all[i + 1]);
+    }
+    const auto r = Track().tapBeats(all, 0, 60, 1, 4).tapBeats(doubled, 0, doubled.size(), 1, 8).tapBeats(all, 76, all.size(), 1, 4).analyse();
+    size_t onBeat = 0;
+    for (float beat : r.beats)
+        onBeat += std::any_of(all.begin(), all.end(), [&](float t) { return std::abs(t - beat) < 0.015f; }) ? 1 : 0;
+    CHECK(onBeat == r.beats.size());
+    CHECK(r.beats.size() == all.size());
 }

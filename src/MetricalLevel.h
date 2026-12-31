@@ -19,6 +19,7 @@ public:
     enum class Outcome
     {
         normalised,
+        halfTime,     // every other beat was missing (LevelPath)
         otherTempo,   // the interval is no simple fraction of the usual one
         noSeam,       // 3 against 2, but nothing says that the network switched
         brokenPulse   // the pulse of the neighbours does not run through it
@@ -40,18 +41,22 @@ public:
 
     // beats, downbeats: neural peaks in seconds (sorted)
     // beatLogits: the network output the beats were picked from
+    // settled: stretches that stay as they are, because LevelPath has found their level
     static Result normalise(const std::vector<float>& beats,
                             const std::vector<float>& downbeats,
                             const std::vector<float>& beatLogits,
-                            float fps = 50.0f);
+                            float fps = 50.0f,
+                            const std::vector<Section>& settled = {});
 
-    // The times that lie outside the normalised sections. Use this to find the
+    // The times that lie outside the corrected sections (normalised, halfTime). Use this to find the
     // time signature: the network counts bars at the level it taps.
     static std::vector<float> outside(const std::vector<Section>& sections, const std::vector<float>& times);
 
     // Downbeats of the normalised sections: where most bars there do not have
     // beatsPerBar beats, count them on from the bars before the section (at the
     // start of the piece back from the bars after it).
+    // In half time the first beat of a bar can be one the network did not tap: there
+    // the bars always go on from those before the section (or back from those after it).
     // beats: the final beats; downbeats: a subset of the kept ones
     static std::vector<float> continueBars(const std::vector<Section>& sections,
                                            const std::vector<float>& downbeats,

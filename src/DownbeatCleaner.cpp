@@ -71,7 +71,8 @@ std::vector<float> DownbeatCleaner::snapToBeats(const std::vector<float>& downbe
 std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats,
                                           const std::vector<float>& beats,
                                           float tempo,
-                                          int timeSigNum)
+                                          int timeSigNum,
+                                          bool drifting)
 {
     if (rawDownbeats.size() < 2 || beats.size() < 2)
         return rawDownbeats;
@@ -108,10 +109,21 @@ std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats
     }
     cleaned.push_back(rawDownbeats[first]);
 
+    const auto intervals = intervalsOf(beats);
+    const float usualInterval = medianOf(intervals);
+    const auto barAround = [&](float time)
+    {
+        if (!drifting)
+            return refInterval;
+        const float local = localMedian(intervals, nearestIndex(beats, time));
+        return usualInterval > 0.0f && local > 0.0f ? refInterval * local / usualInterval : refInterval;
+    };
+
     for (size_t i = first + 1; i < rawDownbeats.size(); ++i)
     {
         const float last = cleaned.back();
-        const float ratio = (rawDownbeats[i] - last) / refInterval;
+        const float bar = barAround(0.5f * (last + rawDownbeats[i]));
+        const float ratio = (rawDownbeats[i] - last) / bar;
 
         if (ratio < kTooCloseRatio)
             continue;  // too close - erroneous extra
@@ -121,7 +133,7 @@ std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats
             // Too far - fill in missing downbeats
             const int nMissing = static_cast<int>(std::round(ratio)) - 1;
             for (int j = 1; j <= nMissing; ++j)
-                cleaned.push_back(last + refInterval * static_cast<float>(j));
+                cleaned.push_back(last + bar * static_cast<float>(j));
         }
         cleaned.push_back(rawDownbeats[i]);
     }

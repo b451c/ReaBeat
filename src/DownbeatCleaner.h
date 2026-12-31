@@ -11,10 +11,12 @@ public:
     // beats: final beat list; every returned downbeat equals one of these
     // tempo: detected BPM
     // timeSigNum: beats per bar (3, 4, etc.)
+    // drifting: the tempo changes a lot, so a bar is as long as the beats around it say
     static std::vector<float> clean(const std::vector<float>& rawDownbeats,
                                     const std::vector<float>& beats,
                                     float tempo,
-                                    int timeSigNum);
+                                    int timeSigNum,
+                                    bool drifting = false);
 
     // False when most downbeats are only one beat apart: the network marked
     // (nearly) every beat, as it does on a bare metronome, and says nothing
