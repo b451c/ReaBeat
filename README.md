@@ -157,7 +157,7 @@ The first time its window opens, ReaBeat downloads the neural network model (~79
 
 **Portable / offline install:** if `~/.reabeat/models/` is not usable (portable REAPER, restricted network), place `beat_this_final0.onnx` directly in your UserPlugins folder next to the plugin binary. ReaBeat will load the model from there and skip the download. The file is available from the [v2.0.0-model release](https://github.com/b451c/ReaBeat/releases/tag/v2.0.0-model).
 
-**Long items:** detection has been tested on 30+ minute drum stems and full-length classical material. Items of any length are analysed the same way. If the memory is not enough, ReaBeat says so: split the item and detect the parts.
+**Long items:** detection has been tested on 30+ minute drum stems and full-length classical material. Items of any length are analysed the same way. Of a file over 10 minutes only the part the item plays and the music around it are read, so a song cut out of a long set is quick. If the memory is not enough, ReaBeat says so: split the item and detect the parts.
 
 ### Uninstall
 

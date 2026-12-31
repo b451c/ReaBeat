@@ -30,7 +30,7 @@ public:
     void setData(const std::vector<float>& peaks,  // RMS envelope (100/sec, 0-1)
                  const std::vector<float>& beats,
                  const std::vector<float>& downbeats,
-                 float duration,
+                 float from, float to,         // the part of the source that is shown
                  int meterId = 1,
                  bool edited = false);  // the beats were changed by hand before
     // New bars for the same beats (time signature changed). Keeps zoom, mode
@@ -133,7 +133,12 @@ private:
     std::vector<float> reaperMarkers_;
     struct StretchPair { double src; double dst; };
     std::vector<StretchPair> stretchPairs_; // sorted by src
-    float duration_ = 0;
+    float from_ = 0, to_ = 0;  // what is shown when zoomed out, in source time
+    double length() const { return static_cast<double>(to_) - from_; }
+    bool isZoomed() const { return hasData_ && viewDuration_ < length() - 0.01; }
+    double peaksPerSec() const { return static_cast<double>(peaks_.size()) / length(); }
+    // The view inside from_..to_
+    double clampedStart(double start) const { return std::max(std::min(start, to_ - viewDuration_), static_cast<double>(from_)); }
     bool hasData_ = false;
     bool active_ = false;
     void updateTimer();

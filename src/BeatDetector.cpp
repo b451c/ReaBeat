@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <iterator>
 #include <stdexcept>
+#include <utility>
 
 BeatDetector::BeatDetector() = default;
 BeatDetector::~BeatDetector() = default;
@@ -141,6 +142,26 @@ namespace
     }
 }
 
+namespace
+{
+    // First sample and end of what is read for a part of a source. A part that is not in the
+    // file, or is all of it, becomes the whole file
+    std::pair<int64_t, int64_t> samplesToRead(SourceRange& part, int sampleRate, int64_t numSamples)
+    {
+        const double length = static_cast<double>(numSamples) / sampleRate;
+        part.from = std::max(0.0, part.from);
+        part.to = std::min(part.to, length);
+        if (part.empty() || (part.from <= 0.0 && part.to >= length - 0.001))
+        {
+            part = {};
+            return {0, numSamples};
+        }
+        const auto range = BeatDetector::withContext(part, length);
+        return {static_cast<int64_t>(range.from * sampleRate),
+                std::min(numSamples, static_cast<int64_t>(std::ceil(range.to * sampleRate)))};
+    }
+}
+
 void BeatDetector::Callbacks::throwIfCancelled() const
 {
     if (shouldCancel && shouldCancel())
@@ -152,8 +173,10 @@ void BeatDetector::Callbacks::throwIfCancelled() const
 class BeatDetector::AudioIntake
 {
 public:
-    AudioIntake(int sampleRate, size_t expectedSamples)
-        : sampleRate_(sampleRate),
+    // start: position of the first sample in the source, in seconds
+    AudioIntake(int sampleRate, size_t expectedSamples, double start)
+        : start_(start),
+          sampleRate_(sampleRate),
           peakHop_(std::max(1, sampleRate / kPeaksPerSec)),
           resampler_(sampleRate)
     {
@@ -191,21 +214,38 @@ public:
         }
     }
 
+    double start() const { return start_; }
     double seconds() const { return static_cast<double>(count_) / sampleRate_; }
     double rms() const { return count_ > 0 ? std::sqrt(sumSquares_ / static_cast<double>(count_)) : 0.0; }
 
-    // Waveform peaks normalised by their 98th percentile
-    std::vector<float> takePeaks()
+    // Waveform peaks of a part (source seconds), 1 = the loudest place. A click far louder
+    // than the loud seconds of the piece does not make all of it small: it is cut off
+    std::vector<float> takePeaks(SourceRange part)
     {
+        const double perSec = static_cast<double>(sampleRate_) / peakHop_;
+        const auto index = [&](double time)
+        {
+            const double i = std::round((time - start_) * perSec);
+            return static_cast<std::ptrdiff_t>(std::clamp(i, 0.0, static_cast<double>(peaks_.size())));
+        };
+        if (!part.empty())
+        {
+            peaks_.erase(peaks_.begin() + index(part.to), peaks_.end());
+            peaks_.erase(peaks_.begin(), peaks_.begin() + index(part.from));
+        }
         if (!peaks_.empty())
         {
-            auto sorted = peaks_;
-            const auto p98 = sorted.begin()
-                + static_cast<std::ptrdiff_t>(static_cast<double>(sorted.size()) * 0.98);
-            std::nth_element(sorted.begin(), p98, sorted.end());
-            if (*p98 > 0.0f)
+            constexpr float kMostAbove = 2.0f;  // 6 dB
+            std::vector<float> seconds;         // the loudest place of each
+            for (size_t i = 0; i < peaks_.size(); i += kPeaksPerSec)
+                seconds.push_back(*std::max_element(peaks_.begin() + static_cast<std::ptrdiff_t>(i),
+                    peaks_.begin() + static_cast<std::ptrdiff_t>(std::min(peaks_.size(), i + kPeaksPerSec))));
+            std::sort(seconds.begin(), seconds.end());
+            const float loud = seconds[static_cast<size_t>(static_cast<double>(seconds.size()) * 0.98)];
+            const float full = loud > 0.0f ? std::min(seconds.back(), kMostAbove * loud) : seconds.back();
+            if (full > 0.0f)
                 for (auto& p : peaks_)
-                    p = std::min(1.0f, p / *p98);
+                    p = std::min(1.0f, p / full);
         }
         return std::move(peaks_);
     }
@@ -219,6 +259,7 @@ public:
 private:
     static constexpr int kPeaksPerSec = 100;
 
+    double start_;
     int sampleRate_;
     int peakHop_;
     Resampler resampler_;
@@ -256,9 +297,69 @@ float BeatDetector::computeConfidence(const std::vector<float>& neuralBeats, siz
     return consistency * detectedShare;
 }
 
+SourceRange BeatDetector::withContext(SourceRange part, double length)
+{
+    constexpr double kOneSong = 600.0;  // seconds; a file up to this length is read as a whole
+    constexpr double kAround = 6.0;     // before and after the part of a longer one
+    constexpr double kAtLeast = 120.0;  // in all
+
+    if (part.empty() || length <= kOneSong)
+        return {0.0, length};
+    const double around = std::max(kAround, 0.5 * (kAtLeast - (part.to - part.from)));
+    double from = part.from - around, to = part.to + around;
+    // At one end of the file: the rest comes from the other side
+    if (from < 0.0) to = std::max(to, std::min(kAtLeast, length));
+    if (to > length) from = std::min(from, std::max(0.0, length - kAtLeast));
+    return {std::max(0.0, from), std::min(to, length)};
+}
+
+void BeatDetector::keepPart(DetectionResult& result, const std::vector<float>& tapped,
+                            SourceRange part, bool levelIsDecided)
+{
+    constexpr double kSameTime = 0.001;  // as in ReaperActions: a beat on the edge is audible
+    constexpr size_t kEnough = 4;        // beats for a confidence of their own
+
+    const auto inside = [&](const std::vector<float>& all)
+    {
+        return std::pair(std::lower_bound(all.begin(), all.end(), static_cast<float>(part.from - kSameTime)),
+                         std::upper_bound(all.begin(), all.end(), static_cast<float>(part.to + kSameTime)));
+    };
+
+    auto [first, last] = inside(result.beats);
+    if (first == last)
+        throw DetectionError("No steady beat found in this item");
+
+    const std::vector<float> beats(first, last);
+    result.tempo = TempoEstimator::ofPart(beats, result.beats, result.tempo, levelIsDecided);
+    if (beats.size() >= kEnough)
+    {
+        const auto [tap, tapEnd] = inside(tapped);
+        result.confidence = computeConfidence({tap, tapEnd}, beats.size());
+    }
+
+    auto [down, downEnd] = inside(result.downbeats);
+    if (down == downEnd && !result.downbeats.empty())
+    {
+        // Less than a bar: keep the nearest downbeat, the actions count from it
+        if (down != result.downbeats.begin())
+        {
+            --down;
+            first = std::lower_bound(result.beats.begin(), result.beats.end(), *down);
+        }
+        else
+        {
+            ++downEnd;
+            last = std::upper_bound(result.beats.begin(), result.beats.end(), *down);
+        }
+    }
+    result.downbeats = std::vector<float>(down, downEnd);
+    result.beats = std::vector<float>(first, last);
+}
+
 void BeatDetector::analyseLogits(std::vector<float> beatLogits,
                                  const std::vector<float>& downbeatLogits,
-                                 DetectionResult& result)
+                                 DetectionResult& result,
+                                 SourceRange part)
 {
     constexpr float kFps = 50.0f;
 
@@ -318,21 +419,28 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
     std::set_intersection(neural.beatTimes.begin(), neural.beatTimes.end(),
                           level.beats.begin(), level.beats.end(), std::back_inserter(tapped));
     result.confidence = computeConfidence(tapped, result.beats.size());
+
+    if (!part.empty())
+        keepPart(result, tapped, part, drifting);
 }
 
 // --- Detection ---
 
-DetectionResult BeatDetector::run(AudioIntake& intake, const Callbacks& callbacks)
+DetectionResult BeatDetector::run(AudioIntake& intake, SourceRange part, const Callbacks& callbacks)
 {
     DetectionResult result;
 
-    result.duration = static_cast<float>(intake.seconds());
-    if (result.duration < 2.0f)
+    const double start = intake.start(), end = start + intake.seconds();
+    if (!part.empty() && part.from >= end)
+        throw DetectionError("Failed to read audio samples");  // the file ends before the item
+    result.from = static_cast<float>(part.empty() ? start : std::max(start, part.from));
+    result.to = static_cast<float>(part.empty() ? end : std::min(end, part.to));
+    if (intake.seconds() < 2.0)
         throw DetectionError("Audio too short (minimum 2 seconds)");
     if (intake.rms() < 0.001)
         throw DetectionError("Audio is silent");
 
-    result.peaks = intake.takePeaks();
+    result.peaks = intake.takePeaks(part);
 
     callbacks.report("Analysing audio...", 0.1f);
     MelFrames spectrogram;
@@ -355,7 +463,12 @@ DetectionResult BeatDetector::run(AudioIntake& intake, const Callbacks& callback
         });
 
     callbacks.report("Working out the tempo...", 0.85f);
-    analyseLogits(std::move(beatLogits), downbeatLogits, result);
+    analyseLogits(std::move(beatLogits), downbeatLogits, result,
+                  part.empty() ? part : SourceRange{part.from - start, part.to - start});
+    if (start > 0.0)
+        for (auto* times : {&result.beats, &result.downbeats})
+            for (float& t : *times)
+                t = static_cast<float>(t + start);
     return result;
 #else
     throw DetectionError("ONNX Runtime not available");
@@ -365,7 +478,8 @@ DetectionResult BeatDetector::run(AudioIntake& intake, const Callbacks& callback
 DetectionResult BeatDetector::detect(const std::vector<float>& audioMono,
                                      int sampleRate,
                                      std::function<void(const std::string&, float)> progressCb,
-                                     std::function<bool()> shouldCancel)
+                                     std::function<bool()> shouldCancel,
+                                     SourceRange part)
 {
     const Callbacks callbacks{std::move(progressCb), std::move(shouldCancel)};
     const auto t0 = std::chrono::steady_clock::now();
@@ -378,17 +492,17 @@ DetectionResult BeatDetector::detect(const std::vector<float>& audioMono,
             throw DetectionError("Invalid sample rate");
 
         callbacks.report("Preparing audio...", 0.0f);
-        AudioIntake intake(sampleRate, audioMono.size());
+        const auto [first, end] = samplesToRead(part, sampleRate, static_cast<int64_t>(audioMono.size()));
+        AudioIntake intake(sampleRate, static_cast<size_t>(end - first), static_cast<double>(first) / sampleRate);
         std::vector<float> block;
-        constexpr size_t kBlock = 1 << 20;
-        for (size_t done = 0; done < audioMono.size(); done += kBlock)
+        constexpr int64_t kBlock = 1 << 20;
+        for (int64_t done = first; done < end; done += kBlock)
         {
-            const auto from = audioMono.begin() + static_cast<std::ptrdiff_t>(done);
-            block.assign(from, from + static_cast<std::ptrdiff_t>(std::min(kBlock, audioMono.size() - done)));
+            block.assign(audioMono.begin() + done, audioMono.begin() + std::min(end, done + kBlock));
             intake.push(block.data(), block.size(), callbacks);
         }
 
-        auto result = run(intake, callbacks);
+        auto result = run(intake, part, callbacks);
         result.detectionTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
         callbacks.report("Done", 1.0f);
         return result;
@@ -397,7 +511,8 @@ DetectionResult BeatDetector::detect(const std::vector<float>& audioMono,
 
 DetectionResult BeatDetector::detectFile(const std::string& filePath,
                                          std::function<void(const std::string&, float)> progressCb,
-                                         std::function<bool()> shouldCancel)
+                                         std::function<bool()> shouldCancel,
+                                         SourceRange part)
 {
     const Callbacks callbacks{std::move(progressCb), std::move(shouldCancel)};
     const auto t0 = std::chrono::steady_clock::now();
@@ -409,9 +524,9 @@ DetectionResult BeatDetector::detectFile(const std::string& filePath,
 
         std::unique_ptr<AudioIntake> intake;
         std::string warning;
-        readFile(filePath, intake, warning, callbacks);
+        readFile(filePath, part, intake, warning, callbacks);
 
-        auto result = run(*intake, callbacks);
+        auto result = run(*intake, part, callbacks);
         result.warning = std::move(warning);
         result.detectionTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
         callbacks.report("Done", 1.0f);
@@ -419,7 +534,7 @@ DetectionResult BeatDetector::detectFile(const std::string& filePath,
     });
 }
 
-void BeatDetector::readFile(const std::string& filePath, std::unique_ptr<AudioIntake>& intake,
+void BeatDetector::readFile(const std::string& filePath, SourceRange& part, std::unique_ptr<AudioIntake>& intake,
                             std::string& warning, const Callbacks& callbacks)
 {
     // Use REAPER API to read audio — supports ALL formats REAPER can open
@@ -440,7 +555,9 @@ void BeatDetector::readFile(const std::string& filePath, std::unique_ptr<AudioIn
     if (sampleRate < 1 || numChannels < 1 || numSamples < 1)
         throw DetectionError("Invalid audio source (MIDI or empty)");
 
-    intake = std::make_unique<AudioIntake>(sampleRate, static_cast<size_t>(numSamples));
+    const auto [first, end] = samplesToRead(part, sampleRate, numSamples);
+    intake = std::make_unique<AudioIntake>(sampleRate, static_cast<size_t>(end - first),
+                                           static_cast<double>(first) / sampleRate);
 
     // Read, downmix and resample in short blocks. A monolithic GetSamples()
     // call would need ~7.6 GB for a 90-minute stereo file (ReaSample is
@@ -455,13 +572,13 @@ void BeatDetector::readFile(const std::string& filePath, std::unique_ptr<AudioIn
     transfer.nch = numChannels;
     transfer.samples = block.data();
 
-    int64_t position = 0;
-    while (position < numSamples)
+    int64_t position = first;
+    while (position < end)
     {
         callbacks.throwIfCancelled();
 
         transfer.time_s = static_cast<double>(position) / sampleRate;
-        transfer.length = static_cast<int>(std::min<int64_t>(blockSamples, numSamples - position));
+        transfer.length = static_cast<int>(std::min<int64_t>(blockSamples, end - position));
         transfer.samples_out = 0;
         source->GetSamples(&transfer);
 
@@ -480,14 +597,14 @@ void BeatDetector::readFile(const std::string& filePath, std::unique_ptr<AudioIn
 
         position += read;
         callbacks.report("Reading audio...",
-                         0.1f * static_cast<float>(position) / static_cast<float>(numSamples));
+                         0.1f * static_cast<float>(position - first) / static_cast<float>(end - first));
     }
 
-    if (position == 0)
+    if (position == first)
         throw DetectionError("Failed to read audio samples");
 
     // A decoder that gives up early must not look like a complete analysis
-    if (static_cast<double>(position) < 0.98 * static_cast<double>(numSamples))
+    if (static_cast<double>(position - first) < 0.98 * static_cast<double>(end - first))
         warning = "Only the first " + std::to_string(position / sampleRate) + " s of "
-                + std::to_string(numSamples / sampleRate) + " s could be read - the file may be damaged";
+                + std::to_string(end / sampleRate) + " s could be read - the file may be damaged";
 }

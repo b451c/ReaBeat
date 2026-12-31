@@ -1,4 +1,5 @@
 #include "TempoEstimator.h"
+#include "IntervalStats.h"
 #include <algorithm>
 #include <numeric>
 #include <cmath>
@@ -77,38 +78,36 @@ double TempoEstimator::fitInterval(const std::vector<double>& beats, double inte
     return sxx > 0.0 ? sxy / sxx : 0.0;
 }
 
+double TempoEstimator::shareOnGrid(const std::vector<double>& beats, double interval)
+{
+    std::vector<double> phase;
+    phase.reserve(beats.size());
+    for (double b : beats)
+        phase.push_back(b - std::floor(b / interval) * interval);
+    std::sort(phase.begin(), phase.end());
+    const size_t n = phase.size();
+    size_t most = 0;
+    for (size_t i = 0, end = 0; i < n; ++i)
+    {
+        while (end < i + n && (end < n ? phase[end] : phase[end - n] + interval) - phase[i] <= 2 * kNearGrid)
+            ++end;
+        most = std::max(most, end - i);
+    }
+    return static_cast<double>(most) / static_cast<double>(n);
+}
+
 double TempoEstimator::commonGrid(const std::vector<double>& beats, double interval)
 {
-    // Share of the beats within 30 ms of the best placed grid of this interval
-    constexpr double kNear = 0.03;
-    std::vector<double> phase;
-    auto best = [&](double step)
-    {
-        phase.clear();
-        for (double b : beats)
-            phase.push_back(b - std::floor(b / step) * step);
-        std::sort(phase.begin(), phase.end());
-        const size_t n = phase.size();
-        size_t most = 0;
-        for (size_t i = 0, end = 0; i < n; ++i)
-        {
-            while (end < i + n && (end < n ? phase[end] : phase[end - n] + step) - phase[i] <= 2 * kNear)
-                ++end;
-            most = std::max(most, end - i);
-        }
-        return static_cast<double>(most) / static_cast<double>(n);
-    };
-
-    const double now = best(interval);
+    const double now = shareOnGrid(beats, interval);
     if (now >= 0.8 || beats.size() > kMaxGridBeats)
         return interval;
     double found = now, result = interval;
     // One step moves the last beat by half the tolerance against the first
     const double steps = std::max(1.0, (beats.back() - beats.front()) / interval);
-    const double fine = 0.5 * kNear / steps;
+    const double fine = 0.5 * kNearGrid / steps;
     for (double d = fine; d <= 0.01 * interval; d += fine)
         for (double candidate : {interval - d, interval + d})
-            if (const double share = best(candidate); share > found)
+            if (const double share = shareOnGrid(beats, candidate); share > found)
             {
                 found = share;
                 result = candidate;
@@ -165,4 +164,42 @@ float TempoEstimator::compute(const std::vector<float>& beats, bool levelIsDecid
     const std::vector<double> all(beats.begin(), beats.end());
     const auto bpm = static_cast<float>(60.0 / commonGrid(all, singleTempo ? fitted : typical));
     return levelIsDecided ? bpm : octaveCorrect(bpm);
+}
+
+float TempoEstimator::ofPart(const std::vector<float>& part, const std::vector<float>& piece,
+                             float pieceBpm, bool levelIsDecided)
+{
+    constexpr size_t kEnough = 4;          // beats; fewer have no tempo of their own
+    constexpr double kOneTempo = 0.9;      // share of the piece on one grid
+    constexpr double kGoesAlong = 0.8;     // share of the part on that grid
+    constexpr double kClearlyOther = 0.05; // so much faster or slower, or at least this
+    constexpr double kFitsBetter = 0.1;    // larger share on its own grid
+
+    if (part.size() < kEnough || piece.size() < 2 || pieceBpm <= 0.0f)
+        return pieceBpm;
+
+    // The BPM shown can be an octave above or below that of the beats
+    const double typical = medianOf(intervalsOf(part));
+    const auto gridOf = [&](double bpm)
+    {
+        double best = 60.0 / bpm;
+        for (const double interval : {30.0 / bpm, 120.0 / bpm})
+            if (std::abs(std::log(typical / interval)) < std::abs(std::log(typical / best)))
+                best = interval;
+        return best;
+    };
+    const double grid = gridOf(pieceBpm);
+
+    const std::vector<double> beats(part.begin(), part.end());
+    const double along = shareOnGrid(beats, grid);
+    if (along >= kGoesAlong || shareOnGrid({piece.begin(), piece.end()}, grid) >= kOneTempo)
+        return pieceBpm;
+
+    const float own = compute(part, levelIsDecided);
+    double apart = 1.0;
+    for (const double octave : {0.5, 1.0, 2.0})
+        apart = std::min(apart, std::abs(own / (pieceBpm * octave) - 1.0));
+    if (apart * (beats.back() - beats.front()) <= 2 * kNearGrid)
+        return pieceBpm;  // the same tempo, only the beats are uneven
+    return apart > kClearlyOther || shareOnGrid(beats, gridOf(own)) >= along + kFitsBetter ? own : pieceBpm;
 }

@@ -3,6 +3,7 @@
 #include "ActionRunner.h"
 #include "Meter.h"
 #include "MeterOverride.h"
+#include "TempoEstimator.h"
 #include "ModelManager.h"
 #include "FilenameParser.h"
 #include "BinaryData.h"
@@ -136,7 +137,7 @@ public:
                     }
                 });
             },
-            [this]() { return threadShouldExit(); });
+            [this]() { return threadShouldExit(); }, item_.part);
 
         auto safe = safeOwner_;
         juce::MessageManager::callAsync(
@@ -1250,7 +1251,11 @@ void MainComponent::timerCallback()
 {
     updateSelectedItem();
     refreshDetectButton();
-    if (detected_) refreshTarget();  // the tempo map or the item may have changed
+    if (detected_)
+    {
+        refreshTarget();  // the tempo map or the item may have changed
+        checkPart();
+    }
 
     // Keep waveform item position in sync (user may move item on timeline)
     if (detected_ && currentItem_.item && currentItem_.take)
@@ -1310,7 +1315,7 @@ void MainComponent::timerCallback()
                 // srcpos is a source position and detection times are
                 // source-absolute - they share one coordinate space
                 float beatTime = static_cast<float>(srcpos);
-                if (beatTime >= 0 && beatTime <= detection_.duration)
+                if (beatTime >= detection_.from && beatTime <= detection_.to)
                     srcPositions.push_back(beatTime);
                 // pos counts from the item start - shift it into the same
                 // source-absolute space the waveform view works in
@@ -1409,6 +1414,12 @@ void MainComponent::updateSelectedItem()
         }
         if (currentItem_.sourceLength <= 0)
             currentItem_.sourceLength = sourceLength(take);  // was offline
+        const auto length = static_cast<float>(GetMediaItemInfo_Value(item, "D_LENGTH"));
+        if (std::abs(length - currentItem_.duration) > 0.001f)
+        {
+            currentItem_.duration = length;
+            updateSourceLabel();
+        }
         return;
     }
 
@@ -1426,6 +1437,8 @@ void MainComponent::updateSelectedItem()
     currentItem_.name = fileName(currentItem_.audioPath);
     currentItem_.sourceLength = sourceLength(take);
 
+    checkedEdges_ = {};
+    outdated_.clear();
     detectError_.clear();
     discardConfirmUntil_ = 0;
     clearStatus();  // it was about the previous item
@@ -1439,6 +1452,43 @@ void MainComponent::updateSelectedItem()
     rebuildMatchRefCombo();
     refreshDetectButton();
     updateControls();
+}
+
+void MainComponent::checkPart()
+{
+    if (!currentItemValid()) return;
+    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+    auto* item = static_cast<MediaItem*>(currentItem_.item);
+    const std::array<double, 4> edges{GetMediaItemInfo_Value(item, "D_LENGTH"),
+                                      GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+                                      GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"),
+                                      static_cast<double>(GetTakeNumStretchMarkers(take))};
+    if (edges == checkedEdges_) return;
+    checkedEdges_ = edges;
+    const auto part = ReaperActions::audibleSource(take, item);
+
+    constexpr double kEdge = 0.25;  // seconds; a crossfade is no reason to detect again
+    const double from = detection_.from, to = detection_.to;
+    const double end = currentItem_.sourceLength > 0 ? std::min(part.to, currentItem_.sourceLength) : part.to;
+    juce::String text;
+    if (part.from < from - kEdge || end > to + kEdge)
+    {
+        // Stretch markers move the edge of an item in its source: that is their purpose
+        if (GetTakeNumStretchMarkers(take) == 0)
+            text = "The item plays more than was analysed: detect again";
+    }
+    else if (part.from > from + kEdge || end < to - kEdge)
+    {
+        const auto& beats = detection_.beats;
+        const std::vector<float> inside(std::lower_bound(beats.begin(), beats.end(), static_cast<float>(part.from)),
+                                        std::upper_bound(beats.begin(), beats.end(), static_cast<float>(end)));
+        if (TempoEstimator::ofPart(inside, beats, detection_.tempo) != detection_.tempo)
+            text = "This part has another tempo than the BPM shown: detect again";
+    }
+
+    if (text.isNotEmpty() && text != outdated_) setStatus(text, Colors::warning);
+    else if (text.isEmpty() && outdated_.isNotEmpty() && statusLabel.getText() == outdated_) clearStatus();
+    outdated_ = text;
 }
 
 void MainComponent::updateSourceLabel()
@@ -1488,7 +1538,7 @@ bool MainComponent::showCachedResult()
     auto* item = static_cast<MediaItem*>(currentItem_.item);
     auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
     waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats,
-                         detection_.duration, meterKey(), info.edited);
+                         detection_.from, detection_.to, meterKey(), info.edited);
     waveformView.setItemInfo(GetMediaItemInfo_Value(item, "D_POSITION"),
                              GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
                              GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
@@ -1690,16 +1740,27 @@ void MainComponent::startDetection()
     setStatus("", Colors::text);
     detecting_ = true;
     detected_ = false;
-    progressValue = 0.0;
     cancelRequested_ = false;
-    progressBar->setVisible(true);
-    progressLabel.setVisible(true);
+    showProgress("Starting...");
     refreshDetectButton();
     updateControls();
-    progressLabel.setText("Starting...", juce::dontSendNotification);
 
+    currentItem_.part = ReaperActions::audibleSource(static_cast<MediaItem_Take*>(currentItem_.take),
+                                                     static_cast<MediaItem*>(currentItem_.item));
+    checkedEdges_ = {};
+    outdated_.clear();
     detectionThread_ = std::make_unique<DetectionThread>(*this, currentItem_);
     detectionThread_->startThread();
+}
+
+void MainComponent::showProgress(const juce::String& text)
+{
+    // A new one: JUCE's bar keeps its last value and would show it for a moment
+    progressValue = 0.0;
+    progressBar = std::make_unique<juce::ProgressBar>(progressValue);
+    addAndMakeVisible(progressBar.get());
+    progressLabel.setText(text, juce::dontSendNotification);
+    progressLabel.setVisible(true);
 }
 
 void MainComponent::onDetectionComplete(const DetectionResult& result, const ItemState& startedFor)
@@ -1772,7 +1833,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result, const Ite
     if (replaced_ && replaced_->guid == forGuid) applyUndoPoint_.clear();
 
     // Waveform with beat overlay + grid BPM for overlay
-    waveformView.setData(result.peaks, result.beats, result.downbeats, result.duration, meterKey());
+    waveformView.setData(result.peaks, result.beats, result.downbeats, result.from, result.to, meterKey());
     barsCounted();
 
     targetTyped_ = false;
@@ -2473,14 +2534,12 @@ void MainComponent::onModelDownloading(float progress)
 {
     if (modelState_ != kModelLoading && modelState_ != kModelDownloading) return;
     modelState_ = kModelDownloading;
-    progressValue = progress;
     if (!progressBar->isVisible())
     {
-        progressBar->setVisible(true);  // it shows the percentage
-        progressLabel.setVisible(true);
-        progressLabel.setText("Downloading model...", juce::dontSendNotification);
+        showProgress("Downloading model...");
         resized();
     }
+    progressValue = progress;
     clearStatus();
     refreshDetectButton();
 }

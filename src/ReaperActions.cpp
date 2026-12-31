@@ -1419,6 +1419,30 @@ double SourceMap::toTimeline(double src) const
     return itemPos_ + pos / rate_;
 }
 
+double SourceMap::toSource(double time) const
+{
+    const double pos = (time - itemPos_) * rate_;
+    if (pairs_.empty())
+        return pos + offset_;
+    auto it = std::lower_bound(pairs_.begin(), pairs_.end(), pos,
+        [](const Pair& p, double x) { return p.pos < x; });
+    if (it == pairs_.begin())
+        return it->src - (it->pos - pos);
+    if (it == pairs_.end())
+        return pairs_.back().src + (pos - pairs_.back().pos);
+    const auto& a = *(it - 1);
+    const double span = it->pos - a.pos;
+    return span > 0 ? a.src + (pos - a.pos) / span * (it->src - a.src) : it->src;
+}
+
+SourceRange ReaperActions::audibleSource(MediaItem_Take* take, MediaItem* item)
+{
+    if (!take || !item)
+        return {};
+    const SourceMap map(take, item);
+    return {std::max(0.0, map.toSource(map.itemStart())), map.toSource(map.itemEnd())};
+}
+
 // ============================================================
 //  Insert Stretch Markers
 // ============================================================

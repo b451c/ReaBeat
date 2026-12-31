@@ -73,18 +73,19 @@ WaveformView::WaveformView()
 void WaveformView::setData(const std::vector<float>& peaks,
                             const std::vector<float>& beats,
                             const std::vector<float>& downbeats,
-                            float duration, int meterId, bool edited)
+                            float from, float to, int meterId, bool edited)
 {
     meterId_ = meterId;
     peaks_ = peaks;
     beats_ = beats;
     downbeats_ = downbeats;
     gapsDirty_ = true;
-    duration_ = duration;
-    hasData_ = !peaks.empty() && duration > 0;
+    from_ = from;
+    to_ = to;
+    hasData_ = !peaks.empty() && to > from;
 
-    viewStart_ = 0.0;
-    viewDuration_ = duration;
+    viewStart_ = from;
+    viewDuration_ = length();
     lastBeatIdx_ = -1;
     hoveredBeatIdx_ = -1;
     dragBeatIdx_ = -1;
@@ -162,7 +163,7 @@ void WaveformView::clear()
     markerEditMode_ = false;
     hoveredMarkerIdx_ = -1;
     dragMarkerIdx_ = -1;
-    duration_ = 0;
+    from_ = to_ = 0;
     hasData_ = false;
     playheadPos_ = -1;
     lastBeatIdx_ = -1;
@@ -186,10 +187,10 @@ void WaveformView::clear()
 
 void WaveformView::zoomToFit()
 {
-    if (duration_ > 0)
+    if (hasData_)
     {
-        viewStart_ = 0.0;
-        viewDuration_ = duration_;
+        viewStart_ = from_;
+        viewDuration_ = length();
         repaint();
     }
 }
@@ -342,9 +343,9 @@ bool WaveformView::scrollToNextGap()
     float gapStart = beats_[next.endBeat - 1];
     float gapEnd = beats_[next.endBeat];
     float context = next.usual;
-    viewStart_ = std::max(0.0, static_cast<double>(gapStart - context));
+    viewStart_ = std::max(from_, gapStart - context);
     viewDuration_ = static_cast<double>(gapEnd + context) - viewStart_;
-    viewDuration_ = std::min(viewDuration_, static_cast<double>(duration_));
+    viewDuration_ = std::min(viewDuration_, length());
     followPlayhead_ = false;
     repaint();
     return true;
@@ -367,11 +368,10 @@ void WaveformView::setGridBpm(float bpm, float firstBeat)
 
 float WaveformView::snapToPeak(float time, float windowSec) const
 {
-    if (peaks_.empty() || duration_ <= 0) return time;
+    if (!hasData_) return time;
 
-    float peaksPerSec = static_cast<float>(peaks_.size()) / duration_;
-    int center = static_cast<int>(time * peaksPerSec);
-    int range = static_cast<int>(windowSec * peaksPerSec);
+    int center = static_cast<int>((time - from_) * peaksPerSec());
+    int range = static_cast<int>(windowSec * peaksPerSec());
     int best = center;
     float bestVal = 0;
 
@@ -384,7 +384,7 @@ float WaveformView::snapToPeak(float time, float windowSec) const
             best = i;
         }
     }
-    return static_cast<float>(best) / peaksPerSec;
+    return static_cast<float>(from_ + best / peaksPerSec());
 }
 
 double WaveformView::srcTimeToTimeline(double srcTime) const
@@ -571,8 +571,7 @@ void WaveformView::paint(juce::Graphics& g)
     float w = bounds.getWidth();
     float fullH = bounds.getHeight();
 
-    bool isZoomed = hasData_ && (viewDuration_ < duration_ - 0.01);
-    float scrollH = isZoomed ? kScrollH : 0.0f;
+    float scrollH = isZoomed() ? kScrollH : 0.0f;
     float waveH = fullH - kRulerH - scrollH;
     float cx = waveH * 0.5f;
 
@@ -588,9 +587,9 @@ void WaveformView::paint(juce::Graphics& g)
         return;
     }
 
-    float peaksPerSec = static_cast<float>(peaks_.size()) / duration_;
+    const double peakRate = peaksPerSec();
     int peakSize = static_cast<int>(peaks_.size());
-    float peaksPerPx = peaksPerSec * static_cast<float>(viewDuration_) / w;
+    float peaksPerPx = static_cast<float>(peakRate * viewDuration_) / w;
 
     // ---- Waveform ----
     {
@@ -607,7 +606,7 @@ void WaveformView::paint(juce::Graphics& g)
         for (int px = pxStart; px < pxEnd; ++px)
         {
             double t = viewStart_ + (static_cast<double>(px) / w) * viewDuration_;
-            float peakF = static_cast<float>(t * peaksPerSec);
+            float peakF = static_cast<float>((t - from_) * peakRate);
             float val;
 
             if (peaksPerPx >= 2.0f)
@@ -700,6 +699,21 @@ void WaveformView::paint(juce::Graphics& g)
         }
     }
 
+    // ---- Bars in view ----
+    auto dbVisStart = std::lower_bound(downbeats_.begin(), downbeats_.end(),
+                                       static_cast<float>(viewStart_ - 0.01));
+    auto dbVisEnd = std::upper_bound(downbeats_.begin(), downbeats_.end(),
+                                     static_cast<float>(viewStart_ + viewDuration_ + 0.01));
+    int visibleDb = static_cast<int>(std::distance(dbVisStart, dbVisEnd));
+    float avgDbSpacing = visibleDb > 1 ? w / static_cast<float>(visibleDb) : w;
+    // Bars close together would hide the waveform: thin lines, then every 4th
+    const bool denseBars = avgDbSpacing < kDenseBarPx;
+    const size_t barStep = avgDbSpacing < kVeryDenseBarPx ? 4 : 1;
+    const int barNumW = juce::GlyphArrangement::getStringWidthInt(smallFont(), juce::String(downbeats_.size()));
+    const bool showBarNums = avgDbSpacing >= static_cast<float>(barNumW + 7);
+    // The bar numbers have a row of their own: no other line runs through them
+    const float linesTop = showBarNums && !markerEditMode_ && visibleDb > 0 ? 15.0f : 6.0f;
+
     // ---- Gap highlighting (missing beats) ----
     if (!markerEditMode_)
     {
@@ -732,27 +746,24 @@ void WaveformView::paint(juce::Graphics& g)
                 float sugTime = expectedTime;
 
                 // Snap suggestion to strongest RMS peak nearby (+/- 40% of spacing)
-                if (peaksPerSec > 0)
+                float searchWindow = spacing * 0.4f;
+                int pStart = std::max(0, static_cast<int>((expectedTime - searchWindow - from_) * peakRate));
+                int pEnd = std::min(peakSize - 1,
+                                    static_cast<int>((expectedTime + searchWindow - from_) * peakRate));
+                float bestPeak = 0;
+                for (int p = pStart; p <= pEnd; ++p)
                 {
-                    float searchWindow = spacing * 0.4f;
-                    int pStart = std::max(0, static_cast<int>((expectedTime - searchWindow) * peaksPerSec));
-                    int pEnd = std::min(static_cast<int>(peaks_.size()) - 1,
-                                        static_cast<int>((expectedTime + searchWindow) * peaksPerSec));
-                    float bestPeak = 0;
-                    for (int p = pStart; p <= pEnd; ++p)
+                    if (peaks_[p] > bestPeak)
                     {
-                        if (peaks_[p] > bestPeak)
-                        {
-                            bestPeak = peaks_[p];
-                            sugTime = static_cast<float>(p) / peaksPerSec;
-                        }
+                        bestPeak = peaks_[p];
+                        sugTime = static_cast<float>(from_ + p / peakRate);
                     }
                 }
 
                 float sugX = timeToX(sugTime);
                 if (sugX >= 0 && sugX < w)
                 {
-                    for (float dy = 8.0f; dy < waveH - 8.0f; dy += dash * 2)
+                    for (float dy = linesTop + 2.0f; dy < waveH - 8.0f; dy += dash * 2)
                         g.drawVerticalLine(static_cast<int>(sugX), dy,
                                            std::min(dy + dash, waveH - 8.0f));
                 }
@@ -809,24 +820,12 @@ void WaveformView::paint(juce::Graphics& g)
             else
             {
                 g.setColour(lineColour(avgBeatSpacing));
-                g.drawVerticalLine(ix, 6.0f, waveH - 6.0f);
+                g.drawVerticalLine(ix, linesTop, waveH - 6.0f);
             }
         }
     }
 
     // ---- Downbeat markers + bar numbers ----
-    auto dbVisStart = std::lower_bound(downbeats_.begin(), downbeats_.end(),
-                                       static_cast<float>(viewStart_ - 0.01));
-    auto dbVisEnd = std::upper_bound(downbeats_.begin(), downbeats_.end(),
-                                     static_cast<float>(viewStart_ + viewDuration_ + 0.01));
-    int visibleDb = static_cast<int>(std::distance(dbVisStart, dbVisEnd));
-    float avgDbSpacing = visibleDb > 1 ? w / static_cast<float>(visibleDb) : w;
-    // Bars close together would hide the waveform: thin lines, then every 4th
-    const bool denseBars = avgDbSpacing < kDenseBarPx;
-    const size_t barStep = avgDbSpacing < kVeryDenseBarPx ? 4 : 1;
-    const int barNumW = juce::GlyphArrangement::getStringWidthInt(smallFont(), juce::String(downbeats_.size()));
-    const bool showBarNums = avgDbSpacing >= static_cast<float>(barNumW + 7);
-
     g.setFont(smallFont());
 
     int lastDownbeatX = -kMinLinePx;
@@ -937,7 +936,7 @@ void WaveformView::paint(juce::Graphics& g)
                 if (findMatch(beats_, *it) < 0)
                 {
                     g.setColour(juce::Colour(0x60409dc8));
-                    g.drawVerticalLine(ix, 6.0f, waveH - 6.0f);
+                    g.drawVerticalLine(ix, linesTop, waveH - 6.0f);
                 }
                 else
                 {
@@ -1039,20 +1038,20 @@ void WaveformView::paint(juce::Graphics& g)
     }
 
     // ---- Scroll position (when zoomed) ----
-    if (isZoomed)
+    if (isZoomed())
     {
         float barY = fullH - kScrollH;
         g.setColour(WC::scrollTrack);
         g.fillRect(0.0f, barY, w, kScrollH);
 
-        float thumbX = static_cast<float>(viewStart_ / duration_) * w;
-        float thumbW = std::max(static_cast<float>(viewDuration_ / duration_) * w, 8.0f);
+        float thumbX = static_cast<float>((viewStart_ - from_) / length()) * w;
+        float thumbW = std::max(static_cast<float>(viewDuration_ / length()) * w, 8.0f);
         g.setColour(WC::scrollThumb);
         g.fillRoundedRectangle(thumbX, barY, thumbW, kScrollH, 1.5f);
     }
 
     // ---- Playhead ----
-    if (playheadPos_ >= 0 && playheadPos_ <= duration_)
+    if (playheadPos_ >= from_ && playheadPos_ <= to_)
     {
         float px = timeToX(playheadPos_);
         if (px >= 0 && px <= w)
@@ -1127,7 +1126,7 @@ void WaveformView::paint(juce::Graphics& g)
 
 void WaveformView::mouseDown(const juce::MouseEvent& e)
 {
-    if (!hasData_ || duration_ <= 0) return;
+    if (!hasData_) return;
 
     // A second button press during an active drag (right-click while
     // left-dragging) would mutate the vectors under the drag indices
@@ -1142,13 +1141,11 @@ void WaveformView::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    bool isZoomed = viewDuration_ < duration_ - 0.01;
-
     // Middle-mouse = pan the view (standard DAW gesture). Handled before
     // any beat/marker interaction; no seek on release.
     if (e.mods.isMiddleButtonDown())
     {
-        if (isZoomed)
+        if (isZoomed())
         {
             middlePanning_ = true;
             navStartX_ = static_cast<float>(e.x);
@@ -1160,14 +1157,13 @@ void WaveformView::mouseDown(const juce::MouseEvent& e)
 
     // Scroll thumb drag: bottom strip while zoomed. Checked before the
     // ruler-seek branch (the thumb lives inside the ruler's zone).
-    if (isZoomed && e.y >= getHeight() - 8)
+    if (isZoomed() && e.y >= getHeight() - 8)
     {
         scrollbarDragging_ = true;
         followPlayhead_ = false;
         // Jump so the thumb centers on the click, then drag continues
         double frac = std::clamp(static_cast<double>(e.x) / getWidth(), 0.0, 1.0);
-        viewStart_ = std::clamp(frac * duration_ - viewDuration_ * 0.5,
-                                0.0, static_cast<double>(duration_) - viewDuration_);
+        viewStart_ = clampedStart(from_ + frac * length() - viewDuration_ * 0.5);
         navStartX_ = static_cast<float>(e.x);
         navStartViewStart_ = viewStart_;
         repaint();
@@ -1180,7 +1176,7 @@ void WaveformView::mouseDown(const juce::MouseEvent& e)
     potentialDragIdx_ = -1;
 
     // Ruler area = always seek, never beat interaction
-    float scrollH = isZoomed ? kScrollH : 0.0f;
+    float scrollH = isZoomed() ? kScrollH : 0.0f;
     float waveH = static_cast<float>(getHeight()) - kRulerH - scrollH;
 
     if (e.y >= static_cast<int>(waveH))
@@ -1265,8 +1261,7 @@ void WaveformView::mouseMove(const juce::MouseEvent& e)
     repaintColumn(cursorX_);
 
     // Ruler area: always pointing hand, no beat hover
-    bool isZoomed = viewDuration_ < duration_ - 0.01;
-    float scrollH = isZoomed ? kScrollH : 0.0f;
+    float scrollH = isZoomed() ? kScrollH : 0.0f;
     float waveH = static_cast<float>(getHeight()) - kRulerH - scrollH;
 
     if (e.y >= static_cast<int>(waveH))
@@ -1303,18 +1298,14 @@ void WaveformView::mouseDrag(const juce::MouseEvent& e)
     if (middlePanning_)
     {
         double dx = static_cast<double>(e.x) - navStartX_;
-        viewStart_ = std::clamp(
-            navStartViewStart_ - dx * viewDuration_ / std::max(1, getWidth()),
-            0.0, static_cast<double>(duration_) - viewDuration_);
+        viewStart_ = clampedStart(navStartViewStart_ - dx * viewDuration_ / std::max(1, getWidth()));
         repaint();
         return;
     }
     if (scrollbarDragging_)
     {
         double dx = static_cast<double>(e.x) - navStartX_;
-        viewStart_ = std::clamp(
-            navStartViewStart_ + dx / std::max(1, getWidth()) * duration_,
-            0.0, static_cast<double>(duration_) - viewDuration_);
+        viewStart_ = clampedStart(navStartViewStart_ + dx / std::max(1, getWidth()) * length());
         repaint();
         return;
     }
@@ -1362,8 +1353,8 @@ void WaveformView::mouseDrag(const juce::MouseEvent& e)
             // Clamp between neighboring markers (REAPER constrains the
             // actual marker the same way) so reaperMarkers_/stretchPairs_
             // stay sorted - srcTimeToTimeline relies on sorted src
-            double lo = 0.0;
-            double hi = static_cast<double>(duration_);
+            double lo = from_;
+            double hi = to_;
             if (dragMarkerIdx_ > 0)
                 lo = static_cast<double>(reaperMarkers_[dragMarkerIdx_ - 1]) + 0.005;
             if (dragMarkerIdx_ + 1 < static_cast<int>(reaperMarkers_.size()))
@@ -1428,7 +1419,7 @@ void WaveformView::mouseDrag(const juce::MouseEvent& e)
         return;
 
     float newTime = static_cast<float>(
-        std::clamp(xToTime(static_cast<float>(e.x)), 0.0, static_cast<double>(duration_)));
+        std::clamp(xToTime(static_cast<float>(e.x)), static_cast<double>(from_), static_cast<double>(to_)));
 
     beats_[dragBeatIdx_] = newTime;
     gapsDirty_ = true;
@@ -1540,8 +1531,7 @@ void WaveformView::mouseDoubleClick(const juce::MouseEvent& e)
     // Ruler/scrollbar zone is a guaranteed-safe seek area - rapid clicks
     // there must never insert a beat or a real REAPER stretch marker
     {
-        bool isZoomed = viewDuration_ < duration_ - 0.01;
-        float scrollH = isZoomed ? kScrollH : 0.0f;
+        float scrollH = isZoomed() ? kScrollH : 0.0f;
         float waveH = static_cast<float>(getHeight()) - kRulerH - scrollH;
         if (e.y >= static_cast<int>(waveH)) return;
     }
@@ -1555,7 +1545,7 @@ void WaveformView::mouseDoubleClick(const juce::MouseEvent& e)
         if (hit >= 0) return; // double-click on existing marker: no-op
 
         float newTime = snapToPeak(static_cast<float>(xToTime(static_cast<float>(e.x))));
-        if (newTime < 0 || newTime > duration_) return;
+        if (newTime < from_ || newTime > to_) return;
 
         for (float m : reaperMarkers_)
             if (std::abs(m - newTime) < 0.020f) return;
@@ -1601,7 +1591,7 @@ void WaveformView::mouseDoubleClick(const juce::MouseEvent& e)
 
     // Double-click empty: add new beat (snapped to nearest peak)
     float newTime = snapToPeak(static_cast<float>(xToTime(static_cast<float>(e.x))));
-    if (newTime < 0 || newTime > duration_) return;
+    if (newTime < from_ || newTime > to_) return;
 
     // Skip if too close to existing beat. 25ms matches the beat<->downbeat
     // association tolerance used everywhere else - allowing 20-25ms spacing
@@ -1631,21 +1621,18 @@ void WaveformView::mouseExit(const juce::MouseEvent&)
 void WaveformView::mouseWheelMove(const juce::MouseEvent& e,
                                     const juce::MouseWheelDetails& wheel)
 {
-    if (!hasData_ || duration_ <= 0) return;
-
-    bool isZoomed = viewDuration_ < duration_ - 0.01;
+    if (!hasData_) return;
 
     // Horizontal gesture (trackpad) or Shift+wheel = pan
     if (std::abs(wheel.deltaX) > std::abs(wheel.deltaY) * 0.5f
         || e.mods.isShiftDown())
     {
-        if (!isZoomed) return;
+        if (!isZoomed()) return;
         double pan = (wheel.deltaX != 0.0f)
             ? -static_cast<double>(wheel.deltaX) * viewDuration_ * 0.4
             : -static_cast<double>(wheel.deltaY) * viewDuration_ * 0.15;
 
-        viewStart_ = std::clamp(viewStart_ + pan,
-                                0.0, static_cast<double>(duration_) - viewDuration_);
+        viewStart_ = clampedStart(viewStart_ + pan);
         followPlayhead_ = false;
         repaint();
         return;
@@ -1658,20 +1645,15 @@ void WaveformView::mouseWheelMove(const juce::MouseEvent& e,
     double factor = wheel.deltaY > 0 ? 0.8 : 1.25;
 
     double newDur = viewDuration_ * factor;
-    double minView = std::max(kMinViewSec,
-        50.0 / static_cast<double>(peaks_.size()) * static_cast<double>(duration_));
+    double minView = std::max(kMinViewSec, 50.0 / peaksPerSec());
     // Items shorter than minView would make clamp's lo > hi (UB)
-    minView = std::min(minView, static_cast<double>(duration_));
-    newDur = std::clamp(newDur, minView, static_cast<double>(duration_));
+    minView = std::min(minView, length());
+    newDur = std::clamp(newDur, minView, length());
 
     // Keep zoom center at same pixel position
     double ratio = std::clamp(static_cast<double>(e.x) / getWidth(), 0.0, 1.0);
-    viewStart_ = zoomAt - ratio * newDur;
     viewDuration_ = newDur;
-
-    if (viewStart_ < 0) viewStart_ = 0;
-    if (viewStart_ + viewDuration_ > duration_)
-        viewStart_ = static_cast<double>(duration_) - viewDuration_;
+    viewStart_ = clampedStart(zoomAt - ratio * newDur);
 
     setHoveredBeat(-1);
     followPlayhead_ = false;  // user navigating - stop auto-scroll
@@ -1731,15 +1713,13 @@ void WaveformView::timerCallback()
             playheadPos_ = srcPos;
 
             // Auto-scroll to follow playhead when zoomed
-            if (followPlayhead_ && viewDuration_ < duration_ - 0.01)
+            if (followPlayhead_ && isZoomed())
             {
                 double ph = static_cast<double>(srcPos);
                 if (ph < viewStart_ || ph > viewStart_ + viewDuration_)
                 {
                     // Playhead left visible range - scroll so it's at ~15% from left
-                    viewStart_ = ph - viewDuration_ * 0.15;
-                    viewStart_ = std::clamp(viewStart_, 0.0,
-                                            static_cast<double>(duration_) - viewDuration_);
+                    viewStart_ = clampedStart(ph - viewDuration_ * 0.15);
                     repaint();
                 }
             }

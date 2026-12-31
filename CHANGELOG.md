@@ -2,6 +2,21 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.4] - 2026-12-31
+
+### Fixed
+- **An item that plays a part of its file got the beats and the BPM of the whole file.** An item cut out of a piece whose tempo changes showed the BPM of the entire recording, and Match Tempo, the constant tempo map and "Set project tempo" used it; only Glue helped. The window now shows, counts and edits what the item plays, and the BPM is that of this part. The model still hears the music around it, so a short cut gets the same beats and bars as in the whole song. In a steady song every part keeps the exact BPM of the song.
+- **Long recordings:** of a file over 10 minutes only the item and its surroundings are read. A song cut out of a two-hour set takes seconds and little memory, and splitting an item that is too long for the memory now really helps.
+- The progress bar of a second detection started where the last one had ended.
+- The percentage was gold on the gold part of the progress bar.
+- Beat lines ran through the bar numbers.
+- Loud recordings were drawn with flat tops in the waveform. The loudest place now sets the height; only a click far above everything else is cut off.
+
+### Changed
+- If the item is made longer after a detection, or cut to a part at another tempo than the BPM shown, the status line asks you to detect again. Shortening an item otherwise needs no new detection: Apply uses the beats you can hear.
+
+Items that play their whole file give the same beats, bars and BPM as before (checked on 53 songs).
+
 ## [2.1.3] - 2026-12-31
 
 ### Fixed

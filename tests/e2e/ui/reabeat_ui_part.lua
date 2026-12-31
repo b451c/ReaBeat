@@ -1,0 +1,123 @@
+-- An item that plays a part of its file: the window shows, analyses and edits that part. A longer
+-- item, or a cut to a part at another tempo, asks for a new detection. The bar starts empty.
+local U = dofile(os.getenv("REABEAT_E2E_DIR") .. "/ui_lib.lua")
+local check, state, nums, sleep = U.check, U.state, U.nums, U.sleep
+
+-- 100 BPM for a minute, then 130 for another, every fourth click lower and louder
+local function recording(path)
+  local sr, data, at = 22050, {}, 0
+  local function click(t, hz, level)
+    local start = math.floor(t * sr + 0.5)
+    data[#data + 1] = string.rep("\0\0", start - at)
+    for i = 0, 1499 do
+      data[#data + 1] = string.pack("<i2", math.floor(level * 32767 * math.sin(2 * math.pi * hz * i / sr) * (1 - i / 1500) ^ 2))
+    end
+    at = start + 1500
+  end
+  for i = 0, 99 do click(0.5 + i * 0.6, i % 4 == 0 and 90 or 1200, i % 4 == 0 and 0.9 or 0.4) end
+  for i = 0, 129 do click(60.5 + i * 60 / 130, i % 4 == 0 and 90 or 1200, i % 4 == 0 and 0.9 or 0.4) end
+  data[#data + 1] = string.rep("\0\0", 121 * sr - at)
+  local s = table.concat(data)
+  local f = assert(io.open(path, "wb"))
+  f:write("RIFF", string.pack("<I4", 36 + #s), "WAVEfmt ", string.pack("<I4I2I2I4I4I2I2", 16, 1, 1, sr, sr * 2, 2, 16),
+          "data", string.pack("<I4", #s), s)
+  f:close()
+end
+
+local function near(a, b, tolerance) return a and math.abs(a - b) <= tolerance end
+local MORE, OTHER = "plays more than was analysed", "has another tempo"
+
+U.run(function()
+  local file = U.OUT .. U.SEP .. "two tempi.wav"
+  recording(file)
+  reaper.SetCurrentBPM(0, 120, false)
+  reaper.InsertTrackAtIndex(0, false)
+  local track = reaper.GetTrack(0, 0)
+  reaper.SetOnlyTrackSelected(track)
+  reaper.SetEditCurPos(0, false, false)
+  reaper.InsertMedia(file, 0)
+  local item = reaper.GetTrackMediaItem(track, 0)
+  local take = reaper.GetActiveTake(item)
+  local function plays(from, to)
+    reaper.SetMediaItemInfo_Value(item, "D_POSITION", 5)
+    reaper.SetMediaItemInfo_Value(item, "D_LENGTH", (to - from) / reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"))
+    reaper.SetMediaItemTakeInfo_Value(take, "D_STARTOFFS", from)
+    reaper.UpdateArrange()
+    sleep(0.6)  -- the window polls the item
+  end
+  local function detectAgain(snapshot)
+    U.clickOn("detect")
+    if snapshot then U.snapshot(snapshot) end
+    return U.waitFor(function() local s = state(); return s.detected == "1" and s.detecting == "0" end, 90)
+  end
+
+  plays(75, 99)
+  reaper.Main_OnCommand(reaper.NamedCommandLookup("_ReaBeat_ShowWindow"), 0)
+  U.selectOnly(item)
+  U.waitFor(function() return state().detectEnabled == "1" and state().detectText == "Detect Beats" end, 60)  -- the model loads
+  if not check("detected", detectAgain()) then return U.log("NOTE  " .. state().raw) end
+  local s = state()
+  local part, view = nums(s.part), nums(s.view)
+  check("the result is that of the part", near(part[1], 75, 0.01) and near(part[2], 99, 0.01), s.part)
+  check("the waveform shows the part", near(view[1], 75, 0.01) and near(view[2], 24, 0.01), s.view)
+  check("its BPM, not that of the file", near(tonumber(s.bpmExact), 130, 0.2), s.bpmExact)
+  check("its beats only", near(tonumber(s.beats), 52, 1), s.beats)
+  check("nothing to complain about", not s.status:find("detect again"), s.status)
+  U.snapshot("part", 2)
+
+  -- The mouse: a click seeks to the place clicked, on the waveform and on the ruler
+  local r = U.rect(s.wave)
+  for _, at in ipairs({ { 0.5, 0.45, "waveform" }, { 0.25, 0.97, "ruler" } }) do
+    U.click(r.x + r.w * at[1], r.y + r.h * at[2]); sleep(0.4)
+    local cursor = reaper.GetCursorPosition()
+    check("a click on the " .. at[3] .. " seeks there", near(cursor, 5 + 24 * at[1], 0.15), string.format("%.3f", cursor))
+  end
+  -- Zoom and pan stay inside the part
+  for _ = 1, 6 do U.wheel(r.x + 3, r.y + r.h * 0.4, 1) end
+  view = nums(state().view)
+  check("zoomed in at the left edge", near(view[1], 75, 0.2) and view[2] < 12, state().view)
+  U.snapshot("part-zoomed", 2)
+  for _ = 1, 30 do U.wheel(r.x + r.w - 3, r.y + r.h * 0.4, -1) end
+  view = nums(state().view)
+  check("zoomed out: the part again", near(view[1], 75, 0.01) and near(view[2], 24, 0.01), state().view)
+
+  -- Match Tempo uses the BPM of the part
+  U.setMode("match", "0")
+  U.clickOn("apply"); sleep(0.5)
+  local rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+  check("Match Tempo: 130 to 120 BPM", near(rate, 120 / 130, 0.002), rate .. " " .. state().status)
+  check("the same part is still played: no warning", not state().status:find("detect again"), state().status)
+  reaper.Undo_DoUndo2(0); sleep(0.6)
+  item = reaper.GetTrackMediaItem(reaper.GetTrack(0, 0), 0); take = reaper.GetActiveTake(item)
+
+  -- The item gets longer: its new part was never analysed
+  plays(50, 99)
+  check("a longer item asks for a new detection", state().status:find(MORE, 1, true) ~= nil, state().status)
+  plays(75, 99)
+  check("as before: the text goes", not state().status:find("detect again"), state().status)
+  plays(74.9, 99.1)
+  check("a crossfade does not count", not state().status:find("detect again"), state().status)
+  plays(80, 90)
+  check("a shorter part of the same tempo is fine", not state().status:find("detect again"), state().status)
+
+  -- The whole file, then only its slow half
+  plays(0, 121)
+  check("the bar of a second detection", detectAgain("progress-start"))
+  view = nums(state().view)
+  check("the whole file is shown", near(view[1], 0, 0.01) and near(view[2], 121, 0.01), state().view)
+  local whole = tonumber(state().bpmExact)
+  plays(10, 40)
+  check("a cut to another tempo asks for a new detection", near(whole, 100, 1) or state().status:find(OTHER, 1, true) ~= nil,
+        whole .. " " .. state().status)
+  plays(75, 99)
+  check("so does a cut to the other one", near(whole, 130, 1) or state().status:find(OTHER, 1, true) ~= nil,
+        whole .. " " .. state().status)
+  check("detected again", detectAgain())
+  check("the BPM of the part again", near(tonumber(state().bpmExact), 130, 0.2), state().bpmExact)
+
+  -- Stretch markers may move the end of the item in its source: that is no reason to detect again
+  U.setMode("stretch", "2")
+  U.clickOn("apply"); sleep(0.8)
+  check("stretch markers written", reaper.GetTakeNumStretchMarkers(take) > 40, tostring(reaper.GetTakeNumStretchMarkers(take)))
+  check("no warning after stretch markers", not state().status:find("detect again"), state().status)
+end)

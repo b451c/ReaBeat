@@ -11,9 +11,9 @@ return function(T)
   local bpm, offs = 123.4, 1.75
   local clicks = T.beats(0.5, 60 / bpm, 130, 4)
   local file = T.wav("detect", clicks, clicks[#clicks] + 1)
-  local item = T.open({ items = { { file = file, pos = 1, len = 50, offs = offs } } })
+  local whole = T.open({ items = { { file = file, pos = 1, len = clicks[#clicks] + 1 } } })
 
-  local n, beats_csv, downbeats_csv, tempo, num, den, confidence = r.ReaBeat_Test_Detect(item, "", "")
+  local n, beats_csv, downbeats_csv, tempo, num, den, confidence = r.ReaBeat_Test_Detect(whole, "", "")
   T.log("      " .. T.status())
   if n == -2 then T.log("SKIP  k: model not installed"); return end
   local beats, downbeats = numbers(beats_csv), numbers(downbeats_csv)
@@ -22,8 +22,21 @@ return function(T)
   T.near("k tempo", tempo, bpm, 0.05)
   T.check("k meter and confidence", num > 0 and den > 0 and confidence > 0.9, string.format("%d/%d %.2f", num, den, confidence))
 
-  -- source-absolute: the trimmed item start must not shift anything. (The model may add a
-  -- beat before the first and after the last click, so look from the clicks.)
+  -- An item that plays a part of the file gets the beats of that part, at the same places in
+  -- the file: the trimmed start must not shift anything
+  local item = T.open({ items = { { file = file, pos = 1, len = 50, offs = offs } } })
+  local n2, part_csv, _, tempo2 = r.ReaBeat_Test_Detect(item, "", "")
+  local part, inside = numbers(part_csv), {}
+  for _, b in ipairs(beats) do if b >= offs and b <= offs + 50 then inside[#inside + 1] = b end end
+  T.check("k a trimmed item gets its own beats", n2 == #inside and part[1] >= offs - 0.002 and part[#part] <= offs + 50.002,
+    string.format("%d, wanted %d", n2, #inside))
+  T.near("k at the same places in the file", T.max_dev(part, function(b)
+    local best = math.huge
+    for _, w in ipairs(inside) do best = math.min(best, math.abs(w - b)) end
+    return best end), 0, 0.005)
+  T.near("k and the same tempo", tempo2, tempo, 0.02)
+
+  -- (The model may add a beat before the first and after the last click, so look from the clicks.)
   local worst, sum = 0, 0
   for _, c in ipairs(clicks) do
     local best = math.huge
@@ -53,6 +66,29 @@ return function(T)
     local best = math.abs(m.src - offs)  -- a marker at the item start is allowed
     for _, b in ipairs(beats) do best = math.min(best, math.abs(b - m.src)) end
     return best end), 0, 1e-5)
+
+  -- 100 BPM for a minute, then 130: each part has its own BPM, and Match Tempo uses it. Up to
+  -- 2.1.3 both items got the one BPM of the whole file.
+  local two = T.beats(0.5, 0.6, 100, 4)
+  for _, c in ipairs((T.beats(60.5, 60 / 130, 130, 4))) do two[#two + 1] = c end
+  local recording = T.wav("two tempi", two, 121)
+  for _, case in ipairs({ { 20.3, 100 }, { 75.3, 130 } }) do
+    local from, want = case[1], case[2]
+    local cut = T.open({ tempo = 120, items = { { file = recording, pos = 2, len = 24, offs = from } } })
+    local count, _, _, own = r.ReaBeat_Test_Detect(cut, "", "")
+    T.near("k part at " .. want .. " BPM: its own tempo", own, want, 0.1)
+    T.near("k part at " .. want .. " BPM: only its beats", count, 24 * want / 60, 1)
+    T.check("k part at " .. want .. " BPM: Match Tempo", T.apply(cut, "action=match;align=0") > 0)
+    T.near("k part at " .. want .. " BPM: rate", T.info(cut).rate, 120 / want, 0.001)
+    -- the same part again, now that the item is shorter or longer on the timeline
+    local again, _, _, same = r.ReaBeat_Test_Detect(cut, "", "")
+    T.check("k part at " .. want .. " BPM: the same after Match Tempo", again == count and math.abs(same - own) < 0.01, again .. " beats, " .. same)
+  end
+  -- one bar out of a steady song: the BPM is that of the song
+  local bar = T.open({ items = { { file = file, pos = 0, len = 4 * step - 0.05, offs = clicks[41] - 0.02 } } })
+  local four, _, _, exact = r.ReaBeat_Test_Detect(bar, "", "")
+  T.check("k one bar: four beats", four == 4, tostring(four))
+  T.near("k one bar: the BPM of the song", exact, bpm, 0.1)
 
   -- a failure is a code plus a reason, and no earlier result stays behind
   local silent = T.open({ items = { { file = T.wav("silent", {}, 5), pos = 0, len = 5 } } })

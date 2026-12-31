@@ -11,6 +11,12 @@ public:
     // chose the beat level of this piece, so the BPM is that of the beats, also at 200.
     static float compute(const std::vector<float>& beats, bool levelIsDecided = false);
 
+    // BPM of a part of a piece. A piece on one grid has one BPM, and so has every part of it:
+    // that of the piece is the exact one, and a passage read wrongly does not change it.
+    // Otherwise a part that clearly goes at another tempo has its own.
+    static float ofPart(const std::vector<float>& part, const std::vector<float>& piece,
+                        float pieceBpm, bool levelIsDecided = false);
+
     // Octave-correct a BPM value into 78-185 range.
     static float octaveCorrect(float bpm);
 
@@ -29,6 +35,10 @@ private:
 
     // Least-squares beat interval, or 0 when it cannot be fitted.
     static double fitInterval(const std::vector<double>& beats, double interval);
+
+    // Share of the beats within 30 ms of the best placed even grid of this interval.
+    static double shareOnGrid(const std::vector<double>& beats, double interval);
+    static constexpr double kNearGrid = 0.03;
 
     // The interval within 1 % of `interval` whose even grid most beats of the piece are
     // on, if that is a clear majority and many more than on the given one; else `interval`.

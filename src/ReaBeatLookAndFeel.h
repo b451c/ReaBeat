@@ -105,6 +105,25 @@ public:
                          juce::Justification::centredLeft, 1);
     }
 
+    // The percentage is dark on the gold part and light on the rest
+    void drawProgressBar(juce::Graphics& g, juce::ProgressBar& bar, int width, int height,
+                         double progress, const juce::String& text) override
+    {
+        {
+            const juce::Graphics::ScopedSaveState saved(g);
+            LookAndFeel_V4::drawProgressBar(g, bar, width, height, progress, {});
+        }
+        const int filled = juce::roundToInt(std::clamp(progress, 0.0, 1.0) * width);
+        g.setFont(juce::FontOptions(static_cast<float>(height) * 0.75f));
+        for (const bool onGold : {true, false})
+        {
+            const juce::Graphics::ScopedSaveState saved(g);
+            if (!g.reduceClipRegion(onGold ? 0 : filled, 0, onGold ? filled : width - filled, height)) continue;
+            g.setColour(juce::Colour(onGold ? 0xff1e1e1e : 0xffe8e8e8));
+            g.drawText(text, 0, 0, width, height, juce::Justification::centred, false);
+        }
+    }
+
     void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override
     {
         g.setFont(getTextButtonFont(button, button.getHeight()));

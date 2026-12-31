@@ -347,6 +347,7 @@ struct UiTestAccess
         s.set("downbeats",     juce::String(static_cast<int>(mc.detection_.downbeats.size())));
         s.set("firstBeats",    firstTimes(mc.detection_.beats));
         s.set("firstDownbeats", firstTimes(mc.detection_.downbeats));
+        s.set("part",          juce::String(mc.detection_.from, 3) + "," + juce::String(mc.detection_.to, 3));
         s.set("view",          juce::String(mc.waveformView.viewStart_, 3) + ","
                              + juce::String(mc.waveformView.viewDuration_, 3));
         s.set("bpmHintText",   mc.bpmHintLabel.getText());

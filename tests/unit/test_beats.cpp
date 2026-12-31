@@ -326,6 +326,112 @@ TEST(badLogits, "Analysis: NaN logits and too few beats raise an error")
     CHECK(expectError(logits));
 }
 
+// --- An item that plays a part of its file ---
+
+// What a part of a piece gives. The beats have the time of the whole piece.
+static DetectionResult partOf(const std::vector<float>& beats, double seconds, SourceRange part, int perBar = 4)
+{
+    std::vector<float> downbeats;
+    for (size_t i = 0; i < beats.size(); i += static_cast<size_t>(perBar))
+        downbeats.push_back(beats[i]);
+    DetectionResult r;
+    BeatDetector::analyseLogits(logitsWithPeaks(beats, seconds), logitsWithPeaks(downbeats, seconds), r, part);
+    return r;
+}
+
+TEST(partContext, "Part: a song is read as a whole, of a long recording only what is around the part")
+{
+    auto reads = [](SourceRange part, double length, double from, double to)
+    {
+        const auto r = BeatDetector::withContext(part, length);
+        CHECK_NEAR(r.from, from, 1e-9);
+        CHECK_NEAR(r.to, to, 1e-9);
+    };
+    reads({}, 5400, 0, 5400);
+    reads({10, 20}, 300, 0, 300);
+    reads({1000, 1240}, 5400, 994, 1246);
+    reads({1000, 1004}, 5400, 942, 1062);
+    reads({2, 10}, 5400, 0, 120);           // at the ends the rest comes from the other side
+    reads({5395, 5400}, 5400, 5280, 5400);
+    reads({3, 5398}, 5400, 0, 5400);
+}
+
+// Up to 2.1.3 an item that was cut without Glue got the BPM of the whole file.
+TEST(partTempo, "Part: the BPM is that of the part, not of the whole piece")
+{
+    auto beats = steadyBeats(0.5, 0.6, 100);                      // 100 BPM up to 60 s
+    for (float b : steadyBeats(60.5, 60.0 / 130.0, 130))          // then 130 BPM
+        beats.push_back(b);
+    const SourceRange slow{20.1, 44.1}, fast{70.1, 94.1};
+    const auto first = partOf(beats, 121.0, slow), second = partOf(beats, 121.0, fast);
+    CHECK_NEAR(first.tempo, 100.0, 0.1);
+    CHECK_NEAR(second.tempo, 130.0, 0.1);
+    CHECK(first.beats.size() == 40 && second.beats.size() == 52);
+    CHECK(first.beats.front() >= slow.from && first.beats.back() <= slow.to);
+    CHECK(second.beats.front() >= fast.from && second.beats.back() <= fast.to);
+    CHECK(first.confidence > 0.95 && second.confidence > 0.95);
+}
+
+// Four beats alone give a BPM that is off by up to one; the song around them does not.
+TEST(partExact, "Part: a bar cut out of a steady song keeps the exact BPM of the song")
+{
+    std::vector<float> beats;
+    for (int i = 0; i < 120; ++i)  // 6 ms early and late in turns, as the network places them
+        beats.push_back(static_cast<float>(0.5 + i * 60.0 / 123.4 + (i % 4 < 2 ? 0.006 : -0.006)));
+    const auto r = partOf(beats, 60.0, {beats[40] - 0.002, beats[44] - 0.05});
+    CHECK(r.beats.size() == 4);
+    CHECK(r.downbeats.size() == 1);
+    CHECK_NEAR(r.tempo, 123.4, 0.1);
+}
+
+// Seen in 53 songs: a few beats read wrongly in a steady song are no other tempo.
+TEST(partMisread, "Part: a passage read wrongly keeps the BPM of a steady song")
+{
+    auto beats = steadyBeats(0.5, 0.4, 400);                       // 150 BPM
+    beats.erase(beats.begin() + 100, beats.begin() + 110);
+    for (int i = 0; i < 8; ++i)                                    // 8 beats where 10 are
+        beats.insert(beats.begin() + 100 + i, static_cast<float>(40.5 + i * 0.5));
+    const std::vector<float> passage(beats.begin() + 100, beats.begin() + 108);
+    CHECK_NEAR(TempoEstimator::ofPart(passage, beats, 150.0f), 150.0, 0.001);
+}
+
+TEST(partOctave, "Part: the BPM shown can be an octave away from the beats")
+{
+    const auto fast = steadyBeats(0.5, 0.3, 300);                  // 200 BPM, shown as 100
+    CHECK_NEAR(TempoEstimator::ofPart({fast.begin(), fast.begin() + 20}, fast, 100.0f), 100.0, 0.001);
+    const auto slow = steadyBeats(0.5, 1.0, 100);                  // 60 BPM, shown as 120
+    CHECK_NEAR(TempoEstimator::ofPart({slow.begin(), slow.begin() + 20}, slow, 120.0f), 120.0, 0.001);
+}
+
+TEST(partBar, "Part: without a downbeat inside, the nearest one stays")
+{
+    const auto beats = steadyBeats(0.5, 0.5, 60);
+    const auto after = partOf(beats, 31.0, {beats[41] - 0.1, beats[43] + 0.1});  // beats 2, 3 and 4 of a bar
+    CHECK(after.downbeats.size() == 1);
+    CHECK_NEAR(after.downbeats.front(), beats[40], 0.005);
+    CHECK(after.beats.size() == 4);
+    const auto start = partOf(steadyBeats(0.5, 0.5, 60), 31.0, {0.0, 0.6});
+    CHECK(start.beats.size() == 1 && start.downbeats.size() == 1);
+}
+
+TEST(partWhole, "Part: all of a piece gives what the piece gives")
+{
+    const auto beats = steadyBeats(0.5, 0.47, 100);
+    const auto whole = partOf(beats, 48.0, {}), all = partOf(beats, 48.0, {0.0, 48.0});
+    CHECK(whole.beats == all.beats);
+    CHECK(whole.downbeats == all.downbeats);
+    CHECK(whole.tempo == all.tempo);
+    CHECK_NEAR(whole.confidence, all.confidence, 0.001);
+}
+
+TEST(partSilent, "Part: no beat inside is an error, not an empty result")
+{
+    bool failed = false;
+    try { partOf(steadyBeats(0.5, 0.5, 60), 31.0, {10.6, 10.9}); }
+    catch (const std::exception&) { failed = true; }
+    CHECK(failed);
+}
+
 // --- Red places in the waveform ---
 
 // 2.1.1 compared every interval with the median of the piece: a piece that speeds up got

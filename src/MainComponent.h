@@ -4,6 +4,7 @@
 #include "BeatDetector.h"
 #include "ReaBeatLookAndFeel.h"
 #include "WaveformView.h"
+#include <array>
 #include <optional>
 #include <unordered_map>
 
@@ -118,6 +119,7 @@ private:
 
     // Progress
     std::unique_ptr<juce::ProgressBar> progressBar;
+    void showProgress(const juce::String& text);  // from 0 %
     double progressValue = 0.0;
     juce::Label progressLabel;
 
@@ -185,8 +187,15 @@ private:
         float duration = 0;
         std::string audioPath;
         double sourceLength = 0;  // seconds, 0 = unknown
+        SourceRange part;         // of the source: what the item played when a detection started
     };
     ItemState currentItem_;
+
+    // After a detection the item can be made longer, or cut to a part with another tempo.
+    // Then the status line says that the result no longer fits
+    void checkPart();
+    std::array<double, 4> checkedEdges_{};  // length, start, rate, markers of the item when it was checked
+    juce::String outdated_;
 
     bool hostVisible_ = false;
     bool detecting_ = false;

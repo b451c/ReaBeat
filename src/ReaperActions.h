@@ -1,13 +1,14 @@
 #pragma once
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
+#include "SourceRange.h"
 
 #include <optional>
 #include <string>
 #include <vector>
 
-// Beat positions of one take, in SOURCE-ABSOLUTE seconds (detection reads the
-// source file from 0, independent of item trim).
+// Beat positions of one take, in SOURCE-ABSOLUTE seconds: they count from the start
+// of the source file, wherever the item starts in it.
 struct BeatData
 {
     std::vector<float> beats;
@@ -25,6 +26,7 @@ public:
     // ignoreMarkers: treat the take as if it had no stretch markers
     SourceMap(MediaItem_Take* take, MediaItem* item, bool ignoreMarkers = false);
     double toTimeline(double src) const;
+    double toSource(double time) const;
     double itemStart() const { return itemPos_; }
     double itemEnd() const { return itemPos_ + itemLen_; }
     double playrate() const { return rate_; }
@@ -127,6 +129,9 @@ public:
     // Compute REAPER's marker pos (item-relative, see insertStretchMarkers)
     // for a new marker by interpolating adjacent markers.
     static double interpolateDst(MediaItem_Take* take, double newSrc);
+
+    // The part of its source file the item plays (of a looped item the first pass).
+    static SourceRange audibleSource(MediaItem_Take* take, MediaItem* item);
 
     // --- Item identity ---
 

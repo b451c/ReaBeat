@@ -52,6 +52,13 @@ def snapshot_checks(out):
             r, g, b = img.getpixel((int(x), int(y)))
             return r > 150 and 110 < g < 200 and b < 120 and r > g > b
 
+        # A detection that has just started: the bar is empty, whatever the last one ended with
+        if name.startswith("progress-start"):
+            x, y, w, h = (float(v) * zoom for v in state["progress"].split(","))
+            filled = sum(gold(x + w * i / 40, y + h * 0.15) for i in range(1, 40)) / 39
+            ok &= filled < 0.2
+            lines.append("%s  %s: progress bar %d %% gold" % ("PASS" if filled < 0.2 else "FAIL", name[:-10], filled * 100))
+
         # Gold is the next step: Detect without a result, Apply with one
         for control in ("detect", "apply"):
             rect = state.get(control, "-")
