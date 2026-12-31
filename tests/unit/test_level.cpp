@@ -4,6 +4,7 @@
 #include "check.h"
 #include "signal.h"
 #include "BeatDetector.h"
+#include "DownbeatCleaner.h"
 
 namespace
 {
@@ -361,4 +362,50 @@ TEST(driftDouble, "Path: of double time the beats stay that go on with the pulse
         onBeat += std::any_of(all.begin(), all.end(), [&](float t) { return std::abs(t - beat) < 0.015f; }) ? 1 : 0;
     CHECK(onBeat == r.beats.size());
     CHECK(r.beats.size() == all.size());
+}
+
+// 2.1.1 folded the BPM of these pieces into 78-185 as well: 185.4 was shown as 92.7
+void checkTempoOfBeats(const DetectionResult& r, double interval)
+{
+    CHECK_NEAR(r.tempo, 60.0 / interval, 0.03 * 60.0 / interval);
+    CHECK(r.timeSigNum == 4);
+}
+
+TEST(driftTempo, "Path: the BPM is that of the beats, also above 185")
+{
+    const auto up = speedingUp(0.62, 0.30);
+    checkTempoOfBeats(Track().tapBeats(up, 0, up.size(), 1, 4).analyse(), 0.30);
+    const auto down = slowingDown(0.30, 0.62);
+    checkTempoOfBeats(Track().tapBeats(down, 0, down.size(), 1, 4).analyse(), 0.30);
+}
+
+TEST(filledTempo, "Path: the BPM after half time was filled in a piece that speeds up a little")
+{
+    std::vector<float> all;
+    for (double t = 0.2, interval = 0.37; t < 117.0; t += interval)
+    {
+        all.push_back(static_cast<float>(t));
+        interval = t < 30.0 ? 0.37 : std::max(0.31, 0.37 - 0.002 * (t - 30.0));
+    }
+    const size_t change = 230;
+    const auto r = Track().tapBeats(all, 0, change, 1, 4).tapBeats(all, change, all.size(), 2, 4).analyse();
+    CHECK(r.beats.size() + 1 >= all.size() && r.beats.size() <= all.size());
+    checkTempoOfBeats(r, 0.31);
+}
+
+TEST(driftHalfBars, "Path: half bars from the network do not become bars")
+{
+    // As in the whole recording of the Mountain King: a downbeat on every other beat of the
+    // slow part. The usual distance of the downbeats (1.3 s) is then no bar at the usual tempo
+    auto all = speedingUp(0.62, 0.33);
+    all.resize(170);
+    std::vector<float> marked, bars;
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        if (i % (i >= 4 && i < 60 ? 2 : 4) == 0)
+            marked.push_back(all[i]);
+        if (i % 4 == 0)
+            bars.push_back(all[i]);
+    }
+    CHECK(DownbeatCleaner::clean(marked, all, 122.0f, 4, true) == bars);
 }

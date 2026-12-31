@@ -4,6 +4,7 @@
 #include "signal.h"
 #include "BeatConsistency.h"
 #include "BeatDetector.h"
+#include "BeatGaps.h"
 #include "BeatInterpolator.h"
 #include "DownbeatCleaner.h"
 #include "Postprocessor.h"
@@ -85,6 +86,15 @@ TEST(falsePositive, "Consistency: an extra beat between two beats is removed")
     auto beats = steadyBeats(0.5, 0.5, 40);
     beats.insert(beats.begin() + 20, beats[19] + 0.22f);
     CHECK(BeatConsistency::removeOutliers(beats).size() == 40);
+}
+
+TEST(extraAtEnd, "Consistency: a tap right after the last beat is removed")
+{
+    auto beats = steadyBeats(0.5, 0.375, 40);
+    beats.push_back(beats.back() + 0.14f);
+    CHECK(BeatConsistency::removeOutliers(beats).size() == 40);
+    beats.back() = beats[39] + 0.28f;  // early, but it can be a beat
+    CHECK(BeatConsistency::removeOutliers(beats).size() == 41);
 }
 
 TEST(duplicates, "Consistency: identical beat times do not break it")
@@ -314,4 +324,47 @@ TEST(badLogits, "Analysis: NaN logits and too few beats raise an error")
     CHECK(expectError(logits));
     logits[7] = std::numeric_limits<float>::quiet_NaN();
     CHECK(expectError(logits));
+}
+
+// --- Red places in the waveform ---
+
+// 2.1.1 compared every interval with the median of the piece: a piece that speeds up got
+// 50 "gaps" in its slow part, where no beat was missing
+TEST(gapsInDrift, "Gaps: none in a piece that speeds up or slows down")
+{
+    std::vector<float> up{0.5f};
+    for (int i = 0; i < 260; ++i)
+        up.push_back(up.back() + 0.62f - 0.29f * std::clamp((i - 40) / 100.0f, 0.0f, 1.0f));
+    CHECK(findBeatGaps(up).empty());
+    std::vector<float> down;
+    for (auto t = up.rbegin(); t != up.rend(); ++t)
+        down.push_back(up.back() + 0.5f - *t);
+    CHECK(findBeatGaps(down).empty());
+
+    // A beat that is missing in the slow part is one
+    up.erase(up.begin() + 20);
+    const auto found = findBeatGaps(up);
+    CHECK(found.size() == 1 && found[0].endBeat == 20);
+    if (!found.empty())
+        CHECK_NEAR(found[0].usual, 0.62, 0.001);
+}
+
+TEST(gapsInSteady, "Gaps: missing beats in a steady piece, one or many in a row")
+{
+    auto beats = steadyBeats(0.5, 0.5, 120);
+    CHECK(findBeatGaps(beats).empty());
+    for (int i = 0; i < 20; ++i)  // every other beat of forty
+        beats.erase(beats.begin() + 41 + i);
+    CHECK(findBeatGaps(beats).size() == 20);
+    beats.erase(beats.begin(), beats.begin() + 41);  // the piece begins with them
+    CHECK(findBeatGaps(beats).size() == 19);
+    CHECK(findBeatGaps({}).empty() && findBeatGaps({1.0f, 1.5f}).empty());
+}
+
+TEST(gapsInSection, "Gaps: none in a slower section")
+{
+    auto beats = steadyBeats(0.5, 0.45, 80);
+    for (int i = 0; i < 30; ++i)
+        beats.push_back(beats.back() + 0.63f);
+    CHECK(findBeatGaps(beats).empty());
 }

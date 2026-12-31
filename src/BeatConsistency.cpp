@@ -26,6 +26,9 @@ std::vector<float> BeatConsistency::removeOutliers(const std::vector<float>& bea
             kept.push_back(beats[k]);
     }
 
-    kept.push_back(beats.back());
+    // After the last beat nothing follows that could confirm it. At the cut end of a
+    // file the network can tap once more, right after a beat
+    if (beats.back() - kept.back() >= kShortestLastGap * localMedian(intervals, intervals.size() - 1))
+        kept.push_back(beats.back());
     return kept;
 }

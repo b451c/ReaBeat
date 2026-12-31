@@ -292,7 +292,8 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
     std::set_intersection(neural.downbeatTimes.begin(), neural.downbeatTimes.end(),
                           level.beats.begin(), level.beats.end(), std::back_inserter(downbeats));
 
-    result.tempo = TempoEstimator::compute(result.beats);
+    const bool drifting = !path.settled.empty() || !rest.settled.empty();
+    result.tempo = TempoEstimator::compute(result.beats, drifting);
 
     result.timeSigNum = 4;
     result.timeSigDenom = 4;
@@ -302,8 +303,7 @@ void BeatDetector::analyseLogits(std::vector<float> beatLogits,
         const auto usual = MetricalLevel::outside(level.sections, downbeats);
         result.timeSigNum = TimeSigDetector::detect(result.beats, usual.size() >= 4 ? usual : downbeats);
         downbeats = MetricalLevel::continueBars(level.sections, downbeats, result.beats, result.timeSigNum);
-        result.downbeats = DownbeatCleaner::clean(downbeats, result.beats, result.tempo, result.timeSigNum,
-                                                  !path.settled.empty());
+        result.downbeats = DownbeatCleaner::clean(downbeats, result.beats, result.tempo, result.timeSigNum, drifting);
     }
     else
     {

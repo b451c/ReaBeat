@@ -30,6 +30,11 @@ Updated: 2026-12-31
 
 - One beat level in pieces that speed up or slow down a lot (`LevelPath`). Open: places where the model loses the pulse for more than 16 beats, or for more than 4 where the beat level changes
 
+## Done in v2.1.2 (see CHANGELOG)
+
+- BPM and bars of pieces that drift far, red gaps compared with the beats around them (`BeatGaps.h`)
+- Open: half time that begins with one stray beat between two others is not seen as half time, so it is not filled; the window marks it as gaps
+
 ## Model research (2026-07-30)
 
 No practically-available model beats beat_this final0. BeatFM (arXiv 2508.09790, ICME 2025: +0.6 beat F1 / +4.1 downbeat F1 on GTZAN vs Beat This trained WITHOUT its extra data) and HingeNet (2508.09788) have NO public code/checkpoints and need 250M+ param foundation models (MERT/MusicFM) + DBN — impractical for CPU plugin. Watch for code releases.

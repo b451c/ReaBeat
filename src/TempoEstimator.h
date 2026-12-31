@@ -7,8 +7,9 @@ class TempoEstimator
 {
 public:
     // Compute BPM from beat positions (seconds).
-    // Returns BPM in 78-185 range (octave-corrected).
-    static float compute(const std::vector<float>& beats);
+    // Returns BPM in 78-185 range (octave-corrected), unless levelIsDecided: LevelPath
+    // chose the beat level of this piece, so the BPM is that of the beats, also at 200.
+    static float compute(const std::vector<float>& beats, bool levelIsDecided = false);
 
     // Octave-correct a BPM value into 78-185 range.
     static float octaveCorrect(float bpm);

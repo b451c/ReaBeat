@@ -121,6 +121,21 @@ local function map(list, fn)
   return t
 end
 
+-- The BPM shown must be that of the beats. Half or double is right only where a steady song
+-- is outside 78-185 BPM; a piece that drifts far is never folded into that range.
+local function check_bpm(id, bpm, beats)
+  local t = {}
+  for i = 2, #beats do t[#t + 1] = beats[i] - beats[i - 1] end
+  if #t < 8 then return end
+  table.sort(t)
+  local function at(share) return t[1 + math.floor(share * (#t - 1))] end
+  local usual, drift = 60 / at(0.5), at(0.9) / at(0.1)
+  local ratio = bpm / usual
+  local folded = drift < 1.4 and (usual < 79 or usual > 184)
+  T.check(id .. " BPM is that of the beats", folded or ratio > 0.625 and ratio < 1.6,
+    string.format("shown %.1f, beats at %.1f, slowest / fastest %.2f", bpm, usual, drift))
+end
+
 local function measure_stretch(id, action, item, raw, beats)
   local m, x = T.stretch(item), T.info(item)
   local time, wide, wild, run_wide, run_wild, long_wide, long_wild = 0, 0, 0, 0, 0, 0, 0
@@ -221,6 +236,7 @@ local function song(id, file, title)
   if not T.check(id .. " detected", n > 0, n > 0 and string.format("%d beats, %.1f s", n, seconds) or b) then return end
   local beats, downbeats = numbers(b), numbers(d)
   row(csv.tracks, id, title, T.info(item).len, seconds, #beats, #downbeats, bpm, num .. "/" .. den, confidence)
+  check_bpm(id, bpm, beats)
   local raw = open("raw/" .. id .. ".txt")
   raw:write("beats ", b:gsub(",", " "), "\ndownbeats ", d:gsub(",", " "), "\n")
 

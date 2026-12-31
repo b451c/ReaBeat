@@ -63,7 +63,7 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 - **One beat level** - passages that the model reads in double time or 3 against 2 are brought in line with the rest of the song
 - **Beat interpolation** - fills gaps in quiet sections using sub-threshold model hints
 - **Consistency pass** - removes isolated false-positive beats
-- **Octave correction** - [/2] [x2] buttons, 78-185 BPM range
+- **Octave correction** - [/2] [x2] buttons, 78-185 BPM range (pieces that speed up or slow down a lot show the tempo of their beats)
 - **Editable BPM** - click to override detected tempo
 
 ## Keyboard Shortcuts
@@ -234,7 +234,7 @@ reaper_reabeat.dylib / .dll / .so
 
 ## Tested On
 
-Version 2.1.1, with the automated suites in `tests/` (detection, every action in a real REAPER, real songs; the window has not changed since 2.1.0 and was tested with that version):
+Version 2.1.2, with the automated suites in `tests/` (detection, every action and the window in a real REAPER, real songs):
 
 | Platform | OS | Architecture | REAPER |
 |----------|----|-------------|--------|

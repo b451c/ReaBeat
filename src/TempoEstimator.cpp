@@ -116,7 +116,7 @@ double TempoEstimator::commonGrid(const std::vector<double>& beats, double inter
     return found >= 0.6 && found >= now + 0.2 ? result : interval;
 }
 
-float TempoEstimator::compute(const std::vector<float>& beats)
+float TempoEstimator::compute(const std::vector<float>& beats, bool levelIsDecided)
 {
     if (beats.size() < 2)
         return kFallbackBpm;
@@ -163,5 +163,6 @@ float TempoEstimator::compute(const std::vector<float>& beats)
     // Steps of the tempo or a passage read wrongly bend the fit. If most beats of the
     // piece are on one even grid, that grid is the tempo
     const std::vector<double> all(beats.begin(), beats.end());
-    return octaveCorrect(static_cast<float>(60.0 / commonGrid(all, singleTempo ? fitted : typical)));
+    const auto bpm = static_cast<float>(60.0 / commonGrid(all, singleTempo ? fitted : typical));
+    return levelIsDecided ? bpm : octaveCorrect(bpm);
 }

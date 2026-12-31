@@ -226,8 +226,9 @@ int WaveformView::findNearestBeat(float x, float maxDistPx) const
     // gap is on the screen: there a beat is caught only within a quarter of it
     const int other = nearest + (x < timeToX(beats_[nearest]) ? -1 : 1);
     if (other < 0 || other >= static_cast<int>(beats_.size())) return nearest;
-    const auto& ends = gaps().endBeats;
-    if (std::find(ends.begin(), ends.end(), std::max(nearest, other)) == ends.end()) return nearest;
+    const auto& all = gaps();
+    const auto endBeat = static_cast<size_t>(std::max(nearest, other));
+    if (std::none_of(all.begin(), all.end(), [&](const BeatGap& gap) { return gap.endBeat == endBeat; })) return nearest;
     return best <= std::abs(timeToX(beats_[other]) - timeToX(beats_[nearest])) / 4 ? nearest : -1;
 }
 
@@ -245,25 +246,11 @@ void WaveformView::repaintColumn(float x, float halfWidth)
             static_cast<int>(std::ceil(halfWidth * 2)) + 2, getHeight());
 }
 
-const WaveformView::Gaps& WaveformView::gaps() const
+const std::vector<BeatGap>& WaveformView::gaps() const
 {
-    if (!gapsDirty_) return gaps_;
+    if (gapsDirty_)
+        gaps_ = findBeatGaps(beats_);
     gapsDirty_ = false;
-    gaps_ = {};
-    if (beats_.size() < 4) return gaps_;
-
-    std::vector<float> intervals;
-    intervals.reserve(beats_.size());
-    for (size_t i = 1; i < beats_.size(); ++i)
-        intervals.push_back(beats_[i] - beats_[i - 1]);
-    auto mid = intervals.begin() + static_cast<std::ptrdiff_t>(intervals.size() / 2);
-    std::nth_element(intervals.begin(), mid, intervals.end());
-    gaps_.median = *mid;
-
-    const float threshold = gaps_.median * 1.35f;
-    for (size_t i = 1; i < beats_.size(); ++i)
-        if (beats_[i] - beats_[i - 1] > threshold)
-            gaps_.endBeats.push_back(static_cast<int>(i));
     return gaps_;
 }
 
@@ -340,22 +327,21 @@ void WaveformView::setMarkerEditMode(bool enabled)
 
 bool WaveformView::scrollToNextGap()
 {
-    const auto& g = gaps();
-    if (g.endBeats.empty()) return false;
-    const float median = g.median;
+    const auto& all = gaps();
+    if (all.empty()) return false;
 
     // Next gap after the view centre. Compare the beat the gap STARTS with:
     // the end of the gap being shown is always past the centre, so N would
     // find the same gap again and never advance.
     const float viewCenter = static_cast<float>(viewStart_ + viewDuration_ * 0.5);
-    int startIdx = g.endBeats.front();  // wrap around
-    for (int i : g.endBeats)
-        if (beats_[i - 1] > viewCenter) { startIdx = i; break; }
+    BeatGap next = all.front();  // wrap around
+    for (const auto& gap : all)
+        if (beats_[gap.endBeat - 1] > viewCenter) { next = gap; break; }
 
     // Zoom to show gap with 1 beat context on each side
-    float gapStart = beats_[startIdx - 1];
-    float gapEnd = beats_[startIdx];
-    float context = median;
+    float gapStart = beats_[next.endBeat - 1];
+    float gapEnd = beats_[next.endBeat];
+    float context = next.usual;
     viewStart_ = std::max(0.0, static_cast<double>(gapStart - context));
     viewDuration_ = static_cast<double>(gapEnd + context) - viewStart_;
     viewDuration_ = std::min(viewDuration_, static_cast<double>(duration_));
@@ -715,12 +701,9 @@ void WaveformView::paint(juce::Graphics& g)
     }
 
     // ---- Gap highlighting (missing beats) ----
-    // Highlight intervals > 1.35x median as potential problems
-    if (!markerEditMode_ && !gaps().endBeats.empty())
+    if (!markerEditMode_)
     {
-        const float median = gaps().median;
-
-        for (int i : gaps().endBeats)
+        for (const auto& [i, usual] : gaps())
         {
             const float gap = beats_[i] - beats_[i - 1];
 
@@ -737,7 +720,7 @@ void WaveformView::paint(juce::Graphics& g)
 
             // Suggest where missing beats should be (at RMS peak positions).
             // Bright teal (high contrast vs red gap tint) so the lines stay readable.
-            int nMissing = std::max(1, static_cast<int>(std::round(gap / median)) - 1);
+            int nMissing = std::max(1, static_cast<int>(std::round(gap / usual)) - 1);
             float spacing = gap / static_cast<float>(nMissing + 1);
 
             g.setColour(juce::Colour(0xc080e0d0));

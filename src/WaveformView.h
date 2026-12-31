@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <vector>
 #include <functional>
+#include "BeatGaps.h"
 
 // Interactive waveform editor with beat markers, zoom/scroll, and beat editing.
 // Professional musicians can add, delete, drag beats, and toggle downbeat status.
@@ -70,10 +71,10 @@ public:
     // Callback: user pressed Enter in waveform (triggers Apply)
     std::function<void()> onApplyRequested;
 
-    // Navigate to next gap >1.35x median (N key). Returns false if no gaps.
+    // Navigate to the next gap (N key, see BeatGaps.h). Returns false if there is none.
     bool scrollToNextGap();
     std::function<void()> onNoGaps;  // N was pressed, but there is none
-    int numGaps() const { return static_cast<int>(gaps().endBeats.size()); }
+    int numGaps() const { return static_cast<int>(gaps().size()); }
 
     // Callback: mode, mouse or gaps changed, i.e. what the help line says
     std::function<void()> onHelpChanged;
@@ -213,11 +214,10 @@ private:
     bool isBeatDownbeat(int beatIdx) const;
     void repaintColumn(float x, float halfWidth = 2.0f);  // a full-height strip
 
-    // Suspected missing beats: intervals over 1.35x the median. Computed when
-    // needed after a change (gapsDirty_), not on every paint.
-    struct Gaps { float median = 0; std::vector<int> endBeats; };
-    const Gaps& gaps() const;
-    mutable Gaps gaps_;
+    // Suspected missing beats (BeatGaps.h). Computed when needed after a change
+    // (gapsDirty_), not on every paint.
+    const std::vector<BeatGap>& gaps() const;
+    mutable std::vector<BeatGap> gaps_;
     mutable bool gapsDirty_ = true;
     void notifyBeatsEdited();
     double srcTimeToTimeline(double srcTime) const; // accounts for stretch markers

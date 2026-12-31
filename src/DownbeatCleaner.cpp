@@ -110,13 +110,10 @@ std::vector<float> DownbeatCleaner::clean(const std::vector<float>& rawDownbeats
     cleaned.push_back(rawDownbeats[first]);
 
     const auto intervals = intervalsOf(beats);
-    const float usualInterval = medianOf(intervals);
     const auto barAround = [&](float time)
     {
-        if (!drifting)
-            return refInterval;
-        const float local = localMedian(intervals, nearestIndex(beats, time));
-        return usualInterval > 0.0f && local > 0.0f ? refInterval * local / usualInterval : refInterval;
+        const float local = drifting ? localMedian(intervals, nearestIndex(beats, time)) : 0.0f;
+        return local > 0.0f ? local * static_cast<float>(timeSigNum) : refInterval;
     };
 
     for (size_t i = first + 1; i < rawDownbeats.size(); ++i)

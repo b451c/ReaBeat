@@ -16,4 +16,5 @@ public:
 
 private:
     static constexpr float kMaxDeviation = 0.25f;
+    static constexpr float kShortestLastGap = 0.5f;
 };

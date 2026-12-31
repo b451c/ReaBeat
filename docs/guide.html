@@ -429,7 +429,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>Right-click on a beat line to remove it. The surrounding beats are unaffected.</p>
 
 <h4>Jump to next gap</h4>
-<p>Press <kbd>N</kbd> to scroll and zoom to the next gap in the beat grid &mdash; any interval longer than 1.35 times the median beat interval. The view wraps around to the beginning after reaching the end of the audio.</p>
+<p>Press <kbd>N</kbd> to scroll and zoom to the next gap in the beat grid &mdash; any interval more than 1.35 times as long as the beats around it. The view wraps around to the beginning after reaching the end of the audio.</p>
 
 <div class="shortcut-grid">
   <div class="key"><kbd>Drag</kbd> beat</div><div class="desc">Move beat to a new position</div>
@@ -449,7 +449,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>After detection, the waveform highlights intervals where beats are likely missing:</p>
 
 <ul>
-  <li><strong>Red tint background</strong> &mdash; covers any interval longer than 1.35 times the median beat interval</li>
+  <li><strong>Red tint background</strong> &mdash; covers any interval more than 1.35 times as long as the usual one, both in the whole piece and in the beats around it. The slow part of a piece that speeds up is not marked</li>
   <li><strong>Dashed suggestion lines</strong> &mdash; appear at RMS peak positions (strongest transients) within each gap. Larger gaps show multiple suggestion lines (a 3x gap shows 2 suggestion lines, etc.)</li>
 </ul>
 
@@ -481,7 +481,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <div class="tip">
   <strong>Octave correction</strong>
-  The [/2] and [x2] buttons change the tempo that the actions use. Beat and downbeat positions are absolute seconds and are never affected. Internally, detected BPM is constrained to 78-185 BPM (optimized for modern music including 140 BPM trap, while filtering 200+ BPM artifacts).
+  The [/2] and [x2] buttons change the tempo that the actions use. Beat and downbeat positions are absolute seconds and are never affected. Internally, detected BPM is constrained to 78-185 BPM (optimized for modern music including 140 BPM trap, while filtering 200+ BPM artifacts). Pieces that speed up or slow down a lot are the exception: they show the tempo of their beats as it is.
 </div>
 
 <h2 id="tempo-map">Insert Tempo Map</h2>
