@@ -1676,7 +1676,7 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         }
     }
 
-    struct Marker { double src, dst; };
+    struct Marker { double src, dst; bool heard; };
     std::vector<Marker> markers;
     markers.reserve(beats.size());
     for (size_t i = 0; i < beats.size(); ++i)
@@ -1693,17 +1693,17 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         {
             if (std::abs(dst - src) < std::abs(markers.back().dst - markers.back().src)
                 && (markers.size() < 2 || dst - markers[markers.size() - 2].dst >= 0.005))
-                markers.back() = {src, dst};
+                markers.back() = {src, dst, isAudible(beats[i], map)};
             continue;
         }
-        markers.push_back({src, dst});
+        markers.push_back({src, dst, isAudible(beats[i], map)});
     }
 
     if (markers.empty())
         return 0;
 
     Undo_BeginBlock2(nullptr);
-    int count = 0;
+    int count = 0, heard = 0;
     {
         RefreshGuard refreshGuard;
 
@@ -1714,13 +1714,21 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
 
         for (const auto& m : markers)
             if (SetTakeStretchMarker(take, -1, m.dst - takeOffset, &m.src) >= 0)
+            {
                 ++count;
+                heard += m.heard ? 1 : 0;
+            }
 
         if (params.stretchFlag > 0 && count > 0)
             SetMediaItemTakeInfo_Value(take, "I_STRETCHFLAGS", params.stretchFlag);
 
         UpdateItemInProject(item);
     }
+
+    // Beats outside the item get markers too, it may become longer again. The user is told
+    // about those of the item, as many as the window shows beats
+    if (heard > 0)
+        count = heard;
 
     static const char* modeLabel[] = {"", "", " (straight)", " (bars)", " (project grid)"};
     char label[64];

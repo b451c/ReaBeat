@@ -388,7 +388,7 @@ MainComponent::MainComponent()
         recountBars();  // a restored step may come from another BPM
         updateBpmHint();
         updateNumbers();
-        setStatus(juce::String(static_cast<int>(beats.size())) + " beats, edited", Colors::text);
+        setStatus(juce::String(shownBeats()) + " beats, edited", Colors::text);
     };
 
     waveformView.onStepRestored = [this](const std::vector<float>& beats, const std::vector<float>& downbeats,
@@ -1460,6 +1460,32 @@ void MainComponent::placeWaveform()
                              GetMediaItemTakeInfo_Value(take, "D_PLAYRATE"));
 }
 
+void MainComponent::updateShown()
+{
+    const SourceRange all{detection_.from, detection_.to};
+    if (shown_.empty()) shown_ = all;
+    if (currentItemValid())
+    {
+        auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+        auto* item = static_cast<MediaItem*>(currentItem_.item);
+        // New stretch markers alone also move the edges of an item in its source. The part
+        // they were written for stays, or beats would leave the window with every Apply
+        const std::array<double, 3> place{GetMediaItemInfo_Value(item, "D_LENGTH"),
+                                          GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+                                          GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")};
+        if (place != shownFor_)
+        {
+            shownFor_ = place;
+            const auto plays = ReaperActions::audibleSource(take, item);
+            shown_ = {std::max(all.from, plays.from), std::min(all.to, plays.to)};
+            if (shown_.empty()) shown_ = all;  // it plays something else: the status asks for a detection
+        }
+    }
+    waveformView.setShown(static_cast<float>(shown_.from), static_cast<float>(shown_.to));
+    updateGrid();
+    updateNumbers();
+}
+
 void MainComponent::checkPart()
 {
     if (!currentItemValid()) return;
@@ -1471,6 +1497,7 @@ void MainComponent::checkPart()
                                       static_cast<double>(GetTakeNumStretchMarkers(take))};
     if (edges == checkedEdges_) return;
     checkedEdges_ = edges;
+    updateShown();
     const auto part = ReaperActions::audibleSource(take, item);
 
     constexpr double kEdge = 0.25;  // seconds; a crossfade is no reason to detect again
@@ -1488,7 +1515,9 @@ void MainComponent::checkPart()
         const auto& beats = detection_.beats;
         const std::vector<float> inside(std::lower_bound(beats.begin(), beats.end(), static_cast<float>(part.from)),
                                         std::upper_bound(beats.begin(), beats.end(), static_cast<float>(end)));
-        if (TempoEstimator::ofPart(inside, beats, detection_.tempo) != detection_.tempo)
+        // Half a percent: a piece that breathes has a slightly other BPM after every cut
+        const double own = TempoEstimator::ofPart(inside, beats, detection_.tempo);
+        if (std::abs(own / detection_.tempo - 1.0) > 0.005)
             text = "This part has another tempo than the BPM shown: detect again";
     }
 
@@ -1545,12 +1574,15 @@ bool MainComponent::showCachedResult()
     waveformView.setData(detection_.peaks, detection_.beats, detection_.downbeats,
                          detection_.from, detection_.to, meterKey(), info.edited);
     placeWaveform();
+    shown_ = info.shown;
+    shownFor_ = info.shownFor;
+    updateShown();
     lastStretchMarkerCount_ = -1;
     if (info.markerMode && GetTakeNumStretchMarkers(take) > 0)
         waveformView.setMarkerEditMode(true);
     updateUI();
     if (detection_.warning.empty())
-        setStatus("Earlier result: " + juce::String(static_cast<int>(detection_.beats.size())) + " beats, "
+        setStatus("Earlier result: " + juce::String(shownBeats()) + " beats, "
                       + bpmText(bpm_) + " BPM", Colors::text);
     else
         setStatus("Earlier result - " + fromUtf8(detection_.warning), Colors::warning);
@@ -1636,7 +1668,7 @@ void MainComponent::finishTyping(juce::TextEditor& field)
 void MainComponent::updateGrid()
 {
     waveformView.setGridBpm(static_cast<float>(bpm_),
-                            detection_.beats.empty() ? 0.0f : detection_.beats.front());
+                            shownBeats() == 0 ? 0.0f : detection_.beats[shown_.inside(detection_.beats).first]);
 }
 
 static BeatData toBeatData(const DetectionResult& d, double tempo)
@@ -1699,7 +1731,7 @@ void MainComponent::saveCurrentItemState()
     cacheInfo_[currentItem_.guid] = {currentItem_.name, currentItem_.sourceLength, bpm_,
                                      detection_.confidence, meterId_,
                                      autoDownbeats_, autoTimeSigNum_, autoTimeSigDenom_,
-                                     waveformView.isMarkerEditMode(), waveformView.isEdited()};
+                                     waveformView.isMarkerEditMode(), waveformView.isEdited(), shown_, shownFor_};
 }
 
 bool MainComponent::swapReplacedResult(bool redo)
@@ -1838,6 +1870,9 @@ void MainComponent::onDetectionComplete(const DetectionResult& result, const Ite
     // Waveform with beat overlay + grid BPM for overlay
     waveformView.setData(result.peaks, result.beats, result.downbeats, result.from, result.to, meterKey());
     placeWaveform();  // now, not with the next timer: a click can come first
+    shown_ = {};
+    shownFor_ = {};
+    updateShown();
     barsCounted();
 
     targetTyped_ = false;
@@ -1855,7 +1890,7 @@ void MainComponent::onDetectionComplete(const DetectionResult& result, const Ite
     if (doubtful)
         status << "Low confidence (" << confidence << "%): check the beats in the waveform first";
     else
-        status << static_cast<int>(result.beats.size()) << " beats, " << bpmText(result.tempo) << " BPM";
+        status << shownBeats() << " beats, " << bpmText(result.tempo) << " BPM";
     if (!result.warning.empty()) status << " - " << fromUtf8(result.warning);
     setStatus(status, doubtful || !result.warning.empty() ? Colors::warning : Colors::success);
 
@@ -2257,8 +2292,8 @@ void MainComponent::updateControls()
 void MainComponent::updateNumbers()
 {
     const int percent = static_cast<int>(detection_.confidence * 100);
-    beatCountLabel.setText(juce::String(static_cast<int>(detection_.beats.size())) + " beats, "
-                               + juce::String(static_cast<int>(detection_.downbeats.size())) + " bars",
+    beatCountLabel.setText(juce::String(shownBeats()) + " beats, "
+                               + juce::String(static_cast<int>(shown_.countBars(detection_.downbeats, detection_.beats))) + " bars",
                            juce::dontSendNotification);
     confidenceLabel.setText(juce::String(percent) + "% confidence", juce::dontSendNotification);
     confidenceLabel.setColour(juce::Label::textColourId, percent >= 80 ? Colors::confHigh

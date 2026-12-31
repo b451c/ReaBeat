@@ -395,6 +395,46 @@ TEST(partMisread, "Part: a passage read wrongly keeps the BPM of a steady song")
     CHECK_NEAR(TempoEstimator::ofPart(passage, beats, 150.0f), 150.0, 0.001);
 }
 
+// 2.1.4 kept 118.6 for a part of an accelerando that has 117.7: too little to be another tempo.
+TEST(partBreathes, "Part: in a piece without one tempo a small difference counts too")
+{
+    std::vector<float> beats;
+    double t = 0.4;
+    for (int i = 0; i < 48; ++i)                                   // 112 BPM at first, 124 at the end
+    {
+        beats.push_back(static_cast<float>(t));
+        t += 60.0 / (112.0 + 12.0 * i / 47.0);
+    }
+    const float all = TempoEstimator::compute(beats);
+    for (const auto& [from, to] : {std::pair(3, 36), std::pair(10, 44)})
+    {
+        const std::vector<float> part(beats.begin() + from, beats.begin() + to);
+        const double average = 60.0 * static_cast<double>(part.size() - 1) / (part.back() - part.front());
+        CHECK(std::abs(all - average) > 0.5);
+        CHECK_NEAR(TempoEstimator::ofPart(part, beats, all), average, 0.35);
+    }
+}
+
+TEST(partCounts, "Part: the bar an item is cut at is not one of its bars")
+{
+    const auto beats = steadyBeats(1.0, 0.5, 60);
+    std::vector<float> downbeats;
+    for (size_t i = 0; i < beats.size(); i += 4)
+        downbeats.push_back(beats[i]);
+    const auto has = [&](SourceRange part, size_t n, size_t bars)
+    {
+        CHECK(part.count(beats) == n);
+        CHECK(part.countBars(downbeats, beats) == bars);
+    };
+    has({5.0, 21.0}, 33, 8);     // eight bars to the sample
+    has({4.99, 21.02}, 33, 8);   // cut by hand
+    has({5.0, 21.3}, 33, 9);     // the ninth one has begun
+    has({5.0, 20.9}, 32, 8);
+    has({5.0, 5.0}, 1, 1);
+    has({5.1, 5.4}, 0, 0);
+    has({0.0, 40.0}, 60, 15);    // the whole piece
+}
+
 TEST(partOctave, "Part: the BPM shown can be an octave away from the beats")
 {
     const auto fast = steadyBeats(0.5, 0.3, 300);                  // 200 BPM, shown as 100

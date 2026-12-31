@@ -39,6 +39,10 @@ public:
     // onStepRestored.
     void setMeter(const std::vector<float>& downbeats, int meterId, bool undoStep = true);
 
+    // The item plays less of it now: only that part is shown, hit and searched for gaps.
+    // Nothing is lost, the item can become longer again.
+    void setShown(float from, float to);
+
     void setItemInfo(double itemPos, double takeOffset, double playrate);
     // Set REAPER stretch markers for display + seek correction.
     // srcPositions: source time (for display), pairs: src/dst (for seek interpolation)
@@ -136,7 +140,9 @@ private:
     float from_ = 0, to_ = 0;  // what is shown when zoomed out, in source time
     double length() const { return static_cast<double>(to_) - from_; }
     bool isZoomed() const { return hasData_ && viewDuration_ < length() - 0.01; }
-    double peaksPerSec() const { return static_cast<double>(peaks_.size()) / length(); }
+    bool isShown(float time) const { return time >= from_ - 0.001f && time <= to_ + 0.001f; }
+    float peaksFrom_ = 0, peaksTo_ = 0;  // the part the peaks cover
+    double peaksPerSec() const { return static_cast<double>(peaks_.size()) / (static_cast<double>(peaksTo_) - peaksFrom_); }
     // The view inside from_..to_
     double clampedStart(double start) const { return std::max(std::min(start, to_ - viewDuration_), static_cast<double>(from_)); }
     bool hasData_ = false;

@@ -166,6 +166,20 @@ float TempoEstimator::compute(const std::vector<float>& beats, bool levelIsDecid
     return levelIsDecided ? bpm : octaveCorrect(bpm);
 }
 
+// How far apart the beats get from an even grid, counted from beat to beat
+static double wandering(const std::vector<double>& beats, double interval)
+{
+    double off = 0.0, least = 0.0, most = 0.0;
+    for (size_t i = 1; i < beats.size(); ++i)
+    {
+        const double steps = (beats[i] - beats[i - 1]) / interval;
+        off += (steps - std::round(steps)) * interval;
+        least = std::min(least, off);
+        most = std::max(most, off);
+    }
+    return most - least;
+}
+
 float TempoEstimator::ofPart(const std::vector<float>& part, const std::vector<float>& piece,
                              float pieceBpm, bool levelIsDecided)
 {
@@ -174,6 +188,7 @@ float TempoEstimator::ofPart(const std::vector<float>& part, const std::vector<f
     constexpr double kGoesAlong = 0.8;     // share of the part on that grid
     constexpr double kClearlyOther = 0.05; // so much faster or slower, or at least this
     constexpr double kFitsBetter = 0.1;    // larger share on its own grid
+    constexpr double kNoOneTempo = 0.5;    // share of the piece: below it there is no tempo to keep
 
     if (part.size() < kEnough || piece.size() < 2 || pieceBpm <= 0.0f)
         return pieceBpm;
@@ -192,7 +207,8 @@ float TempoEstimator::ofPart(const std::vector<float>& part, const std::vector<f
 
     const std::vector<double> beats(part.begin(), part.end());
     const double along = shareOnGrid(beats, grid);
-    if (along >= kGoesAlong || shareOnGrid({piece.begin(), piece.end()}, grid) >= kOneTempo)
+    const double whole = shareOnGrid({piece.begin(), piece.end()}, grid);
+    if (along >= kGoesAlong || whole >= kOneTempo)
         return pieceBpm;
 
     const float own = compute(part, levelIsDecided);
@@ -201,5 +217,9 @@ float TempoEstimator::ofPart(const std::vector<float>& part, const std::vector<f
         apart = std::min(apart, std::abs(own / (pieceBpm * octave) - 1.0));
     if (apart * (beats.back() - beats.front()) <= 2 * kNearGrid)
         return pieceBpm;  // the same tempo, only the beats are uneven
-    return apart > kClearlyOther || shareOnGrid(beats, gridOf(own)) >= along + kFitsBetter ? own : pieceBpm;
+    if (apart > kClearlyOther || shareOnGrid(beats, gridOf(own)) >= along + kFitsBetter)
+        return own;
+    // A piece that speeds up or breathes: also a small difference, if the beats stay closer to it.
+    // In a steady one it comes from beats that were read wrongly
+    return whole < kNoOneTempo && wandering(beats, gridOf(own)) < wandering(beats, grid) ? own : pieceBpm;
 }

@@ -196,6 +196,11 @@ private:
     // After a detection the item can be made longer, or cut to a part with another tempo.
     // Then the status line says that the result no longer fits
     void checkPart();
+    // What the item plays of the result: the window shows and counts this
+    void updateShown();
+    SourceRange shown_;
+    std::array<double, 3> shownFor_{};      // length, start, rate of the item it belongs to
+    int shownBeats() const { return static_cast<int>(shown_.count(detection_.beats)); }
     std::array<double, 4> checkedEdges_{};  // length, start, rate, markers of the item when it was checked
     juce::String outdated_;
 
@@ -247,6 +252,8 @@ private:
         int autoTimeSigNum = 4, autoTimeSigDenom = 4;
         bool markerMode = false;       // stretch markers were being edited
         bool edited = false;           // beats changed by hand
+        SourceRange shown;             // see updateShown()
+        std::array<double, 3> shownFor{};
     };
     std::unordered_map<std::string, CachedItemInfo> cacheInfo_;
     std::vector<std::string> matchRefGuids_;

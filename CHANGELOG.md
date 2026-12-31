@@ -2,6 +2,18 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.5] - 2027-01-01
+
+Follow-up to 2.1.4 for items that play a part of their file.
+
+### Fixed
+- **An item that was made shorter after a detection** still showed the waveform and the numbers of the longer one, and "Inserted 47 stretch markers" counted markers outside the item. The window now goes along with the item: waveform, bar numbers, beats, bars and gaps are those it plays, and the status line counts its markers. Nothing is lost, a longer item gets everything back. (Beats outside the item still get stretch markers, as before, so that it can be made longer later.)
+- **BPM of a part in a piece without one steady tempo** - a small difference was ignored: a passage that runs from 114 to 122 BPM kept the 118.6 of the whole file, although 117.7 fits it better. Such a part now gets its own BPM whenever its beats stay closer to it. Parts of steady songs keep the exact BPM of the song (checked on 53 songs).
+- An item cut to exactly eight bars said "9 bars": the bar line at its very end was counted as a bar.
+- The number of a bar line close to the right edge of the waveform was cut off.
+
+Items that play their whole file give the same beats, bar lines and BPM as before.
+
 ## [2.1.4] - 2026-12-31
 
 ### Fixed

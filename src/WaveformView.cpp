@@ -80,8 +80,8 @@ void WaveformView::setData(const std::vector<float>& peaks,
     beats_ = beats;
     downbeats_ = downbeats;
     gapsDirty_ = true;
-    from_ = from;
-    to_ = to;
+    from_ = peaksFrom_ = from;
+    to_ = peaksTo_ = to;
     hasData_ = !peaks.empty() && to > from;
 
     viewStart_ = from;
@@ -110,6 +110,21 @@ void WaveformView::setMeter(const std::vector<float>& downbeats, int meterId, bo
     if (undoStep) pushUndoState();
     downbeats_ = downbeats;
     meterId_ = meterId;
+    repaint();
+}
+
+void WaveformView::setShown(float from, float to)
+{
+    if (!hasData_ || to <= from || (from == from_ && to == to_)) return;
+    const bool zoomed = isZoomed();
+    from_ = from;
+    to_ = to;
+    viewDuration_ = zoomed ? std::min(viewDuration_, length()) : length();
+    viewStart_ = clampedStart(zoomed ? viewStart_ : from);
+    hoveredBeatIdx_ = -1;
+    hoveredMarkerIdx_ = -1;
+    gapsDirty_ = true;
+    if (onHelpChanged) onHelpChanged();
     repaint();
 }
 
@@ -163,7 +178,7 @@ void WaveformView::clear()
     markerEditMode_ = false;
     hoveredMarkerIdx_ = -1;
     dragMarkerIdx_ = -1;
-    from_ = to_ = 0;
+    from_ = to_ = peaksFrom_ = peaksTo_ = 0;
     hasData_ = false;
     playheadPos_ = -1;
     lastBeatIdx_ = -1;
@@ -217,6 +232,7 @@ int WaveformView::findNearestBeat(float x, float maxDistPx) const
     float best = maxDistPx;
     for (int i = 0; i < static_cast<int>(beats_.size()); ++i)
     {
+        if (!isShown(beats_[i])) continue;
         float bx = timeToX(beats_[i]);
         float d = std::abs(bx - x);
         if (d < best) { best = d; nearest = i; }
@@ -250,7 +266,12 @@ void WaveformView::repaintColumn(float x, float halfWidth)
 const std::vector<BeatGap>& WaveformView::gaps() const
 {
     if (gapsDirty_)
+    {
         gaps_ = findBeatGaps(beats_);
+        gaps_.erase(std::remove_if(gaps_.begin(), gaps_.end(), [&](const BeatGap& gap)
+                        { return !isShown(beats_[gap.endBeat - 1]) || !isShown(beats_[gap.endBeat]); }),
+                    gaps_.end());
+    }
     gapsDirty_ = false;
     return gaps_;
 }
@@ -294,6 +315,7 @@ int WaveformView::findNearestReaperMarker(float x, float maxDistPx) const
     float best = maxDistPx;
     for (int i = 0; i < static_cast<int>(reaperMarkers_.size()); ++i)
     {
+        if (!isShown(reaperMarkers_[i])) continue;
         float mx = timeToX(reaperMarkers_[i]);
         float d = std::abs(mx - x);
         if (d < best) { best = d; nearest = i; }
@@ -370,7 +392,7 @@ float WaveformView::snapToPeak(float time, float windowSec) const
 {
     if (!hasData_) return time;
 
-    int center = static_cast<int>((time - from_) * peaksPerSec());
+    int center = static_cast<int>((time - peaksFrom_) * peaksPerSec());
     int range = static_cast<int>(windowSec * peaksPerSec());
     int best = center;
     float bestVal = 0;
@@ -384,7 +406,7 @@ float WaveformView::snapToPeak(float time, float windowSec) const
             best = i;
         }
     }
-    return static_cast<float>(from_ + best / peaksPerSec());
+    return static_cast<float>(peaksFrom_ + best / peaksPerSec());
 }
 
 double WaveformView::srcTimeToTimeline(double srcTime) const
@@ -606,7 +628,7 @@ void WaveformView::paint(juce::Graphics& g)
         for (int px = pxStart; px < pxEnd; ++px)
         {
             double t = viewStart_ + (static_cast<double>(px) / w) * viewDuration_;
-            float peakF = static_cast<float>((t - from_) * peakRate);
+            float peakF = static_cast<float>((t - peaksFrom_) * peakRate);
             float val;
 
             if (peaksPerPx >= 2.0f)
@@ -747,16 +769,16 @@ void WaveformView::paint(juce::Graphics& g)
 
                 // Snap suggestion to strongest RMS peak nearby (+/- 40% of spacing)
                 float searchWindow = spacing * 0.4f;
-                int pStart = std::max(0, static_cast<int>((expectedTime - searchWindow - from_) * peakRate));
+                int pStart = std::max(0, static_cast<int>((expectedTime - searchWindow - peaksFrom_) * peakRate));
                 int pEnd = std::min(peakSize - 1,
-                                    static_cast<int>((expectedTime + searchWindow - from_) * peakRate));
+                                    static_cast<int>((expectedTime + searchWindow - peaksFrom_) * peakRate));
                 float bestPeak = 0;
                 for (int p = pStart; p <= pEnd; ++p)
                 {
                     if (peaks_[p] > bestPeak)
                     {
                         bestPeak = peaks_[p];
-                        sugTime = static_cast<float>(from_ + p / peakRate);
+                        sugTime = static_cast<float>(peaksFrom_ + p / peakRate);
                     }
                 }
 
@@ -829,6 +851,8 @@ void WaveformView::paint(juce::Graphics& g)
     g.setFont(smallFont());
 
     int lastDownbeatX = -kMinLinePx;
+    const auto firstBar = static_cast<size_t>(std::lower_bound(downbeats_.begin(), downbeats_.end(), from_ - 0.001f)
+                                              - downbeats_.begin());
     for (auto dit = dbVisStart; dit != dbVisEnd; ++dit)
     {
         size_t di = static_cast<size_t>(std::distance(downbeats_.begin(), dit));
@@ -870,12 +894,12 @@ void WaveformView::paint(juce::Graphics& g)
             if (!denseBars) g.drawVerticalLine(ix + 1, 1.0f, waveH - 1.0f);
         }
 
-        if (showBarNums)
+        // Counted from the first bar of the item. A number that would be cut off is left out
+        const juce::String number(static_cast<int>(di + 1) - static_cast<int>(firstBar));
+        if (showBarNums && static_cast<float>(ix + 4 + juce::GlyphArrangement::getStringWidthInt(smallFont(), number)) <= w)
         {
             g.setColour(WC::gold);
-            g.drawText(juce::String(static_cast<int>(di + 1)),
-                       ix + 4, 1, barNumW + 2, 13,
-                       juce::Justification::centredLeft, false);
+            g.drawText(number, ix + 4, 1, barNumW + 2, 13, juce::Justification::centredLeft, false);
         }
     }
     } // end if (!markerEditMode_) - beat markers + downbeats

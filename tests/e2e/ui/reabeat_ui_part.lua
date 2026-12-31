@@ -104,6 +104,40 @@ U.run(function()
   plays(80, 90)
   check("a shorter part of the same tempo is fine", not state().status:find("detect again"), state().status)
 
+  -- The window goes along with the shorter item: its waveform, its numbers, its markers
+  local function counts() local b, d = state().beatCountText:match("(%d+) beats, (%d+) bars"); return tonumber(b), tonumber(d) end
+  view = nums(state().view)
+  check("shorter: the waveform shows the item", near(view[1], 80, 0.01) and near(view[2], 10, 0.01), state().view)
+  check("shorter: the beats of the item are counted", near(counts(), 22, 1), state().beatCountText)
+  U.click(r.x + r.w * 0.5, r.y + r.h * 0.45); sleep(0.4)
+  check("shorter: a click seeks to the place clicked", near(reaper.GetCursorPosition(), 5 + 5, 0.1),
+        string.format("%.3f", reaper.GetCursorPosition()))
+  U.snapshot("part-shorter", 2)
+  reaper.SelectAllMediaItems(0, false); reaper.UpdateArrange(); sleep(0.6)
+  U.selectOnly(item); sleep(0.6)
+  check("shorter: the same after selecting it again", state().status:find("Earlier result: " .. counts() .. " beats", 1, true) ~= nil,
+        state().status)
+  U.setMode("stretch", "2")
+  local heard = counts()
+  U.clickOn("apply"); sleep(0.8)
+  check("shorter: the markers of the item are reported", state().status:find("Inserted " .. heard .. " stretch markers", 1, true) ~= nil,
+        heard .. ": " .. state().status)
+  check("shorter: those behind its edges are there too", reaper.GetTakeNumStretchMarkers(take) > heard + 20,
+        tostring(reaper.GetTakeNumStretchMarkers(take)))
+  check("shorter: Apply does not move the view", near(nums(state().view)[1], 80, 0.01) and near(nums(state().view)[2], 10, 0.01),
+        state().view)
+  reaper.Undo_DoUndo2(0); sleep(0.8)
+  item = reaper.GetTrackMediaItem(reaper.GetTrack(0, 0), 0); take = reaper.GetActiveTake(item)
+  -- Four bars, cut at the bar line behind them: 60.5 s + 11 and 15 bars of 240 / 130 s
+  plays(80.79, 88.21)
+  local beats, bars = counts()
+  check("four bars are four, not five", beats == 17 and bars == 4, state().beatCountText)
+  U.snapshot("part-four-bars", 2)
+  plays(75, 99)
+  view = nums(state().view)
+  check("longer again: everything is back", near(counts(), 52, 1) and near(view[1], 75, 0.01) and near(view[2], 24, 0.01),
+        state().beatCountText .. " " .. state().view)
+
   -- The whole file, then only its slow half
   plays(0, 121)
   check("the bar of a second detection", detectAgain("progress-start"))
