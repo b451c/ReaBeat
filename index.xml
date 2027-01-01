@@ -358,6 +358,39 @@ Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 
         <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.8/reaper_reabeat-aarch64.so</source>
         <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.8/libonnxruntime.so.1-Linux-aarch64</source>
       </version>
+      <version name="2.1.9" author="b451c" time="2027-01-01T15:35:59Z">
+        <changelog><![CDATA[ReaBeat 2.1.9 - Drum kits, MIDI and results kept in the project
+
+Added:
+- Items recorded together change together: group the microphones of a kit in REAPER, or select them all, and detect one of them. Match Tempo, Insert Stretch Markers and Sync give all of them exactly the same change, so they stay in phase
+- MIDI and a new grid: a part programmed on the grid follows a tempo map, a part played with the recording keeps its timing. The new MIDI list sets it by hand
+- Beats, corrections, meter and BPM are kept in the project file
+- Match Tempo on a take that was cut into pieces: select them all
+
+Changed:
+- The end of an item goes along with its music when stretch markers make it longer or shorter
+- Looped items: every pass gets its markers, tempo map and click, not only the first
+- MIDI Click Track again on the same item updates its click track and keeps the instrument
+- The status line says when another action or mode is the right one
+
+Fixed:
+- A song of 72 BPM detected as 144 played at half speed after Match Tempo or Sync
+- "Set project tempo" after Match Tempo set the BPM of the file, not the one that is heard
+- After a tempo map or Sync, a later tempo change pulled the other microphones away
+- Match Tempo changed the pitch of items with "Preserve pitch" off and left the other takes at the old speed
+
+Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 runtime. Full list: CHANGELOG.md in the repository.]]></changelog>
+        <source platform="darwin-arm64" file="reaper_reabeat-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/reaper_reabeat-arm64.dylib</source>
+        <source platform="darwin-arm64" file="libreabeat_onnxruntime-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/libonnxruntime-macOS-arm64.dylib</source>
+        <source platform="darwin64" file="reaper_reabeat-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/reaper_reabeat-x86_64.dylib</source>
+        <source platform="darwin64" file="libreabeat_onnxruntime-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/libonnxruntime-macOS-x86_64.dylib</source>
+        <source platform="win64" file="reaper_reabeat-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/reaper_reabeat-x64.dll</source>
+        <source platform="win64" file="reabeat_onnxruntime-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/onnxruntime.dll</source>
+        <source platform="linux64" file="reaper_reabeat-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/reaper_reabeat-x86_64.so</source>
+        <source platform="linux64" file="libreabeat_onnxruntime-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/libonnxruntime.so.1-Linux-x86_64</source>
+        <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/reaper_reabeat-aarch64.so</source>
+        <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.9/libonnxruntime.so.1-Linux-aarch64</source>
+      </version>
     </reapack>
   </category>
   <category name="Toolbar Icons">
