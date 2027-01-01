@@ -101,7 +101,8 @@ std::vector<std::string> SavedResults::encode(const SavedResult& r)
         addNumbers(lines, "AUTOBARS", r.autoDownbeats);
     addText(lines, "NAME", r.name);
     addText(lines, "WARNING", d.warning);
-    const float top = d.peaks.empty() ? 0.0f : *std::max_element(d.peaks.begin(), d.peaks.end());
+    addText(lines, "PEAKSOF", r.peaksOf);
+    const float top = d.peaks.empty() || !r.peaksOf.empty() ? 0.0f : *std::max_element(d.peaks.begin(), d.peaks.end());
     if (top > 0)
     {
         // The square root keeps the quiet places apart
@@ -133,10 +134,10 @@ bool SavedResults::decode(const std::vector<std::string>& lines, SavedResult& ou
         std::string tag;
         if (!(in >> tag))
             continue;
-        if (tag == "WARNING" || tag == "NAME")
+        if (tag == "WARNING" || tag == "NAME" || tag == "PEAKSOF")
         {
             const auto text = line.substr(std::min(line.size(), line.find(tag) + tag.size() + 1));
-            (tag == "NAME" ? r.name : d.warning) = text;
+            (tag == "NAME" ? r.name : tag == "WARNING" ? d.warning : r.peaksOf) = text;
         }
         else if (tag == "PEAKS")
         {

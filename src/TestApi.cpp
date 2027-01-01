@@ -1,6 +1,7 @@
 #include "TestApi.h"
 #include "ActionRunner.h"
 #include "BeatDetector.h"
+#include "Companions.h"
 #include "ModelManager.h"
 #include "OrtRuntime.h"
 
@@ -190,7 +191,13 @@ int apply(MediaItem* item, const char* specText)
             ref.data = refData->second;
     }
 
+    const auto windows = Companions::setTempoSource([](MediaItem* i)
+    {
+        const auto found = g_results.find(ReaperActions::itemKey(i, GetActiveTake(i)));
+        return found == g_results.end() ? 0.0 : found->second.tempo;
+    });
     const auto result = run(item, take, stored->second, o, ref.item ? &ref : nullptr);
+    Companions::setTempoSource(windows);
     g_status = result.message;
     if (result.count > 0)
         return result.count;

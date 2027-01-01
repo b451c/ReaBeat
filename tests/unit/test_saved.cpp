@@ -74,6 +74,14 @@ TEST(saved_decimal_comma, "Saved results: a system with a decimal comma writes a
             break;
     SavedResult back;
     CHECK(SavedResults::encode(r) == lines);
+    {
+        SavedResult piece = r, loaded;
+        piece.peaksOf = "{1}{2}";
+        const auto shorter = SavedResults::encode(piece);
+        CHECK(std::none_of(shorter.begin(), shorter.end(), [](const std::string& l) { return l.rfind("PEAKS ", 0) == 0; }));
+        CHECK(SavedResults::decode(shorter, loaded) && loaded.peaksOf == "{1}{2}" && loaded.detection.peaks.empty()
+              && loaded.detection.beats == r.detection.beats);
+    }
     CHECK(SavedResults::decode(lines, back) && back.detection.beats == r.detection.beats);
     std::setlocale(LC_ALL, "C");
 }

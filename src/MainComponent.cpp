@@ -428,39 +428,26 @@ MainComponent::MainComponent()
     // file from 0), so srcTime maps to REAPER srcpos with no takeOffset term.
     waveformView.onMarkerAdd = [this](float srcTime)
     {
-        if (!currentItemValid()) return;
-        auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
-        auto* item = static_cast<MediaItem*>(currentItem_.item);
-        double src = static_cast<double>(srcTime);
-        double dst = ReaperActions::interpolateDst(take, src);
-        const bool ok = ReaperActions::addOneStretchMarker(take, item, src, dst) >= 0;
-        lastStretchMarkerCount_ = -1;
-        setStatus(ok ? "Stretch marker added" : "Could not add a stretch marker here",
-                  ok ? Colors::success : Colors::error);
+        const auto src = static_cast<double>(srcTime);
+        editMarker([src](MediaItem* item, MediaItem_Take* take, const std::vector<MediaItem*>& companions)
+                   { return ReaperActions::addOneStretchMarker(take, item, src, ReaperActions::interpolateDst(take, src), companions) >= 0; },
+                   "Stretch marker added", "Could not add a stretch marker here");
     };
 
     waveformView.onMarkerMove = [this](float oldSrc, float newSrc)
     {
-        if (!currentItemValid()) return;
-        auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
-        auto* item = static_cast<MediaItem*>(currentItem_.item);
-        const bool ok = ReaperActions::moveOneStretchMarker(take, item,
-            static_cast<double>(oldSrc), static_cast<double>(newSrc));
-        lastStretchMarkerCount_ = -1;
-        setStatus(ok ? "Stretch marker moved" : "Could not move the stretch marker",
-                  ok ? Colors::success : Colors::error);
+        const auto from = static_cast<double>(oldSrc), to = static_cast<double>(newSrc);
+        editMarker([from, to](MediaItem* item, MediaItem_Take* take, const std::vector<MediaItem*>& companions)
+                   { return ReaperActions::moveOneStretchMarker(take, item, from, to, companions); },
+                   "Stretch marker moved", "Could not move the stretch marker");
     };
 
     waveformView.onMarkerDelete = [this](float srcTime)
     {
-        if (!currentItemValid()) return;
-        auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
-        auto* item = static_cast<MediaItem*>(currentItem_.item);
-        const bool ok = ReaperActions::deleteOneStretchMarker(take, item,
-            static_cast<double>(srcTime));
-        lastStretchMarkerCount_ = -1;
-        setStatus(ok ? "Stretch marker deleted" : "Could not delete the stretch marker",
-                  ok ? Colors::success : Colors::error);
+        const auto src = static_cast<double>(srcTime);
+        editMarker([src](MediaItem* item, MediaItem_Take* take, const std::vector<MediaItem*>& companions)
+                   { return ReaperActions::deleteOneStretchMarker(take, item, src, companions); },
+                   "Stretch marker deleted", "Could not delete the stretch marker");
     };
 
     // Progress
@@ -673,6 +660,14 @@ MainComponent::MainComponent()
         return results;
     });
 
+    Companions::setTempoSource([this](MediaItem* item) -> double
+    {
+        const auto key = ReaperActions::itemKey(item, GetActiveTake(item));
+        if (detected_ && key == currentItem_.guid) return detection_.tempo;
+        const auto it = cache_.find(key);
+        return it == cache_.end() ? 0.0 : it->second.tempo;
+    });
+
     // Clicking a button, list or slider must not steal the keyboard: Space
     // would press the button again instead of play/stop, and Enter would open
     // the list instead of Apply. Focus stays here; keyPressed() handles it.
@@ -713,6 +708,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     SavedResults::setSource({});
+    Companions::setTempoSource({});
     tooltipWindow_.reset();
     stopTimer();
     if (detectionThread_)
@@ -1394,6 +1390,60 @@ static std::string fileName(const std::string& path)
     return lastSlash != std::string::npos ? path.substr(lastSlash + 1) : path;
 }
 
+void MainComponent::editMarker(const std::function<bool(MediaItem*, MediaItem_Take*, const std::vector<MediaItem*>&)>& edit,
+                               const char* done, const char* failed)
+{
+    if (!currentItemValid()) return;
+    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+    auto* item = static_cast<MediaItem*>(currentItem_.item);
+    lastStretchMarkerCount_ = -1;   // read them again, also when nothing was changed
+    const auto companions = Companions::inStep(item, take, Companions::of(item));
+    if (const auto problem = Companions::problem(companions); !problem.empty())
+    {
+        setStatus(problem, Colors::warning);
+        return;
+    }
+    const bool ok = edit(item, take, companions);
+    setStatus(!ok ? juce::String(failed) : companions.empty() ? juce::String(done)
+                  : juce::String(done) + " in " + juce::String(static_cast<int>(companions.size()) + 1) + " items",
+              ok ? Colors::success : Colors::error);
+}
+
+// With several items selected the window stays with the one it shows: the others were added to
+// get the same changes. A click on another track of a group shows the item there. Else an item
+// whose beats are known goes first
+MediaItem* MainComponent::itemToShow()
+{
+    const int n = CountSelectedMediaItems(nullptr);
+    auto* touched = GetLastTouchedTrack();
+    const bool clicked = n == selectedCount_ && touched != touchedTrack_;
+    selectedCount_ = n;
+    touchedTrack_ = touched;
+    if (n < 2)
+        return n == 1 ? GetSelectedMediaItem(nullptr, 0) : nullptr;
+
+    const bool grouping = GetToggleCommandState(1156) != 0;
+    MediaItem *current = nullptr, *known = nullptr, *onTouched = nullptr, *audio = nullptr;
+    for (int i = 0; i < n; ++i)
+    {
+        auto* item = GetSelectedMediaItem(nullptr, i);
+        auto* take = item ? GetActiveTake(item) : nullptr;
+        if (!take || TakeIsMIDI(take)) continue;
+        if (item == currentItem_.item) current = item;
+        if (!audio) audio = item;
+        if (!onTouched && grouping && GetMediaItem_Track(item) == touched && GetMediaItemInfo_Value(item, "I_GROUPID") != 0)
+            onTouched = item;
+    }
+    if (current)
+        return clicked && onTouched && GetMediaItem_Track(current) != touched
+            && GetMediaItemInfo_Value(onTouched, "I_GROUPID") == GetMediaItemInfo_Value(current, "I_GROUPID") ? onTouched : current;
+    for (int i = 0; !known && i < n; ++i)
+        if (auto* item = GetSelectedMediaItem(nullptr, i); auto* take = item ? GetActiveTake(item) : nullptr)
+            if (const auto key = ReaperActions::itemKey(item, take); cache_.count(key) != 0 || SavedResults::find(key))
+                known = item;
+    return known ? known : onTouched ? onTouched : audio ? audio : GetSelectedMediaItem(nullptr, 0);
+}
+
 void MainComponent::updateSelectedItem()
 {
     if (!CountSelectedMediaItems || !GetSelectedMediaItem)
@@ -1419,7 +1469,7 @@ void MainComponent::updateSelectedItem()
     if (currentItem_.item && !currentItemValid())
         clearCurrentItem();
 
-    auto* item = CountSelectedMediaItems(nullptr) > 0 ? GetSelectedMediaItem(nullptr, 0) : nullptr;
+    auto* item = itemToShow();
     auto* take = item ? GetActiveTake(item) : nullptr;
     if (!take)
     {
@@ -1685,13 +1735,16 @@ bool MainComponent::takeResultOfSameRecording()
 // What came with a project that was opened. Newer results of this session win
 void MainComponent::importSavedResults()
 {
-    const auto loaded = SavedResults::takeLoaded();
+    std::set<std::string> inOthers;
+    const auto loaded = SavedResults::takeLoaded(inOthers);
     if (loaded.empty()) return;
+    updateSelectedItem();   // the item of the project that was closed: its edits are not those of the file
     for (const auto& [guid, saved] : loaded)
-        if (cache_.count(guid) == 0 && !(detected_ && guid == currentItem_.guid))
+        if (inOthers.count(guid) == 0 || (cache_.count(guid) == 0 && !(detected_ && guid == currentItem_.guid)))
             addSaved(guid, saved);
     if (!currentItem_.item) return;
-    if (!detected_ && !detecting_ && currentItemValid() && showCachedResult())
+    const bool replaced = loaded.count(currentItem_.guid) != 0 && inOthers.count(currentItem_.guid) == 0;
+    if ((!detected_ || replaced) && !detecting_ && currentItemValid() && showCachedResult())
     {
         refreshDetectButton();
         updateControls();

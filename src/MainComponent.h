@@ -267,6 +267,13 @@ private:
     SavedResult toSaved(const std::string& guid) const;
     void addSaved(const std::string& guid, const SavedResult& saved);
     void importSavedResults();
+    // The selected item the window is about, and how it was found the last time
+    MediaItem* itemToShow();
+    int selectedCount_ = 0;
+    void* touchedTrack_ = nullptr;
+    // Stretch marker edits are for the items recorded with this one too, see Companions::inStep
+    void editMarker(const std::function<bool(MediaItem*, MediaItem_Take*, const std::vector<MediaItem*>&)>& edit,
+                    const char* done, const char* failed);
     bool takeResultOfSameRecording();
     std::vector<std::string> matchRefGuids_;
     std::unordered_map<std::string, std::string> matchRefSelection_; // itemGUID -> refGUID

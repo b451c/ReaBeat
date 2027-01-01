@@ -2,7 +2,6 @@
 #include "ReaperActions.h"
 
 #include <cstring>
-#include <set>
 
 // The project file holds, for every item with a result:
 //   <REABEAT {item GUID}{take GUID}
@@ -13,7 +12,7 @@ namespace
 {
 
 SavedResults::Results g_loaded;     // of the open projects, for a window that is not there yet
-std::set<std::string> g_fresh;      // not yet taken by the window
+std::map<std::string, ReaProject*> g_fresh;     // not yet taken by the window, and the project they came with
 std::function<SavedResults::Results()> g_source;
 
 std::set<std::string> keysOf(ReaProject* project)
@@ -35,14 +34,23 @@ void save(ProjectStateContext* ctx, bool isUndo, project_config_extension_t*)
         return;
     if (g_source)
         for (auto& [key, result] : g_source())
-            g_loaded[key] = std::move(result);
+            if (!g_fresh.count(key))    // else what the window has is from before the project was opened
+                g_loaded[key] = std::move(result);
     if (g_loaded.empty())
         return;
     const auto keys = keysOf(GetCurrentProjectInLoadSave());
-    for (const auto& [key, result] : g_loaded)
+    std::vector<const std::pair<const std::string, SavedResult>*> written;
+    for (auto& entry : g_loaded)
     {
+        auto& [key, result] = entry;
         if (!keys.count(key))
             continue;
+        result.peaksOf.clear();
+        for (const auto* earlier : written)
+            if (!result.detection.peaks.empty() && earlier->second.detection.peaks == result.detection.peaks)
+                result.peaksOf = earlier->first;
+        if (result.peaksOf.empty())
+            written.push_back(&entry);
         ctx->AddLine("<REABEAT %s", key.c_str());
         for (const auto& line : SavedResults::encode(result))
             ctx->AddLine("%s", line.c_str());
@@ -77,8 +85,10 @@ bool load(const char* line, ProjectStateContext* ctx, bool isUndo, project_confi
     SavedResult result;
     if (!isUndo && SavedResults::decode(lines, result))
     {
+        if (const auto earlier = g_loaded.find(result.peaksOf); earlier != g_loaded.end())
+            result.detection.peaks = earlier->second.detection.peaks;
         g_loaded[key] = std::move(result);
-        g_fresh.insert(key);
+        g_fresh[key] = GetCurrentProjectInLoadSave();
     }
     return true;
 }
@@ -101,12 +111,22 @@ const SavedResult* SavedResults::find(const std::string& key)
     return it == g_loaded.end() ? nullptr : &it->second;
 }
 
-SavedResults::Results SavedResults::takeLoaded()
+SavedResults::Results SavedResults::takeLoaded(std::set<std::string>& inOthers)
 {
     Results fresh;
-    for (const auto& key : g_fresh)
+    if (g_fresh.empty())
+        return fresh;
+    std::map<ReaProject*, std::set<std::string>> open;
+    for (int i = 0; auto* project = EnumProjects(i, nullptr, 0); ++i)
+        open[project] = keysOf(project);
+    for (const auto& [key, from] : g_fresh)
         if (const auto it = g_loaded.find(key); it != g_loaded.end())
+        {
             fresh.insert(*it);
+            for (const auto& [project, keys] : open)
+                if (project != from && keys.count(key))
+                    inOthers.insert(key);
+        }
     g_fresh.clear();
     return fresh;
 }

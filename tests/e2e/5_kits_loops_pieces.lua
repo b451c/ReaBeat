@@ -1,0 +1,150 @@
+-- (5) Items that are changed together, in the less simple cases: looped microphones, crossfaded pieces, programmed MIDI in
+-- the same selection, shared MIDI, loops of other tempos, two kits in one selection, items that begin before the analysed one.
+local r = reaper
+return function(T)
+  local function song(name, bpm, first, n, tail)
+    local step = 60 / bpm; local b, d = T.beats(first, step, n, 4); local len = first + n * step + (tail or 0.5)
+    return T.wav(name, b, len), b, d, len
+  end
+  local function says(tag, text, no) T.check("5 " .. tag .. ": the status says " .. (no and "nothing of it" or "so"), (T.status():find(text, 1, true) ~= nil) ~= (no == true), T.status()) end
+  local function bars(item, d) return T.max_dev(d, function(x) return T.bar_distance(T.heard(item, x)) end) end
+  local function grouping() if r.GetToggleCommandState(1156) ~= 1 then r.Main_OnCommand(1156, 0) end end
+  local function group(id, ...) grouping(); for _, i in ipairs({ ... }) do r.SetMediaItemInfo_Value(i, "I_GROUPID", id) end end
+  local function pick(...) for _, i in ipairs({ ... }) do r.SetMediaItemSelected(i, true) end end
+  local function midi(times, from, to)
+    r.InsertTrackAtIndex(r.CountTracks(0), false)
+    local m = r.CreateNewMIDIItemInProj(r.GetTrack(0, r.CountTracks(0) - 1), from, to, false); local tk = r.GetActiveTake(m)
+    for _, x in ipairs(times) do local q = r.MIDI_GetPPQPosFromProjTime(tk, x); r.MIDI_InsertNote(tk, false, false, q, q + 40, 0, 40, 99, true) end
+    r.MIDI_Sort(tk); return m
+  end
+  local function notes(m)
+    local tk, t = r.GetActiveTake(m), {}
+    for i = 0, ({ r.MIDI_CountEvts(tk) })[2] - 1 do
+      t[#t + 1] = r.MIDI_GetProjTimeFromPPQPos(tk, ({ r.MIDI_GetNote(tk, i) })[4])
+    end
+    return t
+  end
+  local function worst(a, b) local w = #a == #b and 0 or 1e9; for i = 1, math.min(#a, #b) do w = math.max(w, math.abs(a[i] - b[i])) end return w end
+
+  do -- a looped groove on two microphones
+    local b, d = {}, {}
+    for i = 0, 15 do b[#b + 1] = i * 0.6 + (i > 0 and (i % 3 - 1) * 0.02 or 0); if i % 4 == 0 then d[#d + 1] = b[#b] end end
+    local f, f2 = T.wav("groove", b, 9.6), T.wav("groove2", b, 9.6)
+    for _, q in ipairs({ "straight", "grid" }) do
+      local a, c = T.open({ tempo = 104, items = { { file = f, len = 38.4 }, { file = f2, len = 38.4 } } }); T.set(a, b, d, 100)
+      r.SetMediaItemInfo_Value(a, "B_LOOPSRC", 1); r.SetMediaItemInfo_Value(c, "B_LOOPSRC", 1); group(3, a, c)
+      T.apply(a, "action=stretch;quantize=" .. q)
+      local w = 0; for pass = 0, 3 do for _, x in ipairs(b) do w = math.max(w, math.abs(T.heard(a, x + pass * 9.6) - T.heard(c, x + pass * 9.6))) end end
+      T.near("5 looped microphones, " .. q .. ": together in every pass", w, 0, 0.001)
+    end
+  end
+
+  do -- programmed MIDI selected with the recording is not played with it; the same MIDI played along is
+    local b, d, t = {}, {}, 0.5
+    for i = 0, 47 do b[#b + 1] = t; if i % 4 == 0 then d[#d + 1] = t end; t = t + 60 / (103 + 6 * math.sin(i / 4)) end
+    local f = T.wav("hand5", b, t + 0.5)
+    for _, spec in ipairs({ "match;align=0", "stretch;quantize=straight" }) do
+      local a = T.open({ tempo = 120, items = { { file = f, len = t + 0.5 } } }); T.set(a, b, d, 103)
+      local grid = {}; for i = 0, 39 do grid[#grid + 1] = i * 0.5 end
+      local programmed, played = midi(grid, 0, 20), midi(b, 0, t + 0.5); pick(a, programmed, played)
+      T.apply(a, "action=" .. spec)
+      T.near("5 programmed MIDI in the selection stays, " .. spec, worst(notes(programmed), grid), 0, 0.002)
+      local want = {}; for i, x in ipairs(b) do want[i] = T.heard(a, x) end
+      T.near("5 played MIDI in the selection goes along, " .. spec, worst(notes(played), want), 0, 0.002)
+    end
+    for _, mode in ipairs({ "auto", "grid" }) do
+      local a = T.open({ tempo = 120, items = { { file = f, len = t + 0.5 } } }); T.set(a, b, d, 103)
+      local m = midi(b, 0, t + 0.5); group(4, a, m); local function between() return r.TimeMap2_timeToQN(0, notes(m)[30]) - r.TimeMap2_timeToQN(0, notes(m)[20]) end; local qn = between()
+      T.apply(a, "action=tempomap;tempomode=beats;midi=" .. mode)
+      if mode == "auto" then T.near("5 grouped MIDI, automatic: as played", worst(notes(m), b), 0, 0.002)
+      else T.near("5 grouped MIDI, follow the grid: as the user asked", between(), qn, 0.001) end
+      T.check("5 its timebase stays as it was", r.GetMediaItemInfo_Value(m, "C_BEATATTACHMODE") == -1)
+    end
+    -- two items that share their notes cannot be as played at both places
+    local a = T.open({ tempo = 120, timebase = 1, items = { { file = f, len = t + 0.5 } } }); T.set(a, b, d, 103)
+    local m = midi({ b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9] }, 0, 5.5)
+    r.SelectAllMediaItems(0, false); r.SetMediaItemSelected(m, true); r.SetEditCurPos(8, false, false); r.SetOnlyTrackSelected(r.GetMediaItem_Track(m))
+    r.Main_OnCommand(40698, 0); r.Main_OnCommand(41072, 0)    -- copy, paste as pooled source data
+    if T.check("5 (shared copy)", r.CountTrackMediaItems(r.GetMediaItem_Track(m)) == 2) ~= false then
+      local function between() return r.TimeMap2_timeToQN(0, notes(m)[9]) - r.TimeMap2_timeToQN(0, notes(m)[5]) end; local q0 = between()
+      T.apply(a, "action=tempomap;tempomode=beats"); T.near("5 shared MIDI stays whole on the grid", between(), q0, 0.001); says("shared MIDI", "MIDI: 2 items on the new grid")
+    end
+  end
+
+  do -- loops of different tempos selected together: each is its own recording
+    local f, b, d, len = song("l100", 100, 0, 16, 0); local f2, b2, d2, len2 = song("l90", 90, 0, 16, 0)
+    local a, c = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f2, len = len2 } } }); T.set(a, b, d, 100); T.set(c, b2, d2, 90); pick(a, c)
+    T.apply(a, "action=match;align=1"); T.near("5 another loop keeps its speed", T.info(c).rate, 1, 1e-9); says("another loop", "1 more selected item was not changed")
+    T.apply(c, "action=match;align=1"); T.near("5 and gets its own", T.info(c).rate, 120 / 90, 1e-6); T.near("5 the first one is left alone", T.info(a).rate, 1.2, 1e-6)
+  end
+
+  do -- pieces with crossfades: as long as before in music
+    local f, b, d, len = song("fades", 126, 0, 64, 0); local q, x = len / 4, 0.04
+    for _, project in ipairs({ 120, 134 }) do
+      local p = { T.open({ tempo = project, items = { { file = f, len = q + x }, { file = f, pos = q, offs = q, len = q + x }, { file = f, pos = 2 * q, offs = 2 * q, len = q + x }, { file = f, pos = 3 * q, offs = 3 * q, len = q } } }) }
+      for i = 2, 4 do r.MoveMediaItemToTrack(p[i], r.GetMediaItem_Track(p[1])) end
+      pick(table.unpack(p)); T.set(p[1], b, d, 126); T.apply(p[1], "action=match;align=1")
+      for i = 1, 3 do T.near("5 crossfade " .. i .. " at " .. project, T.info(p[i]).pos + T.info(p[i]).len - T.info(p[i + 1]).pos, x * 126 / project, 1e-4) end
+    end
+  end
+
+  do -- two kits in one selection, Sync: each microphone once, with its own kit
+    local f, b, d, len = song("kitA", 100, 0.5, 40); local g, b2, d2, len2 = song("kitB", 104, 0.7, 40)
+    local a1, a2, c1, c2 = T.open({ tempo = 120, items = { { file = f, len = len }, { file = T.wav("kitA2", b, len), len = len }, { file = g, pos = 1, len = len2 }, { file = T.wav("kitB2", b2, len2), pos = 1, len = len2 } } })
+    T.set(a1, b, d, 100); T.set(c1, b2, d2, 104); pick(a1, a2, c1, c2)
+    T.apply(c1, "action=sync;ref=" .. T.guid(a1)); says("two kits", "4 items now follow"); says("two kits", "stayed as", true)
+    T.near("5 two kits: the reference", T.max_dev(b, function(x) return T.heard(a1, x) - T.heard(a2, x) end), 0, 0.0005)
+    T.near("5 two kits: the other", T.max_dev(b2, function(x) return T.heard(c1, x) - T.heard(c2, x) end), 0, 0.0005)
+    a1, a2, c1 = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f, len = len }, { file = g, len = len } } })
+    T.set(a1, b, d, 100); T.set(c1, b2, d2, 104); group(1, a1, a2); T.apply(c1, "action=sync;ref=" .. T.guid(a1)); says("as long as the other one, but changed", "stayed as", true)
+  end
+
+  do -- one microphone began earlier: nothing of it is cut when there is another bar to go to
+    local f, b, d, len = song("late", 100, 0.1, 40); local eb = {}; for i, x in ipairs(b) do eb[i] = x + 0.9 end; local e = T.wav("early", eb, len + 0.9)
+    local a, c = T.open({ tempo = 97, items = { { file = f, pos = 1.0, len = len }, { file = e, pos = 0.1, len = len + 0.9 } } }); T.set(a, b, d, 100); group(2, a, c)
+    T.apply(a, "action=match;align=1")
+    T.check("5 earlier microphone keeps its start", T.info(c).offs == 0 and T.info(c).pos >= 0, string.format("offs %.3f pos %.3f", T.info(c).offs, T.info(c).pos))
+    T.near("5 and is in time", T.max_dev(b, function(x) return T.heard(a, x) - T.heard(c, x + 0.9) end), 0, 0.0005); T.near("5 on the bars", bars(a, d), 0, 0.001)
+    -- where the item has to stay, the status says what is lost, and the markers the other one had stay right
+    a, c = T.open({ tempo = 100, items = { { file = f, pos = 1.0, len = len }, { file = e, pos = 0.1, len = len + 0.9 } } }); T.set(a, b, d, 100); group(2, a, c)
+    local tk = r.GetActiveTake(c); for _, x in ipairs({ 1, 11, 21 }) do r.SetTakeStretchMarker(tk, -1, eb[x] + 0.05, eb[x]) end
+    local was = T.heard(c, eb[15]) - T.heard(a, b[15]); T.apply(a, "action=match;align=0;target=80")
+    T.near("5 own markers of a microphone go along", T.heard(c, eb[15]) - T.heard(a, b[15]), was * 100 / 80, 0.001)
+  end
+
+  do -- markers with the same number
+    local loop = song("bar5", 120, 0, 4, 0); local f, b, d, len = song("rec5", 100, 0.5, 24)
+    local a = T.open({ tempo = 120, timebase = 1, items = { { file = f, pos = 1.234, len = len }, { file = loop, pos = 16, len = 2 } } }); T.set(a, b, d, 100)
+    r.AddProjectMarker2(0, false, 8, 0, "one", 3, 0); r.AddProjectMarker2(0, false, 24, 0, "two", 3, 0); r.AddProjectMarker2(0, true, 8, 24, "area", 3, 0)
+    T.apply(a, "action=setsession"); local at = {}
+    for i = 0, 5 do local ok, isr, p, e, name = r.EnumProjectMarkers(i); if ok > 0 then at[name] = { p, e } end end
+    T.near("5 first marker 3", at.one and at.one[1] or 0, 9.6, 1e-6); T.near("5 second marker 3", at.two and at.two[1] or 0, 28.8, 1e-6)
+    T.check("5 region 3", at.area and math.abs(at.area[1] - 9.6) < 1e-6 and math.abs(at.area[2] - 28.8) < 1e-6)
+  end
+
+  do -- click track: a long track name below, and the click of one piece of a cut song
+    local f, b, d, len = song("c5", 100, 0, 32, 0)
+    for _, n in ipairs({ 200, 5000 }) do
+      local a = T.open({ tempo = 100, items = { { file = f, len = len }, { file = f, len = len } } }); T.set(a, b, d, 100)
+      r.GetSetMediaTrackInfo_String(r.GetTrack(0, 1), "P_NAME", ("x"):rep(n), true)
+      T.check("5 name of " .. n .. " letters below", T.apply(a, "action=click") == 32 and r.CountTracks(0) == 3, T.status())
+    end
+    local a = T.open({ tempo = 100, items = { { file = f, len = len } } }); T.set(a, b, d, 100); T.apply(a, "action=click")
+    local second = r.SplitMediaItem(a, 9.6); T.set(second, b, d, 100); T.apply(second, "action=click")
+    local all, t = {}, r.GetTrack(0, 1); for i = 0, r.CountTrackMediaItems(t) - 1 do for _, x in ipairs(notes(r.GetTrackMediaItem(t, i))) do all[#all + 1] = x end end
+    table.sort(all); T.near("5 clicks of both pieces, none twice", worst(all, b), 0, 0.002)
+  end
+
+  do -- an automation point exactly on the joint of two pieces, both ways
+    local f, b, d, len = song("joint", 120, 0, 32, 0)
+    for _, project in ipairs({ 133, 127, 109 }) do
+      local p1, p2 = T.open({ tempo = project, items = { { file = f, len = len / 2 }, { file = f, pos = len / 2, offs = len / 2, len = len / 2 } } }); r.MoveMediaItemToTrack(p2, r.GetMediaItem_Track(p1)); pick(p1, p2); T.set(p1, b, d, 120)
+      local track = r.GetMediaItem_Track(p1); r.SetOnlyTrackSelected(track); r.Main_OnCommand(40406, 0); local env = r.GetTrackEnvelopeByName(track, "Volume")
+      if r.GetToggleCommandState(40070) ~= 1 then r.Main_OnCommand(40070, 0) end
+      r.DeleteEnvelopePointRange(env, -1, 1e6); for _, x in ipairs({ 3, len / 2, 12 }) do r.InsertEnvelopePoint(env, x, 0.5, 0, 0, false, true) end; r.Envelope_SortPoints(env)
+      T.apply(p1, "action=match;align=1"); local at = {}
+      for i = 0, r.CountEnvelopePoints(env) - 1 do local x = ({ r.GetEnvelopePoint(env, i) })[2]; if x > 0 then at[#at + 1] = x end end
+      T.near("5 point on the joint at " .. project, worst(at, { 3 * 120 / project, len / 2 * 120 / project, 12 * 120 / project }), 0, 0.001)
+    end
+  end
+end

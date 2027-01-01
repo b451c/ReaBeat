@@ -33,7 +33,8 @@ struct MidiChange
     double to = std::numeric_limits<double>::infinity();    // ... to here
     // What is behind has its old grid again, and stays where it is
     bool keepsBehind = false;
-    std::vector<MediaItem*> withAudio;  // these stay with the recording in any case
+    // Grouped with the recording: they stay with it, unless the user picked "follow the grid"
+    std::vector<MediaItem*> withAudio;
     // Audio loops that are cut to the old tempo and lie on its grid follow as REAPER lets them
     // (timebase beats). Only for a new project tempo: a tempo map never stretches audio
     bool withLoops = false;
@@ -48,6 +49,12 @@ public:
     explicit MidiTiming(const std::vector<MediaItem*>& items);
     // warp: where a time goes (default: it stays)
     void restore(const std::function<double(double)>& warp = {});
+
+    // Notes that are looped or shared with other items sound at several places: they cannot get
+    // a time of their own. Removes such MIDI from the list and returns how many there were
+    static int dropFixed(std::vector<MediaItem*>& items);
+    // The notes are where the beats of the recording are (project time), not on the project grid
+    static bool playedWith(MediaItem* item, const std::vector<double>& beats);
 
 private:
     struct Event { double time; char flag; std::vector<char> message; };

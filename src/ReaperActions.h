@@ -68,6 +68,7 @@ public:
         bool* unstretched = nullptr;    // gets whether older markers that moved something were removed
         double* cutOff = nullptr;   // gets how much of its end had no room before the next item
         std::vector<MediaItem*> companions;     // get the same timing, see Companions.h
+        double* companionLost = nullptr;        // gets the most that one of them lost for want of room
     };
 
     // Replace the take's stretch markers with markers at the detected beats.
@@ -90,6 +91,7 @@ public:
     {
         std::optional<int> bar;     // that of the first downbeat, as REAPER's ruler shows it
         double off = 0;             // or how far the first downbeat is from a bar line, in seconds
+        double lost = 0;            // the most that one of the companions lost for want of room
     };
     static bool matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
                            double bpm, double targetQuarterBpm, bool alignDownbeat,
@@ -102,7 +104,8 @@ public:
                                MediaItem_Take* take, MediaItem* item, const BeatData& data,
                                double bpm, MidiResult& midi,
                                const std::vector<MediaItem*>& refCompanions = {},
-                               const std::vector<MediaItem*>& companions = {}, int* laterBar = nullptr);
+                               const std::vector<MediaItem*>& companions = {}, int* laterBar = nullptr,
+                               double* companionLost = nullptr);
 
     // Track below the item's track with one MIDI note per beat. A click track that is there
     // already is used again: its instrument stays, notes at the place of the item are replaced.
@@ -116,6 +119,12 @@ public:
     static bool setSessionTempo(double quarterBpm, MediaItem_Take* take, MediaItem* item,
                                 const BeatData& data, MidiResult& midi);
     static bool hasTempoMap();
+
+    // Seconds between the first downbeat the item plays and the nearest bar line
+    static double firstDownbeatOff(MediaItem_Take* take, MediaItem* item, const BeatData& data);
+
+    // Project times of the beats the item plays
+    static std::vector<double> beatTimes(MediaItem_Take* take, MediaItem* item, const BeatData& data);
 
     // Project tempo from the project settings (does not reflect a tempo map).
     static double getProjectBpm();
@@ -132,18 +141,19 @@ public:
     static bool followsProject(MediaItem_Take* take, MediaItem* item, const BeatData& data, double bpm);
 
     // --- Single stretch marker operations (marker edit mode) ---
+    // companions: those whose markers are the same, see Companions::inStep
 
     // Add one stretch marker. Returns REAPER marker index, or -1 on failure.
     static int addOneStretchMarker(MediaItem_Take* take, MediaItem* item,
-                                    double src, double dst);
+                                    double src, double dst, const std::vector<MediaItem*>& companions = {});
 
     // Move one stretch marker by source position. Returns true on success.
     static bool moveOneStretchMarker(MediaItem_Take* take, MediaItem* item,
-                                      double oldSrc, double newSrc);
+                                      double oldSrc, double newSrc, const std::vector<MediaItem*>& companions = {});
 
     // Delete one stretch marker by source position. Returns true on success.
     static bool deleteOneStretchMarker(MediaItem_Take* take, MediaItem* item,
-                                        double src);
+                                        double src, const std::vector<MediaItem*>& companions = {});
 
     // Compute REAPER's marker pos (item-relative, see insertStretchMarkers)
     // for a new marker by interpolating adjacent markers.
@@ -151,7 +161,9 @@ public:
 
     // Lets the item end at the same place of its source as before its timing was changed, or
     // at the next item of its track. Returns the seconds there was no room for.
-    static double keepEnd(MediaItem_Take* take, MediaItem* item, double sourceEnd);
+    // together: pieces that change with it, a crossfade into one of them stays.
+    static double keepEnd(MediaItem_Take* take, MediaItem* item, double sourceEnd,
+                          const std::vector<MediaItem*>& together = {});
 
     // The part of its source file the item plays (of a looped item the first pass).
     static SourceRange audibleSource(MediaItem_Take* take, MediaItem* item);

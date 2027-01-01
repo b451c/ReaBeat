@@ -627,7 +627,8 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
 
 <h2 id="recorded-together">Drums and Other Recordings with Several Microphones</h2>
 
-<p>Items that were recorded together have to stay together. Group them in REAPER (<kbd>G</kbd>) or select them all, then detect the beats in one of them, best the one with the clearest attacks. Match Tempo, Insert Stretch Markers and Sync to reference give every item of the group that plays at the same time exactly the same change, so the microphones stay in phase with each other. MIDI that belongs to the group goes along.</p>
+<p>Items that were recorded together have to stay together. Group them in REAPER (<kbd>G</kbd>) or select them all, then detect the beats in one of them, best the one with the clearest attacks. Match Tempo, Insert Stretch Markers and Sync to reference give every item of the group that plays at the same time exactly the same change, so the microphones stay in phase with each other. MIDI in the group goes along. MIDI that is only selected goes along if its notes were played with the recording; a part programmed on the grid stays there.</p>
+<p>The window stays with the item you detected while you select the others. In a group, click an item on another track to see and detect that one. A selected loop that was detected at another tempo counts as another recording and is left alone.</p>
 
 <p>The line with the file name shows how many items come along ("kick.wav (3:12) + 7 items"), and so does the status line after Apply. Groups count only while item grouping is switched on in REAPER (Options menu). If one item of the group is locked or reversed, nothing is changed and the status line names the reason.</p>
 
@@ -657,7 +658,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
 <h2 id="marker-mode">Marker Edit Mode</h2>
 <div class="modes"><span class="mode mode-marker">MARKERS MODE</span></div>
 
-<p>After you click Apply with stretch markers (or multi-track sync), the waveform switches to <strong>marker edit mode</strong>. The switch in its top-right corner changes from "BEATS" to "MARKERS". Click <strong>BEATS</strong> there to go back to the detected beats, for example to correct one and Apply again, and <strong>MARKERS</strong> to return.</p>
+<p>After you click Apply with stretch markers (or multi-track sync), the waveform switches to <strong>marker edit mode</strong>. The switch in its top-right corner changes from "BEATS" to "MARKERS". Click <strong>BEATS</strong> there to go back to the detected beats, for example to correct one and Apply again, and <strong>MARKERS</strong> to return. An edit here is made in all items of the group that have the same markers; the status line says in how many.</p>
 
 <p>In this mode, every edit goes directly to the REAPER API. Each operation is wrapped in an undo block, so <kbd>Cmd</kbd>+<kbd>Z</kbd> uses REAPER's undo system (not the internal beat undo stack). The original neural beat positions remain visible as dim gray reference lines behind the gold marker lines.</p>
 

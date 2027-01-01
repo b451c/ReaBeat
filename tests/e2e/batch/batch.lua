@@ -263,6 +263,7 @@ local function song(id, file, title)
     local x, text = T.info(it), T.status()
     local off, bar = first_bar(it)
     local tail = text:match("^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)(.*)$")
+    if tail then tail = tail:gsub("^, counted as [%d.]+ BPM, not [%d.]+", "") end  -- a fast song in half time
     local said = tail and tonumber(tail:match("^, first downbeat on bar (%-?%d+)$"))
     row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len, string.format("%.6f", off), bar, said or "")
     if tail then

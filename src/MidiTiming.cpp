@@ -20,13 +20,15 @@ struct RawEvent { double ppq; char flag; std::vector<char> message; };
 std::vector<RawEvent> readEvents(MediaItem_Take* take)
 {
     std::vector<char> buf(1 << 16);
-    int size = 0;
+    int size = 0, notes = 0, controllers = 0, texts = 0;
+    // A take whose .mid file is missing has none: no larger buffer will help
+    const bool any = MIDI_CountEvts(take, &notes, &controllers, &texts) > 0;
     for (;;)
     {
         size = static_cast<int>(buf.size());
         if (MIDI_GetAllEvts(take, buf.data(), &size) && size < static_cast<int>(buf.size()))
             break;
-        if (buf.size() >= (1u << 28))
+        if (!any || buf.size() >= (1u << 28))
             return {};
         buf.resize(buf.size() * 4);
     }
@@ -87,9 +89,11 @@ bool isLooped(MediaItem* item, MediaItem_Take* take)
     return !events.empty() && MIDI_GetProjTimeFromPPQPos(take, events.back().ppq) < itemEnd(item) - 0.010;
 }
 
-// Items of one pool share their notes. Empty: cannot tell.
-std::string poolOf(MediaItem* item)
+// Takes of one pool share their notes. Empty: cannot tell.
+std::string poolOf(MediaItem* item, MediaItem_Take* take)
 {
+    char guid[64] = {};
+    GetSetMediaItemTakeInfo_String(take, "GUID", guid, false);
     std::vector<char> buf(1 << 16);
     for (;;)
     {
@@ -100,8 +104,28 @@ std::string poolOf(MediaItem* item)
         buf.resize(buf.size() * 4);
     }
     const std::string chunk(buf.data());
-    const size_t at = chunk.find("POOLEDEVTS ");
+    const size_t own = guid[0] ? chunk.find(guid) : std::string::npos;
+    const size_t at = own == std::string::npos ? own : chunk.find("POOLEDEVTS ", own);
     return at == std::string::npos ? std::string() : chunk.substr(at + 11, 38);
+}
+
+// How many takes of the project play the notes of each pool
+std::map<std::string, int> poolSizes()
+{
+    std::map<std::string, int> pools;
+    for (int i = 0; i < CountMediaItems(nullptr); ++i)
+        if (auto* item = GetMediaItem(nullptr, i))
+            for (int t = 0; t < CountTakes(item); ++t)
+                if (auto* take = GetTake(item, t); take && TakeIsMIDI(take))
+                    ++pools[poolOf(item, take)];
+    pools.erase(std::string());
+    return pools;
+}
+
+bool isShared(MediaItem* item, MediaItem_Take* take, const std::map<std::string, int>& pools)
+{
+    const auto it = pools.find(poolOf(item, take));
+    return it != pools.end() && it->second > 1;
 }
 
 bool onBeatLine(double time)
@@ -169,7 +193,7 @@ MidiPlan planMidi(const MidiChange& change)
         MediaItem* item;
         MediaItem_Take* take;
         int timebase;               // of the item or its track, -1 = that of the project
-        bool looped;
+        bool looped, shared;
         Evidence evidence;
         MidiFit::Belongs belongs = MidiFit::Belongs::kUnknown;
         bool follows = true;
@@ -187,6 +211,7 @@ MidiPlan planMidi(const MidiChange& change)
     std::map<MediaTrack*, std::vector<Entry>> tracks;
     std::map<MediaTrack*, bool> hasOther;
     bool audioBehind = false;
+    const auto pools = poolSizes();
     const int n = CountMediaItems(nullptr);
     for (int i = 0; i < n; ++i)
     {
@@ -212,7 +237,7 @@ MidiPlan planMidi(const MidiChange& change)
             audioBehind |= change.keepsBehind && itemStart(item) >= change.to - kSame;
             continue;
         }
-        tracks[track].push_back({item, take, static_cast<int>(timebase), isLooped(item, take), {}});
+        tracks[track].push_back({item, take, static_cast<int>(timebase), isLooped(item, take), isShared(item, take, pools), {}});
     }
 
     for (auto& [track, entries] : tracks)
@@ -237,10 +262,11 @@ MidiPlan planMidi(const MidiChange& change)
         for (auto& e : entries)
         {
             const double start = itemStart(e.item), end = itemEnd(e.item);
-            if (std::find(change.withAudio.begin(), change.withAudio.end(), e.item) != change.withAudio.end())
-                e.follows = false;
-            else if (e.timebase >= 0)
+            if (e.timebase >= 0)
                 e.follows = e.timebase != 0;    // set by the user for this very item or track
+            else if (change.mode == MidiMode::kAuto
+                     && std::find(change.withAudio.begin(), change.withAudio.end(), e.item) != change.withAudio.end())
+                e.follows = false;
             else if (e.looped)
                 e.follows = true;
             else if (change.mode != MidiMode::kAuto)
@@ -253,6 +279,11 @@ MidiPlan planMidi(const MidiChange& change)
                         && (projectOnBeats || (onBeatLine(start) && onBeatLine(end))));
             }
 
+            // Its notes cannot be put back where they were (see MidiTiming::dropFixed)
+            const bool cannotKeep = e.looped || e.shared;
+            if (cannotKeep && e.timebase < 0)
+                e.follows = true;
+
             // Another song behind the recording keeps its grid, so its MIDI stays with its
             // audio. A part that goes on from the changed bars without a gap goes with them
             const bool behind = change.keepsBehind && start >= change.to - kSame;
@@ -262,7 +293,7 @@ MidiPlan planMidi(const MidiChange& change)
 
             (e.follows ? plan.follow : plan.keep).push_back(e.item);
             allFollow &= e.follows;
-            if (end > change.from + kSame && !(behind && !e.follows))
+            if (end > change.from + kSame && !(!e.follows && (behind || cannotKeep)))
                 ++(e.follows ? plan.follows : plan.keeps);
             before = &e;
         }
@@ -274,24 +305,13 @@ MidiPlan planMidi(const MidiChange& change)
 
 MidiTiming::MidiTiming(const std::vector<MediaItem*>& items)
 {
-    std::map<std::string, int> pools;
-    if (!items.empty())
-        for (int i = 0; i < CountMediaItems(nullptr); ++i)
-        {
-            auto* item = GetMediaItem(nullptr, i);
-            auto* take = item ? GetActiveTake(item) : nullptr;
-            if (take && TakeIsMIDI(take))
-                ++pools[poolOf(item)];
-        }
+    const auto pools = items.empty() ? std::map<std::string, int>() : poolSizes();
     for (auto* item : items)
     {
-        // Notes that several items share cannot be at a time of their own in each of them
-        const auto pool = poolOf(item);
         for (int i = 0; i < CountTakes(item); ++i)
         {
             auto* take = GetTake(item, i);
-            if (!take || !TakeIsMIDI(take) || (take == GetActiveTake(item) && !pool.empty() && pools[pool] > 1)
-                || isLooped(item, take))
+            if (!take || !TakeIsMIDI(take) || isShared(item, take, pools) || isLooped(item, take))
                 continue;
             Part part{item, take, {}};
             for (auto& e : readEvents(take))
@@ -300,6 +320,26 @@ MidiTiming::MidiTiming(const std::vector<MediaItem*>& items)
                 parts_.push_back(std::move(part));
         }
     }
+}
+
+int MidiTiming::dropFixed(std::vector<MediaItem*>& items)
+{
+    if (std::none_of(items.begin(), items.end(), [](MediaItem* i) { return TakeIsMIDI(GetActiveTake(i)); }))
+        return 0;
+    const auto pools = poolSizes();
+    return static_cast<int>(std::erase_if(items, [&](MediaItem* i)
+    {
+        auto* take = GetActiveTake(i);
+        return TakeIsMIDI(take) && (isLooped(i, take) || isShared(i, take, pools));
+    }));
+}
+
+bool MidiTiming::playedWith(MediaItem* item, const std::vector<double>& beats)
+{
+    Evidence evidence;
+    if (auto* take = GetActiveTake(item))
+        evidence.add(onsets(item, take), beats);
+    return evidence.verdict() == MidiFit::Belongs::kRecording;
 }
 
 void MidiTiming::restore(const std::function<double(double)>& warp)

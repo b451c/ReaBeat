@@ -1,6 +1,7 @@
 #include "ActionRunner.h"
 #include "Companions.h"
 #include "Meter.h"
+#include "MidiTiming.h"
 
 #include <algorithm>
 #include <cmath>
@@ -96,9 +97,11 @@ bool tempoOutOfRange(double bpm)
 }
 
 // What the user should know about the items around: appended to the status
-std::string around(const Overlap& before, const Overlap& after, int leftAlone, int unchanged)
+std::string around(const Overlap& before, const Overlap& after, int leftAlone, int unchanged, int fixedMidi, double lost)
 {
     std::string text;
+    if (lost > 0.030)
+        text += format(", up to %.0f ms of the items beside it had no room", lost * 1000);
     if (after.next > before.next + 0.030)
         text += format(", now runs %.2f s into the next item", after.next);
     if (after.before > before.before + 0.030)
@@ -108,6 +111,9 @@ std::string around(const Overlap& before, const Overlap& after, int leftAlone, i
                        leftAlone == 1 ? "" : "s", leftAlone == 1 ? "it was" : "they were", leftAlone == 1 ? "it" : "them");
     else if (unchanged > 0)
         text += format(". %d more selected item%s not changed", unchanged, unchanged == 1 ? " was" : "s were");
+    if (fixedMidi > 0)
+        text += format(". %d MIDI item%s not changed: looped, or the notes are shared with another item", fixedMidi,
+                       fixedMidi == 1 ? " was" : "s were");
     return text;
 }
 
@@ -193,8 +199,11 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             return fail(Level::kWarning, "Project has a tempo map - use Insert Tempo Map instead");
         if (!ReaperActions::setSessionTempo(quarterBpm, take, item, data, midi))
             return fail(Level::kError, "Could not set the project tempo");
+        const double off = ReaperActions::firstDownbeatOff(take, item, data);
         return {1, Level::kSuccess, format("Project tempo set to %.1f BPM%s", quarterBpm,
-                                                data.timeSigDenom == 8 ? " (quarter notes)" : "") + midiText(midi)
+                                                data.timeSigDenom == 8 ? " (quarter notes)" : "")
+                + (off > 0.030 ? format(", first downbeat %.0f ms off the bar: Match Tempo with Align moves it there", off * 1000) : "")
+                + midiText(midi)
                 + (midi.loops > 0 ? format(". %d audio item%s cut to the old tempo went along", midi.loops, midi.loops == 1 ? "" : "s") : "")};
     }
 
@@ -208,17 +217,37 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
 
     // Recorded together with the item (the other microphones of a drum kit): they get the same
     // timing, all of them or none
-    const auto companions = editsItem ? Companions::of(item, reference ? reference->item : nullptr,
-                                                       options.action == Action::kMatchTempo)
-                                      : std::vector<MediaItem*>();
+    const bool withReference = options.action == Action::kSync && reference && reference->item != item
+        && ReaperActions::isValid(reference->item, reference->take);
+    std::vector<MediaItem*> companions, refCompanions, sameSpan;
+    int fixedMidi = 0;
+    if (editsItem)
+    {
+        auto* except = reference ? reference->item : nullptr;
+        companions = Companions::of(item, except, options.action == Action::kMatchTempo);
+        fixedMidi = Companions::withPlayedMidi(companions, item, except, ReaperActions::beatTimes(take, item, data));
+        sameSpan = Companions::sameSpan(item);
+    }
+    if (withReference)
+    {
+        refCompanions = Companions::of(reference->item, item);
+        fixedMidi += MidiTiming::dropFixed(refCompanions);
+        Companions::share(companions, item, refCompanions, reference->item);
+        for (auto* other : Companions::sameSpan(reference->item))
+            if (std::find(sameSpan.begin(), sameSpan.end(), other) == sameSpan.end())
+                sameSpan.push_back(other);
+    }
     if (auto problem = Companions::problem(companions); !problem.empty())
         return fail(Level::kWarning, std::move(problem));
+    if (auto problem = Companions::problem(refCompanions); !problem.empty())
+        return fail(Level::kWarning, "Reference: " + problem);
     const int together = 1 + static_cast<int>(companions.size());
+    double companionLost = 0;
     auto known = companions;
+    known.insert(known.end(), refCompanions.begin(), refCompanions.end());
     known.push_back(item);
     if (reference)
         known.push_back(reference->item);
-    const auto sameSpan = editsItem ? Companions::sameSpan(item) : std::vector<MediaItem*>();
     const int leftAlone = static_cast<int>(std::count_if(sameSpan.begin(), sameSpan.end(),
         [&](MediaItem* i) { return std::find(known.begin(), known.end(), i) == known.end(); }));
     const Overlap overlapBefore = overlapOf(item);
@@ -247,6 +276,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             if (options.quantize == ReaperActions::kOff || options.strength <= 0)
                 params.unstretched = &unstretched;
             params.companions = companions;
+            params.companionLost = &companionLost;
             // Before the markers move any beat to another part of the project's tempo map
             const double gridBpm = ReaperActions::projectBpmForItem(take, item, data);
             result.count = ReaperActions::insertStretchMarkers(take, item, data, params);
@@ -331,6 +361,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             ReaperActions::Aligned aligned;
             if (!ReaperActions::matchTempo(take, item, data, bpm, target, options.alignDownbeat, &aligned, companions))
                 return fail(Level::kError, "Could not change the item's playback rate");
+            companionLost = aligned.lost;
             result.count = 1;
             result.level = Level::kSuccess;
             result.message = together > 1 ? format("%d items now play at %.1f BPM (rate %.3fx)", together, target, ratio)
@@ -371,13 +402,10 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             if (tempoOutOfRange(gridBpm))
                 return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", gridBpm));
 
-            const auto refCompanions = Companions::of(reference->item, item);
-            if (auto problem = Companions::problem(refCompanions); !problem.empty())
-                return fail(Level::kWarning, "Reference: " + problem);
             int laterBar = 0;
             result.count = ReaperActions::syncToReference(reference->take, reference->item,
                                                           refData, take, item, data, bpm,
-                                                          midi, refCompanions, companions, &laterBar);
+                                                          midi, refCompanions, companions, &laterBar, &companionLost);
             if (result.count <= 0)
                 return fail(Level::kWarning, "Sync failed: no beats inside one of the items");
             result.level = Level::kSuccess;
@@ -405,7 +433,8 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
     }
 
     if (editsItem && result.level == Level::kSuccess)
-        if (const auto text = around(overlapBefore, overlapOf(item), leftAlone, selectedBesides(known)); !text.empty())
+        if (const auto text = around(overlapBefore, overlapOf(item), leftAlone, selectedBesides(known),
+                                     fixedMidi, companionLost); !text.empty())
         {
             result.level = Level::kWarning;
             result.message += text;

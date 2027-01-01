@@ -22,6 +22,11 @@ return function(T)
     T.apply(item, "action=match;align=0;target=72"); T.near("4 a typed BPM is taken as it is", T.info(item).rate, 0.5, 1e-6)
     item = T.open({ tempo = 76, items = { { file = f, pos = 4, len = len } } }); T.set(item, b, d, 144)
     T.apply(item, "action=match;align=0;userBpm=288"); T.near("4 and so is a corrected one", T.info(item).rate, 76 / 288, 1e-6)
+    for _, n in ipairs({ 90, 92, 94, 96 }) do  -- however long it is: the first downbeat begins a bar, not its third beat
+      item = T.open({ tempo = 76, items = { { file = f, pos = 4, len = len } } }); T.set(item, { table.unpack(b, 1, n) }, d, 144)
+      T.apply(item, "action=match;align=1"); T.near("4 slow song, " .. n .. " beats: first downbeat", T.bar_distance(T.heard(item, d[1])), 0, 0.001)
+      T.check("4 and again: nothing to change", T.apply(item, "action=match;align=1") == 0, T.status())
+    end
     -- two takes of it, one heard at 80, the other at 152
     local f1, b1, d1, l1 = song("take1", 80, 0.5, 40); local f2, _, _, l2 = song("take2", 76, 0.8, 40); local b2, d2 = T.beats(0.8, 60 / 152, 80, 8)
     local ref, other = T.open({ tempo = 120, items = { { file = f1, len = l1 }, { file = f2, len = l2 } } }); T.set(ref, b1, d1, 80); T.set(other, b2, d2, 152)
@@ -175,5 +180,7 @@ return function(T)
     for i = 0, 5 do local ok, isr, p, e, name = r.EnumProjectMarkers(i); if ok > 0 and name == "Chorus" then region = { p, e } elseif ok > 0 and name == "take starts" then free = p end end
     T.check("4 region at its bars", region and math.abs(region[1] - 19.2) < 1e-6 and math.abs(region[2] - 38.4) < 1e-6, region and region[1] .. " " .. region[2])
     T.check("4 marker off the grid stays", free and math.abs(free - 3.3) < 1e-6, free); says("loops", "2 audio items cut to the old tempo went along")
+    says("first downbeat", "ms off the bar: Match Tempo with Align moves it there")
+    T.apply(a, "action=match;align=1"); T.near("4 Match Tempo aligns it", bars(a, d), 0, 0.001); T.near("4 and leaves the speed", T.info(a).rate, 1, 1e-9)
   end
 end

@@ -2,12 +2,15 @@
 
 #include "ReaperApi.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
 // Items that were recorded together with the analysed one, such as the other microphones of a
 // drum kit: they are in its REAPER group or selected with it, and play at the same time. What
 // is done to the timing of one has to be done to all of them, or the recording falls apart.
+// MIDI is one of them only when it is grouped: what is merely selected can be programmed to the
+// project grid, see withPlayedMidi.
 namespace Companions
 {
     // except: an item that is not one of them (the reference in Sync).
@@ -15,6 +18,23 @@ namespace Companions
     // copies of a loop beside it. Only for Match, which changes the speed: where the beats of
     // another piece are is not known.
     std::vector<MediaItem*> of(MediaItem* item, const MediaItem* except = nullptr, bool pieces = false);
+
+    // Adds the selected MIDI whose notes were played along with the recording (beats: its beats
+    // in project time), and removes MIDI whose notes cannot be moved (looped or shared with other
+    // items). Returns how many of those there were.
+    int withPlayedMidi(std::vector<MediaItem*>& items, MediaItem* item, const MediaItem* except, const std::vector<double>& beats);
+
+    // Sync with both recordings selected: every item goes along with the one it lies beside
+    void share(std::vector<MediaItem*>& ofA, MediaItem* a, std::vector<MediaItem*>& ofB, MediaItem* b);
+
+    // Those whose stretch markers are the same as the item's: an edit of one marker is for them
+    // too. An item with markers of its own is left alone.
+    std::vector<MediaItem*> inStep(MediaItem* item, MediaItem_Take* take, const std::vector<MediaItem*>& companions);
+
+    // The BPM an item was analysed with, 0 = not known. A selected item with another tempo is
+    // another recording. Returns the source before.
+    using TempoSource = std::function<double(MediaItem*)>;
+    TempoSource setTempoSource(TempoSource source);
 
     // Why one of them cannot be changed, or an empty string
     std::string problem(const std::vector<MediaItem*>& items);
@@ -43,7 +63,12 @@ public:
     // kSpeed: only speed and place changed (Match), every item keeps its own stretch markers.
     // kMarkers: one marker was edited by hand, no item gets longer or shorter
     enum Change { kTiming, kSpeed, kMarkers };
-    void follow(Change change = kTiming);
+    // Returns the longest piece of music, in seconds, that one of the companions lost because it
+    // had no room before the project start or before the next item
+    double follow(Change change = kTiming);
+
+    // How far the first companion begins before the item, at `speed` times the speed
+    double lead(double speed) const;
 
 private:
     struct State;
