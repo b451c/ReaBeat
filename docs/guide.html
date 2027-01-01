@@ -358,13 +358,21 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><strong>Mel spectrogram</strong> &mdash; audio resampled to 22050 Hz, 128-band mel filterbank</li>
   <li><strong>Neural inference</strong> &mdash; ONNX model processes overlapping chunks of audio</li>
   <li><strong>Peak detection</strong> &mdash; separate processing for beat and downbeat heads, positions interpolated between the model's 20 ms frames</li>
-  <li><strong>One beat level</strong> &mdash; passages read in double time or 3 against 2 are brought in line with the rest</li>
+  <li><strong>One beat level</strong> &mdash; passages read in double time or 3 against 2 are brought in line with the rest. In a piece that speeds up or slows down a lot the pulse is followed from place to place, so that it keeps one beat from start to end</li>
   <li><strong>Gap filling</strong> &mdash; missing beats interpolated using sub-threshold model hints</li>
   <li><strong>Tempo estimation</strong> &mdash; the even grid that most beats are on gives the BPM</li>
   <li><strong>Downbeat cleaning</strong> &mdash; neural downbeats validated and gaps filled</li>
 </ul>
 
-<p><strong>An item that plays a part of its file</strong> gets the beats, bars and BPM of that part, and the waveform shows only that part; the ruler shows the time in the file. ReaBeat still listens to the music around it, so there is no need to glue the item first. You need not cut to the millisecond either: a beat up to 30 ms before the start of the item still counts as its first one. If you make the item longer after a detection, or cut it to a passage at another tempo, the status line asks you to detect again; otherwise a shortened item keeps its beats, and the window shows and counts those that are left. Stretch markers are also written for the beats outside the item, so that you can make it longer later; the status line counts those inside.</p>
+<h3>Items that play a part of their file</h3>
+<p>Such an item gets the beats, bars and BPM of its part, and the waveform shows only that part; the ruler shows the time in the file. ReaBeat still listens to the music around it, so there is no need to glue the item first.</p>
+<ul>
+  <li><strong>Cutting</strong> &mdash; you need not cut to the millisecond: a beat up to 30 ms before the start of the item still counts as its first one.</li>
+  <li><strong>Making the item shorter after a detection</strong> &mdash; the beats stay, and the window shows and counts those that are left.</li>
+  <li><strong>Making it longer, or cutting it to a passage at another tempo</strong> &mdash; the status line asks you to detect again.</li>
+  <li><strong>Stretch markers</strong> &mdash; are also written for the beats outside the item, so that you can make it longer later; the status line counts those inside.</li>
+  <li><strong>Long recordings</strong> &mdash; of a file over 10 minutes only the part the item plays and the music around it are read, so a song cut out of a long set takes seconds.</li>
+</ul>
 
 <div class="note">
   <strong>Multi-item cache</strong>
@@ -396,7 +404,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><strong>BPM value</strong> &mdash; the detected tempo, clickable to edit manually</li>
   <li><strong>Confidence percentage</strong> &mdash; color-coded: <span class="color-dot dot-green"></span>green above 80%, <span class="color-dot dot-gold"></span>gold between 50-80%, <span class="color-dot dot-red"></span>red below 50%</li>
   <li><strong>Time signature dropdown</strong> &mdash; Auto shows the detected meter; pick 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8 to override it and recompute the bars (compound meters are often detected as 4/4). The override is remembered per item. The dropdown means bars at the BPM shown: with Auto, /2 on a 4/4 song reads 2/4, and picking 4/4 then makes the bars twice as long. If a picked meter does not come out even at that BPM, an orange note says what the tempo map will get.</li>
-  <li><strong>Beat count</strong> &mdash; total number of detected beats</li>
+  <li><strong>Beat count</strong> &mdash; the number of beats and bars the item plays</li>
   <li><strong>Beat flash indicator</strong> &mdash; gold dot near the BPM that pulses on each beat during playback (larger pulse on downbeats)</li>
 </ul>
 
@@ -431,7 +439,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 <p>Right-click on a beat line to remove it. The surrounding beats are unaffected.</p>
 
 <h4>Jump to next gap</h4>
-<p>Press <kbd>N</kbd> to scroll and zoom to the next gap in the beat grid &mdash; any interval more than 1.35 times as long as the beats around it. The view wraps around to the beginning after reaching the end of the audio.</p>
+<p>Press <kbd>N</kbd> to scroll and zoom to the next gap in the beat grid &mdash; the intervals marked red, see <a href="#gap-highlighting">Gap Highlighting</a>. The view wraps around to the beginning after reaching the end of the audio.</p>
 
 <div class="shortcut-grid">
   <div class="key"><kbd>Drag</kbd> beat</div><div class="desc">Move beat to a new position</div>
@@ -466,6 +474,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <h3>Match to Project</h3>
 <p>The simplest workflow. ReaBeat reads the project tempo under the item (if the tempo changes there, the one most of the item lies on) and calculates the playrate needed to match it. To use another tempo, type it into <strong>Target BPM</strong>. Click Apply and the item's playrate changes. The item plays at the project BPM while maintaining its original pitch.</p>
+<p>The whole item gets one playrate. Music that speeds up or slows down still does so afterwards and leaves the grid behind its first bars. To work on a grid with such a recording, let the grid follow it: Insert Tempo Map, <strong>Variable - bars</strong>.</p>
 
 <h3>Match to Reference</h3>
 <p>The <strong>"Match to:"</strong> dropdown lists the project tempo plus all other detected items in the session. Select a reference item, and Apply triggers a full synchronization pipeline: tempo map from the reference, playrate adjustment, downbeat alignment, and stretch markers on both tracks.</p>
@@ -501,7 +510,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   </tbody>
 </table>
 
-<p>The constant grid is placed where most beats are, so the first beat may be slightly beside a line. The variable modes follow every tempo change between bars or beats. The [/2] and [x2] buttons decide whether the map is written in the detected, half or double tempo.</p>
+<p>The constant grid is placed where most beats are, so the first beat may be slightly beside a line. In music that speeds up or slows down it can be far beside one: use a variable mode there. The variable modes follow every tempo change between bars or beats. The [/2] and [x2] buttons decide whether the map is written in the detected, half or double tempo.</p>
 
 <p>A variable map follows the detected beats literally: a single uneven interval shows as a tempo jump. Use <strong>Constant</strong> for steady material, or correct the beat in the waveform first.</p>
 
@@ -609,7 +618,7 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><span class="color-dot dot-red"></span><strong>Red (outside 0.70x - 1.30x)</strong> &mdash; heavy stretching, may produce audible artifacts</li>
 </ul>
 
-<p>A <strong>beat grid overlay</strong> of dim teal dashed lines shows the expected beat positions based on the detected BPM. This helps you see where markers should ideally land versus where they currently are.</p>
+<p>The dim teal dashed lines are an <strong>even grid</strong> at the BPM shown, counted from the first beat of the item. They show how far the recording moves away from a constant tempo: in a steady song they stay close to the markers, in one that drifts they can stand anywhere between them. They are not a target for the markers &mdash; a marker belongs on the beat you hear.</p>
 
 <div class="tip">
   <strong>Mode transitions</strong>
@@ -801,6 +810,9 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <h3>Stretch markers made with version 2.0.3</h3>
 <p>On items trimmed at the start, 2.0.3 wrote stretch markers in the wrong place, and saved projects keep them. Select the item, detect the beats and Apply again.</p>
+
+<h3>Beats that do not fit the audio at all, made with version 2.1.2 or older</h3>
+<p>After another project was opened in the same tab, 2.1.2 and older sometimes wrote the beats of the previous recording into the new item, and saved projects keep them. Undo or remove these markers or this tempo map, detect the beats and Apply again.</p>
 
 <h3>Metronome not aligned</h3>
 <p>After inserting a tempo map, toggle the REAPER metronome with the <strong>Metronome</strong> button next to the BPM (gold when active). If the click does not align, try the Variable - bars sub-mode for more precise grid matching.</p>
