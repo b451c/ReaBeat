@@ -63,7 +63,7 @@ return function(T)
   -- beats behind the item end do not bend the last audible segment (another tempo follows)
   do
     local b, d = T.beats(0.31, 0.6, 60, 4)
-    local item = T.open({ tempo = 100, markers = { { 0, 100 }, { 30.31, 70 } }, items = { { file = T.wav("tl", {}, 37), pos = 0, len = 30 } } })
+    local item = T.open({ tempo = 100, markers = { { 0, 100 }, { 32.4, 70 } }, items = { { file = T.wav("tl", {}, 37), pos = 2.09, len = 30 } } })
     T.set(item, b, d, 100); T.apply(item, "action=stretch;quantize=grid")
     local x = T.info(item)
     local rate = (T.heard(item, 29.95) - T.heard(item, 29.75)) / 0.2

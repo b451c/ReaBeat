@@ -59,9 +59,11 @@ public:
         bool downbeatsOnly = false;
         // Project grid only: the beat at source time anchorSrc goes to project
         // time anchorTime (on a grid line). anchorTime < 0: the first audible
-        // downbeat goes to its nearest bar line.
+        // downbeat goes to its nearest bar line, and the item with it.
         double anchorSrc = 0;
         double anchorTime = -1;
+        double* moved = nullptr;    // gets how far the item was moved, in seconds
+        double* lost = nullptr;     // gets how much of its start had no room before 0
     };
 
     // Replace the take's stretch markers with markers at the detected beats.

@@ -1457,11 +1457,12 @@ SourceRange ReaperActions::audibleSource(MediaItem_Take* take, MediaItem* item)
 // Project grid: beat n of the item goes to beat n of the grid, counted from one anchor.
 // Snapping every beat to its nearest line instead would drop or double beats as soon as
 // the item has drifted half a beat from the grid. lines gets the grid, with the anchor
-// at line 0.
+// at line 0. placed: the item as a whole goes to a bar line (not in Sync, nor on its own map).
 static Pulse gridPulse(const std::vector<Beat>& beats, const BeatData& data, const SourceMap& map,
                        const ReaperActions::StretchParams& params, double median,
-                       std::optional<GridLines>& lines)
+                       std::optional<GridLines>& lines, bool& placed)
 {
+    placed = false;
     double anchorSrc = params.anchorSrc, anchorTime = params.anchorTime;
     const double beatSrc = usualInterval(beats, median, params.bpm);
     const double beatLen = beatSrc / map.playrate();
@@ -1483,6 +1484,7 @@ static Pulse gridPulse(const std::vector<Beat>& beats, const BeatData& data, con
     if (ownAnchor)
         if (auto followed = followedPulse(beats, map, anchor, beatSrc, *lines); !followed.beats.empty())
             return followed;
+    placed = ownAnchor;
     auto count = [&]
     {
         return countPulse(beats, beatSrc, false, anchor, &*lines, [&](long line) { return lines->isBar(line); });
@@ -1491,13 +1493,17 @@ static Pulse gridPulse(const std::vector<Beat>& beats, const BeatData& data, con
         return count();
 
     // The first downbeat may be the odd one out: go by most of them. Every line within a
-    // bar of it is tried
-    struct Candidate { double distance, time; size_t onBars; Pulse pulse; };
+    // bar of it is tried. Nothing plays before 0: no beat may go there
+    struct Candidate { double distance, time; size_t onBars; bool cut; Pulse pulse; };
     size_t downs = 0;
     auto candidate = [&](double time)
     {
         lines.emplace(time, beatLen, steady);
-        Candidate c{std::abs(time - first.time), time, 0, count()};
+        Candidate c{std::abs(time - first.time), time, 0, false, count()};
+        const auto heard = std::find_if(c.pulse.beats.begin(), c.pulse.beats.end(),
+                                        [&](const Beat& b) { return isAudible(b, map); });
+        if (heard != c.pulse.beats.end())
+            c.cut = lines->at(c.pulse.place[static_cast<size_t>(heard - c.pulse.beats.begin())]) < -kJustBefore;
         downs = 0;
         for (size_t i = 0; i < c.pulse.beats.size(); ++i)
             if (c.pulse.beats[i].downbeat && isAudible(c.pulse.beats[i], map))
@@ -1515,20 +1521,21 @@ static Pulse gridPulse(const std::vector<Beat>& beats, const BeatData& data, con
         if (const double t = lines->at(shift); std::abs(t - first.time) < barLen)
             times.push_back(t);
     auto best = candidate(anchorTime);
-    if (best.onBars == downs)
+    if (best.onBars == downs && !best.cut)
         return best.pulse;
     std::vector<Candidate> candidates;
     for (double t : times)
-        candidates.push_back(candidate(t));
+        if (auto c = candidate(t); !c.cut)
+            candidates.push_back(std::move(c));
     std::sort(candidates.begin(), candidates.end(),
               [](const Candidate& x, const Candidate& y) { return x.distance < y.distance; });
     const size_t margin = downs / 20;
     size_t most = 0;
     for (const auto& c : candidates)
         most = std::max(most, c.onBars);
-    if (most > best.onBars + margin)
+    if (best.cut || most > best.onBars + margin)
         for (auto& c : candidates)      // of nearly equal ones the nearest
-            if (c.onBars + std::max<size_t>(1, margin) >= most)
+            if (c.onBars > 0 && c.onBars + std::max<size_t>(1, margin) >= most)
             {
                 best = std::move(c);
                 break;
@@ -1572,6 +1579,11 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
     }
 
     auto beats = collectBeats(data, map, quantize == kOff ? 0.001 : -1.0);
+    // The first beat the window shows in the item, also if the grid leaves it out
+    const auto shown = collectBeats(data, map, 0.001);
+    const auto heardFirst = std::find_if(shown.begin(), shown.end(), [&](const Beat& b) { return isAudible(b, map); });
+    const Beat first = heardFirst != shown.end() ? *heardFirst : Beat{};
+    const bool anyHeard = heardFirst != shown.end();
     const bool bySteps = quantize == kStraight || quantize == kProjectGrid
         || (quantize == kBars && std::count_if(beats.begin(), beats.end(),
                                                [](const Beat& b) { return b.downbeat; }) < 2);
@@ -1583,9 +1595,10 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
     }
 
     std::optional<GridLines> lines;
+    bool placed = false;
     if (quantize == kProjectGrid)
     {
-        pulse = gridPulse(beats, data, map, params, median > 0 ? median : interval, lines);
+        pulse = gridPulse(beats, data, map, params, median > 0 ? median : interval, lines, placed);
         beats = pulse.beats;
     }
 
@@ -1709,6 +1722,46 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
     if (markers.empty())
         return 0;
 
+    // The first beat may now lie before the item, where nobody hears it
+    double move = 0, lost = 0;
+    if (anyHeard && quantize != kOff && params.anchorTime < 0)
+    {
+        size_t next = 0;
+        while (next < markers.size() && markers[next].src < first.src)
+            ++next;
+        double dst = markers.back().dst + first.src - markers.back().src;
+        if (next == 0)
+            dst = markers.front().dst + first.src - markers.front().src;
+        else if (next < markers.size())
+        {
+            const auto &a = markers[next - 1], &b = markers[next];
+            dst = a.dst + (first.src - a.src) / (b.src - a.src) * (b.dst - a.dst);
+        }
+        const double lack = std::min(first.src, takeOffset) - dst;
+        if (quantize == kProjectGrid)
+        {
+            // The music can move by up to half a bar: the item goes along
+            if (lack > kSameTime || (placed && std::abs(dst - first.src) > kJustBefore))
+            {
+                move = (dst - first.src) / playrate;
+                lost = std::max(0.0, -itemPos - move);      // the project starts at 0
+                move += lost;
+            }
+        }
+        else if (lack > 0 && (quantize == kStraight || bySteps))
+        {
+            for (auto& m : markers)     // an even grid can start anywhere
+                m.dst += lack;
+        }
+        else if (lack > 0 && next < markers.size() && markers[next].src == first.src
+                 && (next + 1 == markers.size() || markers[next + 1].dst - markers[next].dst > lack + 0.005))
+            markers[next].dst += lack;  // Bars: the downbeats stay, so only this one
+    }
+    if (params.moved)
+        *params.moved = move;
+    if (params.lost)
+        *params.lost = lost;
+
     Undo_BeginBlock2(nullptr);
     int count = 0, heard = 0;
     {
@@ -1719,8 +1772,10 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         if (existing > 0)
             DeleteTakeStretchMarkers(take, 0, &existing);
 
+        if (move != 0)
+            SetMediaItemInfo_Value(item, "D_POSITION", itemPos + move);
         for (const auto& m : markers)
-            if (SetTakeStretchMarker(take, -1, m.dst - takeOffset, &m.src) >= 0)
+            if (SetTakeStretchMarker(take, -1, m.dst - takeOffset - move * playrate, &m.src) >= 0)
             {
                 ++count;
                 heard += m.heard ? 1 : 0;

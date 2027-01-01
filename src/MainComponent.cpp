@@ -606,7 +606,7 @@ MainComponent::MainComponent()
     setupCombo(actionsPanel_, quantizeCombo, {"Off (only set markers)", "Straight (even BPM grid)",
                                               "Bars (keep bar lengths)", "Project grid (REAPER grid)"},
                "Where the beats go. Straight suits produced music, Bars suits live recordings. "
-               "Project grid lines the item up with other tracks.");
+               "Project grid lines the item up with other tracks and moves it to the nearest bar line.");
     remember(quantizeCombo, "quantize", 2, [this]() { updateControls(); });
 
     setupLabel(actionsPanel_, strengthLabel, "Strength:");

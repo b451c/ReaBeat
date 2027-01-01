@@ -322,6 +322,23 @@ local function song(id, file, title)
     local it = fresh(file, ids)
     if apply(it, mode, "action=stretch;quantize=" .. mode) then measure_stretch(id, mode, it, raw, beats) end
   end
+  -- A part that begins at a downbeat, somewhere between two bar lines: nothing of it may be cut off
+  for _, mode in ipairs({ "straight", "bars", "grid" }) do for _, pos in ipairs({ 0.4, 3, 7.7 }) do
+    local it = fresh(file, ids, 113)
+    local cut = downbeats[math.min(6, #downbeats)]
+    if cut then
+      local rate = T.info(it).rate
+      r.SetMediaItemTakeInfo_Value(r.GetActiveTake(it), "D_STARTOFFS", cut)
+      r.SetMediaItemInfo_Value(it, "D_POSITION", pos)
+      r.SetMediaItemInfo_Value(it, "D_LENGTH", 20 / rate)
+      r.ReaBeat_Test_Apply(it, "action=stretch;quantize=" .. mode)
+      local x, name = T.info(it), string.format("%s part at %g, %s", id, pos, mode)
+      T.check(name .. ": the first beat is still in the item", T.heard(it, cut) >= x.pos - 0.0011, string.format("%.1f ms, %s", (T.heard(it, cut) - x.pos) * 1000, T.status()))
+      if mode == "grid" then
+        T.check(name .. ": and at its start", T.heard(it, cut) <= x.pos + 0.0305, string.format("%.1f ms", (T.heard(it, cut) - x.pos) * 1000))
+      end
+    end
+  end end
   local it = fresh(file, ids)
   if apply(it, "map-constant", "action=tempomap;tempomode=constant") then
     measure_tempo(id, "map-constant", it, beats, downbeats, raw)

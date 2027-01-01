@@ -130,6 +130,9 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             params.bpm = bpm;
             params.strength = options.strength;
             params.downbeatsOnly = options.downbeatsOnly;
+            double moved = 0, lost = 0;
+            params.moved = &moved;
+            params.lost = &lost;
             // Before the markers move any beat to another part of the project's tempo map
             const double gridBpm = ReaperActions::projectBpmForItem(take, item, data);
             result.count = ReaperActions::insertStretchMarkers(take, item, data, params);
@@ -141,6 +144,10 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             result.level = Level::kSuccess;
             result.message = format("Inserted %d stretch markers%s", result.count,
                                     q >= 1 && q <= 4 ? modeNames[q] : "");
+            if (std::abs(moved) >= 0.0005)
+                result.message += format(", item moved %.0f ms %s", std::abs(moved) * 1000, moved < 0 ? "left" : "right");
+            if (lost > 0.030)
+                result.message += format(", its first %.0f ms have no room at the project start", lost * 1000);
             if (q == ReaperActions::kProjectGrid)
             {
                 // An octave apart is fine: the grid is subdivided or thinned out

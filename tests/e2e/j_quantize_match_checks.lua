@@ -39,7 +39,7 @@ return function(T)
   local n = T.apply(item, "action=stretch;quantize=grid")
   T.check("j project grid: every beat has a marker", n == #b, n .. " of " .. #b)
   T.near("j project grid: all markers on beat lines, incl. the last bar", T.max_dev(T.stretch(item), function(m)
-    local q = T.qn(m.pos); return q - math.floor(q + 0.5) end), 0, 1e-4)
+    local q = T.qn(T.info(item).pos + m.pos); return q - math.floor(q + 0.5) end), 0, 1e-4)
   for _, q in ipairs({ "bars", "grid" }) do
     item = open({ tempo = 100 })
     T.check("j downbeats only, " .. q .. ": one marker per downbeat", T.apply(item, "action=stretch;downbeatsOnly=1;quantize=" .. q) == #d)

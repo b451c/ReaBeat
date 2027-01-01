@@ -2,6 +2,16 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.7] - 2027-01-01
+
+Follow-up to 2.1.6 for stretch markers on an item that does not start on a bar line.
+
+### Fixed
+- **Insert Stretch Markers with "Project grid" could cut off the start of the music.** The first downbeat goes to the nearest bar line, which can be up to half a bar before the item. The item itself stayed where it was, so everything before its old start was no longer heard (in one test the first two beats), and the status line did not say so. The item now goes along with its music, keeps its length, and the status says how far: "Inserted 24 stretch markers (project grid), item moved 876 ms left". An item whose first downbeat is within 30 ms of a bar line stays in place unless its first beat would be cut off, and so does one on a tempo map made from it. At the start of the project there is no room to the left: what the item has before its first beat may be lost there, and the status line says how much. If a beat would be lost, the music goes to the next bar line instead.
+- **"Straight (even BPM grid)"** and "Bars" could cut off the attack of the first beat (10 to 50 ms) when the item was cut exactly at a beat played a little late. That beat now stays in the item.
+
+Detection, Match Tempo, tempo maps, Sync and the click track are unchanged.
+
 ## [2.1.6] - 2027-01-01
 
 Follow-up to 2.1.5 for items cut close to a bar line and for Match Tempo on music without a steady tempo.
