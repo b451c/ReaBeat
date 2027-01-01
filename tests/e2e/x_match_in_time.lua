@@ -113,7 +113,7 @@ return function(T)
   end
   local function says(tag, bar, beside)
     local text = T.status()
-    local want = bar and ", first downbeat on bar " .. bar or beside and ", first downbeat " .. beside .. " ms off the bar" or ""
+    local want = bar and ", first downbeat on bar " .. bar .. " of the project" or beside and ", first downbeat " .. beside .. " ms off the bar" or ""
     T.check(tag .. ": status ends with '" .. want .. "'", text:match("^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)(.*)$") == want, text)
   end
   for _, c in ipairs({

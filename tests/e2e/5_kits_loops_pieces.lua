@@ -119,6 +119,24 @@ return function(T)
     says("earlier microphone in Sync", "of the items beside it had no room")
   end
 
+  do -- what the status has to say: an action that is not what the user wants
+    local f, b, d, len = song("told5", 100, 0.5, 64); local a = T.open({ tempo = 110, items = { { file = f, len = len } } }); T.set(a, b, d, 100)
+    T.apply(a, "action=match;align=1"); T.apply(a, "action=match;align=1;target=125"); T.apply(a, "action=setsession")
+    T.near("5 the project gets the tempo that is heard", r.Master_GetTempo(), 125, 0.001); says("tempo as played", "Project tempo set to 125.0 BPM, as the item plays (rate 1.250x)")
+    T.apply(a, "action=match;align=1"); T.near("5 and the item has that tempo", T.info(a).rate, 1.25, 1e-9)
+    T.apply(a, "action=stretch;quantize=bars;downbeatsOnly=1"); says("bars with markers on the downbeats", "set Markers to Every beat")
+    T.apply(a, "action=stretch;quantize=bars"); says("bars", "set Markers", true)
+    T.apply(a, "action=tempomap;tempomode=constant"); says("constant map on a steady song", "Variable", true)
+    local lb, ld, t = {}, {}, 0.5
+    for i = 0, 95 do lb[#lb + 1] = t; if i % 4 == 0 then ld[#ld + 1] = t end; t = t + 60 / (100 + 8 * math.sin(i / 12)) end
+    a = T.open({ tempo = 120, items = { { file = T.wav("live5", lb, t), len = t } } }); T.set(a, lb, ld, 100)
+    T.apply(a, "action=tempomap;tempomode=constant"); says("constant map on a live recording", "the item's tempo changes and leaves it: use Variable - bars")
+    r.Undo_DoUndo2(0); T.apply(a, "action=tempomap;tempomode=bars"); says("variable map", "leaves it", true)
+    a = T.open({ tempo = 120, items = { { file = T.wav("live5", lb, t), len = t } } }); T.set(a, lb, ld, 100)
+    T.apply(a, "action=match;align=1"); says("match of a live recording", "Insert Stretch Markers with Project grid keeps it there")
+    T.apply(a, "action=stretch;quantize=grid"); T.near("5 and that is what happens", T.max_dev(ld, function(x) return T.bar_distance(T.heard(a, x)) end), 0, 0.001)
+  end
+
   do -- one microphone began earlier: nothing of it is cut when there is another bar to go to
     local f, b, d, len = song("late", 100, 0.1, 40); local eb = {}; for i, x in ipairs(b) do eb[i] = x + 0.9 end; local e = T.wav("early", eb, len + 0.9)
     local a, c = T.open({ tempo = 97, items = { { file = f, pos = 1.0, len = len }, { file = e, pos = 0.1, len = len + 0.9 } } }); T.set(a, b, d, 100); group(2, a, c)

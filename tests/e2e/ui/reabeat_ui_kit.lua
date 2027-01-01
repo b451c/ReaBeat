@@ -68,4 +68,38 @@ U.run(function()
   reaper.Main_SaveProjectEx(0, path, 8); sleep(0.3)
   reaper.Main_openProject("noprompt:" .. path); sleep(0.5); U.selectOnly(reaper.GetMediaItem(0, 0))
   check("and after saving it once more", state().beats == beats, state().beats)
+
+  -- What the window does not keep quiet about
+  local function keys(text) reaper.ReaBeat_Test_UiType(text); sleep(0.3) end
+  local function combo(name, id) reaper.ReaBeat_Test_UiCombo(name, id); sleep(0.3) end
+  local function visible(name) local b = state()[name]; return b and b ~= "" and b ~= "-" and rect(b).w > 0 end
+  local function saved() reaper.Main_SaveProjectEx(0, path, 8); sleep(0.3); return reaper.IsProjectDirty(0) == 0 end
+  local item = reaper.GetMediaItem(0, 0)
+  reaper.Undo_OnStateChangeEx2(0, "Not ReaBeat's", -1, -1); U.clickOn("wave"); keys("\26")
+  check("undo with nothing to undo says so", state().status:find("Nothing to undo here", 1, true) ~= nil, state().status)
+  first = nums(state().firstBeats); clickWave(first[3], 2, 1); keys("\26")
+  check("undo of the only edit", state().status == "Undone: " .. beats .. " beats, as detected", state().status)
+  check("(saved)", saved()); combo("meter", 3)
+  check("another meter: REAPER asks before it closes the project", reaper.IsProjectDirty(0) ~= 0, state().meterText); combo("meter", 1)
+  check("(saved)", saved()); U.clickOn("half"); check("another BPM too", reaper.IsProjectDirty(0) ~= 0, state().bpmText); U.clickOn("double")
+
+  U.setMode("stretch", "2"); combo("quantize", 3); combo("density", 2)
+  check("Bars on the downbeats moves nothing: no Strength, and the hint says it", not visible("strength") and state().hintText:find("moves nothing", 1, true) ~= nil, state().hintText)
+  combo("density", 1); check("Bars on every beat has Strength", visible("strength")); combo("quantize", 2)
+  U.clickOn("apply"); sleep(0.6); check("(markers)", markers(item) > 10 and not state().status:find("by hand", 1, true), state().status)
+  w = rect(state().wave); for _ = 1, 12 do U.wheel(w.x + 5, w.y + w.h * 0.4, 0.5) end; sleep(0.3)
+  clickWave((first[3] + first[4]) / 2, 1, 2); U.clickOn("apply"); sleep(0.6)
+  check("Apply over marker edits says that they are gone", state().status:find("Your marker edits were replaced", 1, true) ~= nil, state().status)
+  U.clickOn("apply"); sleep(0.6); check("and only then", not state().status:find("marker edits", 1, true), state().status)
+
+  -- The MIDI list beside the button counts for it too
+  reaper.InsertTrackAtIndex(0, false); reaper.SetCurrentBPM(0, 100, false)
+  local midi = reaper.CreateNewMIDIItemInProj(reaper.GetTrack(0, 0), 0, 12, false); local take = reaper.GetActiveTake(midi)
+  for i = 0, 15 do local q = reaper.MIDI_GetPPQPosFromProjTime(take, i * 0.6); reaper.MIDI_InsertNote(take, false, false, q, q + 90, 0, 60, 99, true) end
+  reaper.MIDI_Sort(take); U.selectOnly(item); U.setMode("tempomap", "1")
+  local function last() local _, _, _, q = reaper.MIDI_GetNote(take, 15); return reaper.MIDI_GetProjTimeFromPPQPos(take, q) end
+  combo("midi", 3); U.clickOn("setsession")
+  check("Stays as played: also for Set project tempo", math.abs(reaper.Master_GetTempo() - 100) > 5 and math.abs(last() - 9) < 0.002, last() .. " " .. state().status)
+  reaper.Undo_DoUndo2(0); sleep(0.5); take = reaper.GetActiveTake(reaper.GetTrackMediaItem(reaper.GetTrack(0, 0), 0)); combo("midi", 1); U.clickOn("setsession")
+  check("Automatic: it follows", math.abs(last() - 15 * 60 / reaper.Master_GetTempo()) < 0.002, last() .. " " .. state().status)
 end)

@@ -80,10 +80,11 @@ public:
     // it sets the tempo in constant mode and only the octave in variable modes.
     // Returns the number of tempo markers inserted (0 = nothing changed,
     // -1 = the beats give a tempo REAPER cannot use). midi: what happens to MIDI items,
-    // gets how many of them did what.
+    // gets how many of them did what. drifts: the audio leaves the constant grid.
     struct MidiResult { MidiMode mode = MidiMode::kAuto; int follows = 0, keeps = 0, loops = 0; };
     static int insertTempoMap(MediaItem_Take* take, MediaItem* item,
-                              const BeatData& data, TempoMapMode mode, double bpm, MidiResult& midi);
+                              const BeatData& data, TempoMapMode mode, double bpm, MidiResult& midi,
+                              bool* drifts = nullptr);
 
     // Set the item's playrate so that bpm (beats) plays at targetQuarterBpm.
     // alignDownbeat moves the item so its bars are on bar lines (lineToAlign).
@@ -91,6 +92,7 @@ public:
     {
         std::optional<int> bar;     // that of the first downbeat, as REAPER's ruler shows it
         double off = 0;             // or how far the first downbeat is from a bar line, in seconds
+        bool drifts = false;        // its beats do not stay on an even grid
         double lost = 0;            // the most that one of the companions lost for want of room
     };
     static bool matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,

@@ -6,7 +6,7 @@
 local U = dofile(os.getenv("REABEAT_E2E_DIR") .. "/ui_lib.lua")
 local check, state, rect, nums, sleep = U.check, U.state, U.rect, U.nums, U.sleep
 local LONG = "Inserted 120 markers, but the project is at 120 BPM and the item at 100. "
-  .. "Undo, then Insert Tempo Map first. 3 other items as long as this one stayed as they were: undo, select them too, Apply again"
+  .. "Undo, then Match Tempo first. 3 other items with the same start and end stayed as they were: undo, select them too, Apply again"
 
 -- Apply stays where it is, whatever is selected
 local function sameApply(tag, seen)

@@ -421,6 +421,15 @@ MainComponent::MainComponent()
         return undoLastApply(redo) || (!waveformView.canRestore(redo) && swapReplacedResult(redo));
     };
 
+    waveformView.onUndoDone = [this](bool redo, bool done)
+    {
+        if (!done)
+            setStatus(redo ? "Nothing to redo here" : "Nothing to undo here. Other changes: undo in REAPER's main window", Colors::text);
+        else
+            setStatus((redo ? "Redone: " : "Undone: ") + juce::String(shownBeats())
+                      + (waveformView.isEdited() ? " beats, edited" : " beats, as detected"), Colors::text);
+    };
+
     waveformView.onApplyRequested = [this]() { requestApply(); };
 
     // Marker edit mode callbacks: direct REAPER stretch marker manipulation.
@@ -482,7 +491,9 @@ MainComponent::MainComponent()
         const bool usable = isUsableBpmText(text);
         bpmEditor.applyColourToAllText(usable ? Colors::accent : Colors::error);
         if (!usable) return;
+        const double was = bpm_;
         bpm_ = text.trim().isEmpty() ? detection_.tempo : text.getDoubleValue();
+        if (std::abs(bpm_ - was) > 1e-9) MarkProjectDirty(nullptr);  // as with the beats: the file keeps it
         updateBpmHint();
         if (statusLabel.getText() == kBpmRangeText) clearStatus();
     };
@@ -490,7 +501,7 @@ MainComponent::MainComponent()
     setupLabel(bpmPanel_, bpmHintLabel);
     bpmHintLabel.setJustificationType(juce::Justification::centredRight);
 
-    setupButton(bpmPanel_, setSessionTempoBtn, "Set the project tempo to this BPM");
+    setupButton(bpmPanel_, setSessionTempoBtn, "Set the project tempo to the BPM this item plays at");
     setupButton(bpmPanel_, metronomeBtn, "Toggle REAPER's metronome");
 
     // Lists: the ids are what the code (and the saved choice) goes by
@@ -534,7 +545,7 @@ MainComponent::MainComponent()
     };
     setupRadio(matchTempoRadio, kMatchTempo,
                "Change the item's playback rate to reach the target BPM. Pitch stays the same.");
-    setupRadio(tempoMapRadio, kTempoMap, "Sync REAPER's grid to the audio without modifying the item");
+    setupRadio(tempoMapRadio, kTempoMap, "Make REAPER's grid follow the audio. The item itself does not change.");
     setupRadio(stretchRadio, kStretchMarkers, "Place stretch markers at the detected beats");
     setupRadio(clickTrackRadio, kClickTrack, "New track with one MIDI note per beat (downbeats: other note, louder)");
     setupLabel(actionsPanel_, hintLabel);
@@ -589,7 +600,8 @@ MainComponent::MainComponent()
     // Tempo Map options
     setupLabel(actionsPanel_, tempoModeLabel, "Tempo:");
     setupCombo(actionsPanel_, tempoMapModeCombo, {"Constant (one tempo)", "Variable - bars", "Variable - beats"},
-               "Constant: one tempo for the whole item. Variable: a tempo marker at every bar or beat.");
+               "Constant: one tempo, for steady music. Variable: a tempo marker at every bar or beat, "
+               "for music played without a click.");
     remember(tempoMapModeCombo, "tempomode", 1);
     setupLabel(actionsPanel_, midiLabel, "MIDI:");
     setupCombo(actionsPanel_, midiCombo, {"Automatic", "Follows the new grid", "Stays as played"},
@@ -619,7 +631,7 @@ MainComponent::MainComponent()
     setupLabel(actionsPanel_, markerModeLabel, "Markers:");
     setupCombo(actionsPanel_, markerModeCombo, {"Every beat", "Downbeats only"},
                "A stretch marker on every beat, or only on the first beat of each bar");
-    remember(markerModeCombo, "markers", 1);
+    remember(markerModeCombo, "markers", 1, [this]() { updateControls(); });
 
     setupLabel(actionsPanel_, stretchQualityLabel, "Stretch mode:");
     setupCombo(actionsPanel_, stretchQualityCombo, {"Balanced", "Transient", "Tonal"},
@@ -785,13 +797,14 @@ static const char* const kApplyTexts[] = {"Apply: Match Tempo", "Apply: Insert T
                                           "Apply: Insert Stretch Markers", "Apply: MIDI Click Track"};
 static const char* const kSyncText = "Apply: Sync to reference";
 
-// What Apply will do, by action; the last one is Insert Stretch Markers with Quantize Off
+// What Apply will do, by action; the last one is Insert Stretch Markers with Quantize Off,
+// or with Bars on the downbeats only, which Bars leaves where they are
 static const char* const kHints[] = {
     "Changes the playback rate of this item. Pitch stays the same.",
     "The project grid follows the audio. The audio itself does not change.",
     "Moves the beats inside the item onto the chosen grid. Replaces its stretch markers.",
     "Adds a track with one MIDI note per beat. Put an instrument on it to hear it.",
-    "Sets markers on the beats. Nothing moves."};
+    "Sets markers on the beats and moves nothing. Removes earlier stretching."};
 
 // Lines a text of this width needs, with some allowance for the word breaks
 static int linesFor(int textWidth, int width)
@@ -1390,6 +1403,15 @@ static std::string fileName(const std::string& path)
     return lastSlash != std::string::npos ? path.substr(lastSlash + 1) : path;
 }
 
+static std::vector<double> markerPlaces(MediaItem_Take* take)
+{
+    std::vector<double> places;
+    double pos = 0, src = 0;
+    for (int i = 0; i < GetTakeNumStretchMarkers(take) && GetTakeStretchMarker(take, i, &pos, &src) >= 0; ++i)
+        places.insert(places.end(), {pos, src});
+    return places;
+}
+
 void MainComponent::editMarker(const std::function<bool(MediaItem*, MediaItem_Take*, const std::vector<MediaItem*>&)>& edit,
                                const char* done, const char* failed)
 {
@@ -1404,6 +1426,7 @@ void MainComponent::editMarker(const std::function<bool(MediaItem*, MediaItem_Ta
         return;
     }
     const bool ok = edit(item, take, companions);
+    if (ok) editedMarkers_ = markerPlaces(take);
     setStatus(!ok ? juce::String(failed) : companions.empty() ? juce::String(done)
                   : juce::String(done) + " in " + juce::String(static_cast<int>(companions.size()) + 1) + " items",
               ok ? Colors::success : Colors::error);
@@ -2226,6 +2249,8 @@ void MainComponent::applyAction()
             break;
     }
 
+    const bool byHand = currentItemValid() && !editedMarkers_.empty()
+        && markerPlaces(static_cast<MediaItem_Take*>(currentItem_.take)) == editedMarkers_;
     const auto result = runAction(options, referencePtr);
 
     // Apply replaced ALL stretch markers: re-enter marker mode with the new ones
@@ -2235,6 +2260,8 @@ void MainComponent::applyAction()
         waveformView.setMarkerEditMode(false);
         lastStretchMarkerCount_ = -1; // force re-read
         waveformView.setMarkerEditMode(true);
+        if (byHand) setStatus(statusLabel.getText() + ". Your marker edits were replaced: undo brings them back", Colors::warning);
+        editedMarkers_.clear();
     }
 }
 
@@ -2341,6 +2368,7 @@ void MainComponent::buttonClicked(juce::Button* button)
         {
             setBpm(bpm);
             recountBars();
+            MarkProjectDirty(nullptr);
         }
         else setStatus(kBpmRangeText, Colors::error);  // and keep the value
     }
@@ -2350,6 +2378,7 @@ void MainComponent::buttonClicked(juce::Button* button)
         ActionRunner::Options options;
         options.action = ActionRunner::Action::kSetSession;
         options.userBpm = bpm_;
+        if (midiCombo.isVisible()) options.midi = static_cast<MidiMode>(midiCombo.getSelectedId());
         if (runAction(options))
         {
             targetTyped_ = false;
@@ -2490,7 +2519,8 @@ void MainComponent::updateControls()
     updateEmptyScreen();
 
     const bool match = actionMode_ == kMatchTempo, sync = match && hasReference();
-    const bool stretch = actionMode_ == kStretchMarkers, moves = quantizeCombo.getSelectedId() > ReaperActions::kOff;
+    const bool stretch = actionMode_ == kStretchMarkers, moves = quantizeCombo.getSelectedId() > ReaperActions::kOff
+        && !(quantizeCombo.getSelectedId() == ReaperActions::kBars && markerModeCombo.getSelectedId() == 2);
     auto show = [](bool visible, std::initializer_list<juce::Component*> components)
     {
         for (auto* c : components) c->setVisible(visible);
@@ -2692,6 +2722,7 @@ void MainComponent::applyTimeSigSelection(int meterId)
         waveformView.setMeter(detection_.downbeats, meterKey());
         barsCounted();
         saveCurrentItemState();
+        MarkProjectDirty(nullptr);
     }
     updateUI();
 }

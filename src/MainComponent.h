@@ -242,6 +242,7 @@ private:
     void repaintBeatDot() { bpmPanel_.repaint(0, 0, kMarginX, 24); }
 
     std::unordered_map<std::string, DetectionResult> cache_;
+    std::vector<double> editedMarkers_;     // the markers of the take after the last edit by hand
     int lastStretchMarkerCount_ = -1; // poll for REAPER stretch marker changes
     int markerModeRereadCounter_ = 0; // periodic re-read in marker mode (every ~1s)
 

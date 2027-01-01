@@ -576,8 +576,13 @@ bool WaveformView::keyPressed(const juce::KeyPress& key)
         // Not in the middle of a drag: its index would go stale
         if (isMouseGestureActive() || (onUndoRequested && onUndoRequested(redo))) return true;
         if (markerEditMode_) Main_OnCommand(redo ? 40030 : 40029, 0);  // markers live in REAPER
-        else if (redo)       restoreFrom(redoStack_, undoStack_);
-        else                 restoreFrom(undoStack_, redoStack_);
+        else
+        {
+            const bool any = canRestore(redo);
+            if (redo) restoreFrom(redoStack_, undoStack_);
+            else      restoreFrom(undoStack_, redoStack_);
+            if (onUndoDone) onUndoDone(redo, any);
+        }
         return true;
     }
 

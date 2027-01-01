@@ -67,6 +67,7 @@ public:
     // Cmd+Z / Cmd+Shift+Z, asked before the edit history. True = the owner
     // undid (redid) something newer than the edits made here.
     std::function<bool(bool redo)> onUndoRequested;
+    std::function<void(bool redo, bool done)> onUndoDone;   // done = false: there was nothing
 
     // Callbacks: direct REAPER stretch marker editing (marker mode)
     std::function<void(float srcTime)> onMarkerAdd;

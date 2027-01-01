@@ -107,10 +107,10 @@ std::string around(const Overlap& before, const Overlap& after, int leftAlone, i
     if (after.before > before.before + 0.030)
         text += format(", now begins %.2f s before the previous item ends", after.before);
     if (leftAlone > 0)
-        text += format(". %d other item%s as long as this one stayed as %s: undo, select %s too, Apply again", leftAlone,
+        text += format(". %d other item%s with the same start and end stayed as %s: undo, select %s too, Apply again", leftAlone,
                        leftAlone == 1 ? "" : "s", leftAlone == 1 ? "it was" : "they were", leftAlone == 1 ? "it" : "them");
     else if (unchanged > 0)
-        text += format(". %d more selected item%s not changed", unchanged, unchanged == 1 ? " was" : "s were");
+        text += format(". %d more selected item%s not changed: detect and Apply there separately", unchanged, unchanged == 1 ? " was" : "s were");
     if (midi.fixed > 0)
         text += format(". %d MIDI item%s not changed: looped, or the notes are shared with another item", midi.fixed,
                        midi.fixed == 1 ? " was" : "s were");
@@ -196,6 +196,9 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
     ReaperActions::MidiResult midi{options.midi};
     if (options.action == Action::kSetSession)
     {
+        // What is heard, as with Insert Tempo Map: after Match Tempo that is not the BPM of the file
+        const double rate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
+        quarterBpm *= rate;
         if (tempoOutOfRange(quarterBpm))
             return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", quarterBpm));
         if (ReaperActions::hasTempoMap())
@@ -205,6 +208,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
         const double off = ReaperActions::firstDownbeatOff(take, item, data);
         return {1, Level::kSuccess, format("Project tempo set to %.1f BPM%s", quarterBpm,
                                                 data.timeSigDenom == 8 ? " (quarter notes)" : "")
+                + (std::abs(rate - 1) > 0.0005 ? format(", as the item plays (rate %.3fx)", rate) : "")
                 + (off > 0.030 ? format(", first downbeat %.0f ms off the bar: Match Tempo with Align moves it there", off * 1000) : "")
                 + midiText(midi)
                 + (midi.loops > 0 ? format(". %d audio item%s cut to the old tempo went along", midi.loops, midi.loops == 1 ? "" : "s") : "")};
@@ -302,6 +306,11 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 result.message += format(", its first %.0f ms have no room at the project start", lost * 1000);
             if (cutOff > 0.030)
                 result.message += format(", its last %.0f ms have no room before the next item", cutOff * 1000);
+            if (q == ReaperActions::kBars && options.downbeatsOnly && data.downbeats.size() > 1)
+            {
+                result.level = Level::kWarning;
+                result.message += ". Bars leaves the downbeats where they are: to even out the beats, set Markers to Every beat";
+            }
             if (q == ReaperActions::kProjectGrid)
             {
                 // An octave apart is fine: the grid is subdivided or thinned out
@@ -311,9 +320,9 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 {
                     result.level = Level::kWarning;
                     result.message = format(
-                        "Inserted %d markers, but the project is at %.0f BPM and the item at %.0f. "
-                        "Undo, then Insert Tempo Map first.",
-                        result.count, gridBpm, played);
+                        "Inserted %d markers, but the item plays at %.0f BPM and the project at %.0f. "
+                        "Undo, then Match Tempo first",
+                        result.count, played, gridBpm);
                 }
             }
             break;
@@ -324,7 +333,8 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             const double played = quarterBpm * GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
             if (tempoOutOfRange(played))
                 return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", played));
-            result.count = ReaperActions::insertTempoMap(take, item, data, options.tempoMode, bpm, midi);
+            bool drifts = false;
+            result.count = ReaperActions::insertTempoMap(take, item, data, options.tempoMode, bpm, midi, &drifts);
             if (result.count < 0)
                 return fail(Level::kError, "No tempo markers inserted - some beats are too close together for a tempo");
             if (result.count == 0)
@@ -337,6 +347,14 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 result.level = Level::kWarning;
                 result.message = format("Grid set to %.1f BPM, but the item's bars do not fit it. Check the BPM.",
                                         played);
+            }
+            else if (drifts)
+            {
+                result.level = Level::kWarning;
+                result.message = ownBpm
+                    ? format("Grid set to %.1f BPM, but the beats do not stay on it. Check the BPM, or use Variable - bars", played)
+                    : format("Grid set to %.1f BPM, but the item's tempo changes and leaves it: use Variable - bars", played);
+                result.message += midiText(midi);
             }
             else
                 result.message += midiText(midi);
@@ -373,9 +391,14 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             if (shownBpm != quarterBpm)
                 result.message += format(", counted as %.1f BPM, not %.1f", quarterBpm, shownBpm);
             if (aligned.bar)
-                result.message += format(", first downbeat on bar %d", *aligned.bar);
+                result.message += format(", first downbeat on bar %d of the project", *aligned.bar);
             else if (aligned.off > 0)
                 result.message += format(", first downbeat %.0f ms off the bar", aligned.off * 1000);
+            if (aligned.drifts)
+            {
+                result.level = Level::kWarning;
+                result.message += ". Its tempo changes, so it leaves the grid: Insert Stretch Markers with Project grid keeps it there";
+            }
             break;
         }
 

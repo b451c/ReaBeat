@@ -264,7 +264,8 @@ local function song(id, file, title)
     local off, bar = first_bar(it)
     local tail = text:match("^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)(.*)$")
     if tail then tail = tail:gsub("^, counted as [%d.]+ BPM, not [%d.]+", "") end  -- a fast song in half time
-    local said = tail and tonumber(tail:match("^, first downbeat on bar (%-?%d+)$"))
+    if tail then tail = tail:gsub("%. Its tempo changes, so it leaves the grid: .*$", "") end
+    local said = tail and tonumber(tail:match("^, first downbeat on bar (%-?%d+) of the project$"))
     row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len, string.format("%.6f", off), bar, said or "")
     if tail then
       -- 30 ms is what the plugin calls on the bar; the exact distance is in match.csv

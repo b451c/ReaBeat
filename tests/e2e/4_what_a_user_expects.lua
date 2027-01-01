@@ -53,7 +53,7 @@ return function(T)
   do -- a kit that is neither grouped nor selected: a word about it
     local f, b, d, len = song("loose", 100, 0.5, 24)
     local a, c = T.open({ tempo = 110, items = { { file = f, pos = 2, len = len }, { file = f, pos = 2, len = len } } }); T.set(a, b, d, 100)
-    T.apply(a, "action=match;align=1"); says("other microphone", "1 other item as long as this one stayed as it was: undo, select it too, Apply again")
+    T.apply(a, "action=match;align=1"); says("other microphone", "1 other item with the same start and end stayed as it was: undo, select it too, Apply again")
     a, c = T.open({ tempo = 110, items = { { file = f, pos = 2, len = len }, { file = f, pos = 40, len = len } } }); T.set(a, b, d, 100)
     r.SetMediaItemSelected(a, true); r.SetMediaItemSelected(c, true)
     T.apply(a, "action=stretch;quantize=straight"); says("another song selected", "1 more selected item was not changed")
