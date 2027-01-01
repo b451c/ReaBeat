@@ -121,6 +121,7 @@ def main():
     ap.add_argument("--bpm", type=float, default=120, help="tempo of the generated test audio")
     ap.add_argument("--seconds", type=float, default=60, help="its length")
     ap.add_argument("--dockheight", type=int, default=700, help="height of REAPER's docker")
+    ap.add_argument("--swellscale", help="Linux: scale of REAPER's own windows, e.g. 1.5")
     ap.add_argument("--licence", help="reaper-license.rk; without it the evaluation dialog covers the window")
     ap.add_argument("--extra-plugin", action="append", default=[])
     ap.add_argument("--timeout", type=int, default=600)
@@ -169,7 +170,8 @@ def main():
                 # macOS: both devices and a rate must be set, or a fresh profile stops on the audio device dialog
                 "coreaudioindevnew=<default system devices>\ncoreaudiooutdevnew=<default system devices>\n"
                 "coreaudiosrate=48000\ncoreaudiosrateuse=0\ncoreaudiobs=512\ncoreaudiobsuse=0\ncoreaudioignprojsr=1\n"
-                "[audioconfig]\nmode=4\n[nag]\nnag=65535\n[verchk]\nlastt=2000000000\n")
+                "[audioconfig]\nmode=4\n[nag]\nnag=65535\n[verchk]\nlastt=2000000000\n"
+                + ("[.swell]\nui_scale=%s\n" % a.swellscale if a.swellscale else ""))
     with open(os.path.join(out, "blank.rpp"), "w") as f:
         f.write('<REAPER_PROJECT 0.1 "7.0" 0\n>\n')
 

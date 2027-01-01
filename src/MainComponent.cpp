@@ -269,23 +269,25 @@ private:
     bool canDownload_ = true;
 };
 
-// UI scale for a user who never chose one. Only Windows needs it: macOS sizes
-// are points already, and on Linux JUCE has its own display scale. A process
-// without DPI awareness reports 96 dpi here and is scaled by Windows itself.
+// UI scale for a user who never chose one. macOS sizes are points already.
+// Windows: a process without DPI awareness reports 96 dpi here and is scaled by
+// Windows itself. Linux: the scale REAPER uses for its own windows; JUCE reads
+// the display scale only in applications, in a plugin it is always 1.
 static float defaultUiScale()
 {
+    float displayScale = 1.0f;
 #ifdef _WIN32
     using GetDpiForWindowFn = UINT(WINAPI*)(HWND);  // Windows 10 1607+
     static const auto getDpi = reinterpret_cast<GetDpiForWindowFn>(
         reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
-    const float dpiScale = getDpi ? static_cast<float>(getDpi(GetMainHwnd())) / 96.0f : 1.0f;
+    if (getDpi) displayScale = static_cast<float>(getDpi(GetMainHwnd())) / 96.0f;
+#elif defined(__linux__)
+    displayScale = static_cast<float>(SWELL_GetScaling256()) / 256.0f;  // 0 when REAPER does not have it
+#endif
     float best = 1.0f;
     for (float s : {1.25f, 1.5f, 2.0f})  // the largest menu entry that is not too big
-        if (s <= dpiScale + 0.01f) best = s;
+        if (s <= displayScale + 0.01f) best = s;
     return best;
-#else
-    return 1.0f;
-#endif
 }
 
 // --- Remembered choices (ExtState "ReaBeat") ---

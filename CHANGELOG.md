@@ -2,6 +2,11 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.8] - 2027-01-01
+
+### Fixed
+- **Linux: the window was very small on a high-resolution display.** Until a scale was picked under Options > UI scale, ReaBeat always started at 100 %. It now starts at the scale REAPER uses for its own windows (at most 200 %), as on Windows. A scale you picked stays.
+
 ## [2.1.7] - 2027-01-01
 
 Follow-up to 2.1.6 for stretch markers on an item that does not start on a bar line.
