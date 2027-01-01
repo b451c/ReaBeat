@@ -267,7 +267,9 @@ local function song(id, file, title)
     row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len, string.format("%.6f", off), bar, said or "")
     if tail then
       -- 30 ms is what the plugin calls on the bar; the exact distance is in match.csv
-      T.check(id .. " " .. action .. ": the bar in the status", tail == "" or (align == 1 and said == bar and math.abs(off) < ON_GRID),
+      local beside = tonumber(tail:match("^, first downbeat (%d+) ms off the bar$"))
+      T.check(id .. " " .. action .. ": the bar in the status", tail == "" or (align == 1
+          and (said == bar and math.abs(off) < ON_GRID or beside and math.abs(math.abs(off) * 1000 - beside) < 1 and math.abs(off) >= ON_GRID - 0.0005)),
         string.format("first downbeat %.1f ms from bar %d, status '%s'", off * 1000, bar, text))
     end
     return x, was, off, said

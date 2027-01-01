@@ -75,6 +75,16 @@ return function(T)
     untouched("x wrong intro, again: ", item, "action=match;align=1")
   end
 
+  -- Steady or not is decided by the recording: the same at every project tempo
+  for _, tempo in ipairs({ 60, 75, 113, 170 }) do
+    local b6, d6 = T.beats(1, 0.5, 120, 4)
+    for i = 1, 120 do if i % 4 ~= 1 and i % 5 < 2 then b6[i] = b6[i] + 0.022 end end
+    b6[1] = b6[1] + 0.05; d6[1] = b6[1]
+    local item = T.open({ tempo = tempo, items = { { file = long, pos = 9, offs = 0.5, len = 61 } } })
+    T.set(item, b6, d6, 120); T.apply(item, "action=match;align=1")
+    T.near("x loosely played, project at " .. tempo .. ": downbeats on bar lines", T.max_dev({ table.unpack(d6, 2) }, function(x) return T.bar_distance(T.heard(item, x)) end), 0, 0.0005)
+  end
+
   -- the normal use still works: { project, item, first downbeat, position, length }
   for _, c in ipairs({ { 120, 100, 0.5, 4, 30 }, { 100, 99, 0, 0, 2.3 }, { 100, 98, 0, 2.4, 4.8 }, { 151.6637, 155.0008, 0, 0, 6.2 }, { 170.33, 170.99, 0, 1.409029, 2.8 }, { 120, 120, 0.02, 4, 30 }, { 120, 119.9, 0, 0, 40 }, { 120, 120, 0.5, 0, 30 } }) do
     local project, own, first, pos, len = table.unpack(c)
