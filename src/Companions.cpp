@@ -21,6 +21,21 @@ double rateOf(MediaItem_Take* take)
     return rate > 0 ? rate : 1.0;
 }
 
+// The same part of files of the same length, as microphones of one recording have it. Parts of two
+// songs can have the same start and end in the project, but not this
+bool sameCut(MediaItem* a, MediaItem* b)
+{
+    auto cut = [](MediaItem* item)
+    {
+        auto* take = GetActiveTake(item);
+        auto* source = take ? GetMediaItemTake_Source(take) : nullptr;
+        bool isQN = false;
+        return std::pair(source ? GetMediaSourceLength(source, &isQN) : -1.0, take ? GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") : 0.0);
+    };
+    const auto x = cut(a), y = cut(b);
+    return std::abs(x.first - y.first) < 0.001 && std::abs(x.second - y.second) < 0.001;
+}
+
 std::string fileOf(MediaItem* item)
 {
     auto* take = GetActiveTake(item);
@@ -247,7 +262,7 @@ std::vector<MediaItem*> Companions::of(MediaItem* item, const MediaItem* except,
     auto anotherTempo = [&](MediaItem* other)
     {
         // Detected wrongly on one microphone, or a take that breathes
-        if (std::abs(start(other) - start(item)) < 0.001 && std::abs(end(other) - end(item)) < 0.001)
+        if (std::abs(start(other) - start(item)) < 0.001 && std::abs(end(other) - end(item)) < 0.001 && sameCut(other, item))
             return false;
         if (!file.empty() && fileOf(other) == file)
             return false;
@@ -348,8 +363,8 @@ void Companions::share(std::vector<MediaItem*>& ofA, MediaItem* a, std::vector<M
                     to.erase(there);
                 continue;
             }
-            // Not in both lists: only with the very start and end of the other one
-            if (there == to.end() && distance(item, other).first > 0)
+            // Not in both lists: only with the very start and end of the other one, and not of its own
+            if (there == to.end() && (distance(item, other).first > 0 || distance(item, own).first <= 0))
                 continue;
             if (there == to.end())
                 to.push_back(item);

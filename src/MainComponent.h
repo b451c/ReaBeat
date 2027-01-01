@@ -272,6 +272,8 @@ private:
     MediaItem* itemToShow();
     int selectedCount_ = 0;
     void* touchedTrack_ = nullptr;
+    void* keptFrom_ = nullptr;      // touched without a click on its item: the window stayed
+    double keptAt_ = 0;             // edit cursor then
     // Stretch marker edits are for the items recorded with this one too, see Companions::inStep
     void editMarker(const std::function<bool(MediaItem*, MediaItem_Take*, const std::vector<MediaItem*>&)>& edit,
                     const char* done, const char* failed);

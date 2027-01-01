@@ -239,7 +239,7 @@ reaper_reabeat.dylib / .dll / .so
 
 ## Tested On
 
-Version 2.1.8, with the automated suites in `tests/` (detection, every action and the window in a real REAPER, real songs):
+Version 2.1.9, with the automated suites in `tests/` (detection, every action and the window in a real REAPER, real songs):
 
 | Platform | OS | Architecture | REAPER |
 |----------|----|-------------|--------|
@@ -247,7 +247,7 @@ Version 2.1.8, with the automated suites in `tests/` (detection, every action an
 | Windows | Windows 11 Pro | x64 | 7.0, 7.79, 7.86 |
 | Linux | Ubuntu 24.04 | x86_64 | 7.75, 7.79, 7.86 |
 
-The macOS Intel build was run under Rosetta 2 (detection and packaging). The Linux aarch64 build comes from the same sources and release workflow, but was not run for this release.
+The macOS Intel build was run under Rosetta 2 (detection, every action and packaging). The Linux aarch64 build comes from the same sources and release workflow, but was not run for this release.
 
 ## Previous Version (v1.3.1)
 

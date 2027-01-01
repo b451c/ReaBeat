@@ -257,7 +257,11 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
     if (reference)
         known.push_back(reference->item);
     const int leftAlone = static_cast<int>(std::count_if(sameSpan.begin(), sameSpan.end(),
-        [&](MediaItem* i) { return std::find(known.begin(), known.end(), i) == known.end(); }));
+        [&](MediaItem* i)
+        {
+            // One that is selected and was not changed is another recording: selectedBesides counts it
+            return GetMediaItemInfo_Value(i, "B_UISEL") == 0 && std::find(known.begin(), known.end(), i) == known.end();
+        }));
     const Overlap overlapBefore = overlapOf(item);
 
     Result result;
@@ -352,8 +356,8 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             {
                 result.level = Level::kWarning;
                 result.message = ownBpm
-                    ? format("Grid set to %.1f BPM, but the beats do not stay on it. Check the BPM, or use Variable - bars", played)
-                    : format("Grid set to %.1f BPM, but the item's tempo changes and leaves it: use Variable - bars", played);
+                    ? format("Grid set to %.1f BPM, but many beats leave it. Check the BPM, or use Variable - bars", played)
+                    : format("Grid set to %.1f BPM, but many beats leave it. If the tempo changes, use Variable - bars", played);
                 result.message += midiText(midi);
             }
             else
@@ -397,7 +401,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             if (aligned.drifts)
             {
                 result.level = Level::kWarning;
-                result.message += ". Its tempo changes, so it leaves the grid: Insert Stretch Markers with Project grid keeps it there";
+                result.message += ". Many of its beats leave the grid. If its tempo changes, Insert Stretch Markers with Project grid holds it";
             }
             break;
         }
@@ -459,7 +463,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             break;  // handled above
     }
 
-    if (editsItem && result.level == Level::kSuccess)
+    if (editsItem && result.count > 0)
         if (const auto text = around(overlapBefore, overlapOf(item), leftAlone, selectedBesides(known),
                                      leftMidi, companionLost); !text.empty())
         {

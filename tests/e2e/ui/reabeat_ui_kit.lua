@@ -27,6 +27,8 @@ U.run(function()
   reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 1)); reaper.Main_OnCommand(40914, 0); sleep(0.6)  -- last touched = selected
   reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 2)); reaper.Main_OnCommand(40914, 0); sleep(0.6)
   check("its track touched, a fader for example: the beats stay", shows("room") and state().detected == "1", state().source)
+  reaper.SetEditCurPos(1, false, false); sleep(0.6)
+  check("the edit cursor moved elsewhere: they stay too", shows("room") and state().detected == "1", state().source)
   reaper.SetMediaItemInfo_Value(snare, "I_GROUPID", 0); U.selectOnly(snare); check("(snare detected)", U.detect() and shows("snare"), state().source)
   reaper.SetMediaItemInfo_Value(snare, "I_GROUPID", 1); U.selectOnly(room); all()
   reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 0)); reaper.Main_OnCommand(40914, 0); sleep(0.6)

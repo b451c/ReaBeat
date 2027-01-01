@@ -83,6 +83,9 @@ return function(T)
     T.apply(a, "action=match;align=1"); T.near("5 another loop keeps its speed", T.info(c).rate, 1, 1e-9); says("another loop", "1 more selected item was not changed")
     local m1, m2 = T.open({ tempo = 110, items = { { file = f, len = len }, { file = T.wav("hat", b, len), len = len } } }); T.set(m1, b, d, 100); T.set(m2, b2, d2, 75); pick(m1, m2)
     T.apply(m1, "action=match;align=1"); T.near("5 a microphone that was detected wrongly goes along", T.info(m2).rate, 1.1, 1e-6)
+    -- parts of two songs, cut at the same places: each its own
+    m1, m2 = T.open({ tempo = 120, items = { { file = f, pos = 4, offs = 2, len = 16 }, { file = f2, pos = 4, offs = 5, len = 16 } } }); T.set(m1, b, d, 100); T.set(m2, b2, d2, 90); pick(m1, m2)
+    T.apply(m1, "action=match;align=1"); T.near("5 another song cut at the same places stays", T.info(m2).rate, 1, 1e-9); says("another song cut at the same places", "1 more selected item was not changed")
     a, c = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f2, len = len2 } } }); T.set(a, b, d, 100); T.set(c, b2, d2, 90); pick(a, c); T.apply(a, "action=match;align=1")
     T.apply(c, "action=match;align=1"); T.near("5 and gets its own", T.info(c).rate, 120 / 90, 1e-6); T.near("5 the first one is left alone", T.info(a).rate, 1.2, 1e-6)
   end
@@ -104,6 +107,12 @@ return function(T)
     T.apply(c1, "action=sync;ref=" .. T.guid(a1)); says("two kits", "4 items now follow"); says("two kits", "stayed as", true)
     T.near("5 two kits: the reference", T.max_dev(b, function(x) return T.heard(a1, x) - T.heard(a2, x) end), 0, 0.0005)
     T.near("5 two kits: the other", T.max_dev(b2, function(x) return T.heard(c1, x) - T.heard(c2, x) end), 0, 0.0005)
+    -- everything cut to the same start and end, one kit selected, the reference beside it: the kit stays one
+    do
+      local q = { T.open({ tempo = 120, items = { { file = f, len = 20 }, { file = f, len = 20 }, { file = f, len = 20 }, { file = f, len = 20 }, { file = g, len = 20 } } }) }
+      T.set(q[1], b, d, 100); T.set(q[5], b2, d2, 104); pick(q[1], q[2], q[3], q[4]); T.apply(q[1], "action=sync;ref=" .. T.guid(q[5]))
+      for i = 2, 4 do T.near("5 one kit beside the reference, track " .. i, T.max_dev({ table.unpack(b, 1, 30) }, function(x) return T.heard(q[1], x) - T.heard(q[i], x) end), 0, 0.0005) end
+    end
     a1, a2, c1 = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f, len = len }, { file = g, len = len } } })
     T.set(a1, b, d, 100); T.set(c1, b2, d2, 104); group(1, a1, a2); T.apply(c1, "action=sync;ref=" .. T.guid(a1)); says("as long as the other one, but changed", "stayed as", true)
     -- the microphone of the reference is selected with the other performance, as the status advises
@@ -130,10 +139,13 @@ return function(T)
     local lb, ld, t = {}, {}, 0.5
     for i = 0, 95 do lb[#lb + 1] = t; if i % 4 == 0 then ld[#ld + 1] = t end; t = t + 60 / (100 + 8 * math.sin(i / 12)) end
     a = T.open({ tempo = 120, items = { { file = T.wav("live5", lb, t), len = t } } }); T.set(a, lb, ld, 100)
-    T.apply(a, "action=tempomap;tempomode=constant"); says("constant map on a live recording", "the item's tempo changes and leaves it: use Variable - bars")
-    r.Undo_DoUndo2(0); T.apply(a, "action=tempomap;tempomode=bars"); says("variable map", "leaves it", true)
+    T.apply(a, "action=tempomap;tempomode=constant"); says("constant map on a live recording", "many beats leave it. If the tempo changes, use Variable - bars")
+    r.Undo_DoUndo2(0); T.apply(a, "action=tempomap;tempomode=bars"); says("variable map", "leave it", true)
     a = T.open({ tempo = 120, items = { { file = T.wav("live5", lb, t), len = t } } }); T.set(a, lb, ld, 100)
-    T.apply(a, "action=match;align=1"); says("match of a live recording", "Insert Stretch Markers with Project grid keeps it there")
+    T.apply(a, "action=match;align=1"); says("match of a live recording", "Insert Stretch Markers with Project grid holds it"); r.Undo_DoUndo2(0)
+    local mic = r.GetMediaItem(0, 0); r.InsertTrackAtIndex(1, false); local other = r.AddMediaItemToTrack(r.GetTrack(0, 1)); local tk = r.AddTakeToMediaItem(other)
+    r.SetMediaItemTake_Source(tk, r.PCM_Source_CreateFromFile(T.wav("live5b", lb, t))); r.SetMediaItemInfo_Value(other, "D_LENGTH", T.info(mic).len); a = mic
+    T.apply(a, "action=match;align=1"); says("and of its microphone, in spite of the first remark", "1 other item with the same start and end stayed"); says("still the first one", "Insert Stretch Markers with Project grid holds it")
     T.apply(a, "action=stretch;quantize=grid"); T.near("5 and that is what happens", T.max_dev(ld, function(x) return T.bar_distance(T.heard(a, x)) end), 0, 0.001)
   end
 

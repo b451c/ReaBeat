@@ -7,7 +7,7 @@
 return function(T)
   local silent = T.wav("quiet", {}, 60)
   local function open(o) o.items = { { file = silent, len = 60 } }; return T.open(o) end
-  local function warned() return T.status():find("the project is at") ~= nil end
+  local function warned() return T.status():find("but the item plays at", 1, true) ~= nil end
 
   -- bars of very different length, the first one the odd one out
   for _, first in ipairs({ 0.42, 0.85 }) do
@@ -50,11 +50,11 @@ return function(T)
   for _, c in ipairs({ { 120, true }, { 171, false }, { 85.5, false }, { 342, false }, { 165, false }, { 150, true } }) do
     local item = open({ tempo = c[1] }); T.set(item, b, d, 171); T.apply(item, "action=stretch;quantize=grid")
     T.check(string.format("w project at %g, item at 171: %s", c[1], c[2] and "warning" or "no warning"), warned() == c[2], T.status())
-    if c[2] then T.check(string.format("w project at %g: right numbers", c[1]), T.status():find(string.format("project is at %d BPM and the item at 171", c[1]), 1, true) ~= nil, T.status()) end
+    if c[2] then T.check(string.format("w project at %g: right numbers", c[1]), T.status():find(string.format("item plays at 171 BPM and the project at %d", c[1]), 1, true) ~= nil, T.status()) end
   end
   -- a map under a small part of the item does not make it fit
   local item = open({ markers = { { 0, 171 }, { 8, 120 } } }); T.set(item, b, d, 171); T.apply(item, "action=stretch;quantize=grid")
-  T.check("w project at the item's tempo only for its first 8 s: warning", warned() and T.status():find("at 120 BPM", 1, true) ~= nil, T.status())
+  T.check("w project at the item's tempo only for its first 8 s: warning", warned() and T.status():find("the project at 120", 1, true) ~= nil, T.status())
   -- an item on its own constant map is in place already, wherever its first beats are
   for name, start in pairs({ ["first beat late, its line before 0"] = { 0.014 }, ["slow start"] = { 1.1, 1.66, 2.7, 3.76, 4.8, 6.02, 6.96 }, ["first beat early"] = { 0.3 } }) do
     for _, pos in ipairs({ 0, 7.3 }) do

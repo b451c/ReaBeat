@@ -30,6 +30,7 @@ local SUCCESS = {
   "^Inserted %d+ stretch markers %(straight%)", "^Inserted %d+ stretch markers %(bars%)",
   "^Inserted %d+ stretch markers %(project grid%)", "^Inserted %d+ tempo markers?",
   "^MIDI click track: %d+ notes %- add an instrument to hear it", "^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)",
+  "^Grid set to [%d.]+ BPM, but many beats leave it%. If the tempo changes, use Variable %- bars$",   -- a song played without a click
 }
 -- Match had nothing to do. Nothing was applied, so the hook returns 0 (-1 in builds before that)
 local FOLLOWS = "The item already follows the project grid - nothing to change"
@@ -264,7 +265,7 @@ local function song(id, file, title)
     local off, bar = first_bar(it)
     local tail = text:match("^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)(.*)$")
     if tail then tail = tail:gsub("^, counted as [%d.]+ BPM, not [%d.]+", "") end  -- a fast song in half time
-    if tail then tail = tail:gsub("%. Its tempo changes, so it leaves the grid: .*$", "") end
+    if tail then tail = tail:gsub("%. Many of its beats leave the grid%. .*$", "") end
     local said = tail and tonumber(tail:match("^, first downbeat on bar (%-?%d+) of the project$"))
     row(csv.match, id, action, x.rate, x.pos - was.pos, x.offs - was.offs, x.len - was.len, string.format("%.6f", off), bar, said or "")
     if tail then

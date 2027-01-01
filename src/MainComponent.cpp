@@ -1439,7 +1439,10 @@ MediaItem* MainComponent::itemToShow()
 {
     const int n = CountSelectedMediaItems(nullptr);
     auto* touched = GetLastTouchedTrack();
-    const bool clicked = n == selectedCount_ && touched != touchedTrack_;
+    bool clicked = n == selectedCount_ && touched != touchedTrack_;
+    // After a fader was moved, a click on an item of its track touches no other one, but moves the edit cursor
+    const bool again = n == selectedCount_ && touched == touchedTrack_ && touched == keptFrom_ && GetCursorPosition() != keptAt_;
+    clicked = clicked || again;
     selectedCount_ = n;
     touchedTrack_ = touched;
     if (n < 2)
@@ -1472,7 +1475,10 @@ MediaItem* MainComponent::itemToShow()
         // A fader or a mute button touches the track too: no reason to take the beats away
         int x = 0, y = 0;
         GetMousePosition(&x, &y);
-        return !detected_ || isKnown(onTouched) || GetItemFromPoint(x, y, true, nullptr) == onTouched ? onTouched : current;
+        const bool change = !detected_ || isKnown(onTouched) || GetItemFromPoint(x, y, true, nullptr) == onTouched;
+        keptFrom_ = change ? nullptr : touched;
+        keptAt_ = GetCursorPosition();
+        return change ? onTouched : current;
     }
     for (int i = 0; !known && i < n; ++i)
         if (auto* item = GetSelectedMediaItem(nullptr, i); item && isKnown(item))

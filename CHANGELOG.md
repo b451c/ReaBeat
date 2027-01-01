@@ -7,10 +7,10 @@ All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](
 ReaBeat now looks at what lies around the item: the other microphones, MIDI, the next item, automation.
 
 ### Added
-- **Items recorded together change together.** Group the microphones of a drum kit in REAPER, or select them all, and detect one of them: Match Tempo, Insert Stretch Markers and Sync give all of them exactly the same change, so they stay in phase. The line with the file name shows how many items come along. Until now only the analysed item changed. If items of exactly the same length lie beside it and are neither grouped nor selected, the status line says that they stayed as they were. Selected MIDI goes along only if it was played with the recording, and a loop detected at another tempo is left alone. Edits of single stretch markers are made in all items that have the same markers.
+- **Items recorded together change together.** Group the microphones of a drum kit in REAPER, or select them all, and detect one of them: Match Tempo, Insert Stretch Markers and Sync give all of them exactly the same change, so they stay in phase. The line with the file name shows how many items come along. Until now only the analysed item changed. If items with the same start and end lie beside it and are neither grouped nor selected, the status line says that they stayed as they were. Selected MIDI goes along only if it was played with the recording, and a loop detected at another tempo is left alone. Edits of single stretch markers are made in all items that have the same markers.
 - **With several items selected the window stays with the one you detected.** Until now it always showed the topmost one, so adding the other microphones to the selection took the beats away. In a group, a click on another track shows the item there.
 - **MIDI and a new grid.** A tempo map, Sync and "Set project tempo" move MIDI, because REAPER stores it in beats. ReaBeat now compares the notes with the old grid and with the recording: a part programmed on the grid follows the new one, a part played along with the recording keeps its timing. The new **MIDI** list beside the tempo map modes sets it by hand.
-- **Results are kept in the project file**: beats, your corrections, meter and BPM are there again when the project is opened. Parts you split off and copies of an item bring their beats along.
+- **Results are kept in the project file**: beats, your corrections, meter and BPM are there again when the project is opened. After a correction REAPER asks before it closes the project without saving. Parts you split off and copies of an item bring their beats along.
 - **Match Tempo on a take that was cut into pieces**, or on loop copies side by side: select them all, and they change their speed together and still join without a gap.
 
 ### Changed
@@ -20,9 +20,12 @@ ReaBeat now looks at what lies around the item: the other microphones, MIDI, the
 - **"Set project tempo"**: loops and other audio files that are cut to the old tempo and lie on its grid, and markers and regions on its beat lines, go along like the MIDI (in projects with REAPER's timebase "beats"). Recordings stay as they are.
 - **MIDI Click Track** again on the same item updates the click track that is there and keeps its instrument, instead of adding a second one.
 - "Match to:" lists only items of the project you are in.
+- **The status line says when an action is not the right one for the item**: a constant tempo map, or Match Tempo, on a recording whose tempo changes; Quantize "Bars" with markers on the downbeats only, which moves nothing. "Project grid" on an item at another tempo now advises Match Tempo instead of a new tempo for the whole project.
+- Undo in the window says what it brought back, or that there is nothing to undo there. Apply says when it replaced stretch markers you had edited by hand.
 
 ### Fixed
 - **Slow songs played at half speed.** A song of 72 BPM can be detected as 144. Match Tempo in a project at 72 then halved its speed, and Sync did the same with two takes of 76 and 80 BPM. ReaBeat now counts it in the octave closest to the target and says so: "counted as 72.0 BPM, not 144.0". A BPM you corrected and a target you typed are used as they are.
+- **"Set project tempo" after Match Tempo** set the BPM of the file, not the one that is heard, so the grid did not fit the item.
 - **After a tempo map or Sync, a later change of the tempo pulled the other microphones away** from the analysed one. Audio that plays along with the map is now pinned to time like the item itself, unless you chose a timebase for it.
 - **Sync moved a short part to the start of the song.** A part that lies further inside the reference, such as a solo of another take, now stays there and goes to the nearest bar.
 - Match Tempo and "Project grid" say when the item now runs into the next one or begins before the previous one ends.

@@ -518,7 +518,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
 <ul>
   <li><strong>[/2] button</strong> &mdash; halve the displayed BPM (useful when detection doubles the tempo)</li>
   <li><strong>[x2] button</strong> &mdash; double the displayed BPM (useful when detection halves the tempo)</li>
-  <li><strong>"Set project tempo" button</strong> &mdash; sets the REAPER project tempo to this BPM (not in a project with a tempo map: use Insert Tempo Map there). Recordings stay as they are. What is programmed on the grid goes along: MIDI (see <a href="#midi">MIDI in the project</a>) and, with REAPER's project timebase "beats", loops and other audio files cut to the old tempo, and markers and regions on its beat lines; the status line counts the audio items</li>
+  <li><strong>"Set project tempo" button</strong> &mdash; sets the REAPER project tempo to the BPM the item plays at (not in a project with a tempo map: use Insert Tempo Map there). That is the BPM shown, unless the item plays faster or slower than its file, for example after Match Tempo. Recordings stay as they are. What is programmed on the grid goes along: MIDI (see <a href="#midi">MIDI in the project</a>) and, with REAPER's project timebase "beats", loops and other audio files cut to the old tempo, and markers and regions on its beat lines; the status line counts the audio items</li>
   <li><strong>"Align first downbeat to bar"</strong> &mdash; shifts the item so its downbeats land on bar lines. In a steady song that is the grid most of its beats are on; in one that speeds up or slows down, the first downbeat itself goes to a bar line. The start of the item is never cut: if the item would have to begin before the start of the project, it goes to the next bar (up to 30 ms are left as they are). For a song that sits at the very start of the project this is the usual case: it then begins in bar 2. The status line names the bar when the first downbeat is on it, or says how far off it is</li>
   <li>An item that already follows the project grid, for example on a tempo map made from it, is left as it is. The status line says so.</li>
 </ul>
@@ -537,7 +537,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
 <table>
   <thead><tr><th>Sub-mode</th><th>Behavior</th><th>Best for</th></tr></thead>
   <tbody>
-    <tr><td>Constant</td><td>Single BPM for the entire item</td><td>Studio recordings with steady tempo</td></tr>
+    <tr><td>Constant</td><td>Single BPM for the entire item. If the item does not keep to one tempo, the status line says so: use Variable - bars then</td><td>Studio recordings with steady tempo</td></tr>
     <tr><td>Variable - bars</td><td>BPM recalculated at each downbeat</td><td>Live recordings with gradual drift</td></tr>
     <tr><td>Variable - beats</td><td>BPM recalculated at each beat</td><td>Rubato performances, extreme variation</td></tr>
   </tbody>
@@ -575,7 +575,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
   </tbody>
 </table>
 
-<p>The status line says what was done, for example "MIDI: 8 items on the new grid, 1 item as played". A timebase that you set for an item or a track in REAPER always wins. MIDI behind the recording, where the old grid comes back, is not touched.</p>
+<p>The list also counts for "Set project tempo" while Insert Tempo Map is selected; otherwise that button, and Sync, work as with Automatic. The status line says what was done, for example "MIDI: 8 items on the new grid, 1 item as played". A timebase that you set for an item or a track in REAPER always wins. MIDI behind the recording, where the old grid comes back, is not touched.</p>
 
 <h2 id="stretch-markers">Insert Stretch Markers</h2>
 
@@ -584,7 +584,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
 <h3>Scope</h3>
 <ul>
   <li><strong>Every beat</strong> &mdash; a stretch marker at each detected beat position</li>
-  <li><strong>Downbeats only</strong> &mdash; markers only at bar boundaries (fewer markers, less warping)</li>
+  <li><strong>Downbeats only</strong> &mdash; markers only at bar boundaries (fewer markers, less warping). Not together with "Bars": that mode leaves the downbeats where they are, so nothing would move</li>
 </ul>
 
 <h3>Quantize modes</h3>
@@ -607,7 +607,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
   <li><strong>0%</strong> &mdash; no movement, equivalent to Off</li>
 </ul>
 <p>With Project grid, Strength is about the looseness of the single beats. That a whole song lies beside the grid, or slowly drifts away from it, is corrected completely at any strength above 0%.</p>
-<p>This is the same concept as quantize strength in Pro Tools, Ableton, Cubase, Logic and Studio One. The slider is hidden when quantize mode is Off.</p>
+<p>This is the same concept as quantize strength in Pro Tools, Ableton, Cubase, Logic and Studio One. The slider is hidden when nothing is moved: with quantize mode Off, and with Bars when only the downbeats get markers.</p>
 
 <h3>Stretch mode</h3>
 <p>Choose the time-stretch algorithm for the markers:</p>
@@ -632,7 +632,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
 
 <p>The line with the file name shows how many items come along ("kick.wav (3:12) + 7 items"), and so does the status line after Apply. Groups count only while item grouping is switched on in REAPER (Options menu). If one item of the group is locked or reversed, nothing is changed and the status line names the reason.</p>
 
-<p>If you forget to group or select them, the status line warns you: "3 other items as long as this one stayed as they were". Undo, select them too and Apply again. Automation of the tracks goes along when REAPER's option "Move envelope points with media items" is on.</p>
+<p>If you forget to group or select them, the status line warns you: "3 other items with the same start and end stayed as they were". Undo, select them too and Apply again. Automation of the tracks goes along when REAPER's option "Move envelope points with media items" is on.</p>
 
 <h2 id="click-track">MIDI Click Track</h2>
 

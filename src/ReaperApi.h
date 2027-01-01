@@ -38,6 +38,7 @@
 #define REAPERAPI_WANT_format_timestr_pos
 #define REAPERAPI_WANT_GetActiveTake
 #define REAPERAPI_WANT_GetCurrentProjectInLoadSave
+#define REAPERAPI_WANT_GetCursorPosition
 #define REAPERAPI_WANT_GetEnvelopePoint
 #define REAPERAPI_WANT_GetExtState
 #define REAPERAPI_WANT_GetItemFromPoint
