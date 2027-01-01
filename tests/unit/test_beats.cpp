@@ -435,6 +435,27 @@ TEST(partCounts, "Part: the bar an item is cut at is not one of its bars")
     has({0.0, 40.0}, 60, 15);    // the whole piece
 }
 
+// 2.1.5 left out the bar an item was cut a few ms behind: 32 beats, 7 bars.
+TEST(partJustBefore, "Part: a bar line just before the start is the first bar")
+{
+    const auto beats = steadyBeats(1.0, 0.5, 60);
+    std::vector<float> downbeats;
+    for (size_t i = 0; i < beats.size(); i += 4)
+        downbeats.push_back(beats[i]);
+    for (const double behind : {0.0, 0.002, 0.01, 0.029})
+    {
+        const SourceRange part{5.0 + behind, 21.0 + behind};
+        CHECK(part.count(beats) == 33);
+        CHECK(part.countBars(downbeats, beats) == 8);
+        const auto r = partOf(beats, 31.0, {5.0 + behind, 21.0 + behind});
+        CHECK(r.beats.size() == 33);
+        CHECK(!r.downbeats.empty() && std::abs(r.downbeats.front() - r.beats.front()) < 0.001f);
+    }
+    const SourceRange later{5.05, 21.05};
+    CHECK(later.count(beats) == 32);
+    CHECK(later.countBars(downbeats, beats) == 7);
+}
+
 TEST(partOctave, "Part: the BPM shown can be an octave away from the beats")
 {
     const auto fast = steadyBeats(0.5, 0.3, 300);                  // 200 BPM, shown as 100

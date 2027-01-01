@@ -2,6 +2,18 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.6] - 2027-01-01
+
+Follow-up to 2.1.5 for items cut close to a bar line.
+
+### Fixed
+- **An item cut a few milliseconds behind a bar line lost its first bar.** Cut by hand or right at the attack, an item often starts just behind the detected beat. ReaBeat then left that beat out: one bar less in the window, no click on the first beat, and a tempo map that began with a bar of three beats. A beat up to 30 ms before the start of an item now belongs to it, in the window, in the counts and in every action.
+- A bar line just before the start of an item that was made shorter was drawn at the left edge with the number 0.
+- An item cut a little behind its last bar line showed the number of a bar that "9 beats, 2 bars" did not count.
+- A tempo map keeps the bar line an item starts on when the first beat is up to 30 ms before it (20 ms until now). A short item right behind a tempo change is matched to the tempo it lies in, even if its first beat is just before the change.
+
+Items that play their whole file give the same beats, bar lines and BPM as before.
+
 ## [2.1.5] - 2027-01-01
 
 Follow-up to 2.1.4 for items that play a part of their file.

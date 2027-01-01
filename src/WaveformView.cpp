@@ -217,6 +217,7 @@ void WaveformView::zoomToFit()
 float WaveformView::timeToX(double time) const
 {
     if (viewDuration_ <= 0) return 0.0f;
+    if (time < from_ && time >= firstShown()) time = from_;
     return static_cast<float>((time - viewStart_) / viewDuration_ * getWidth());
 }
 
@@ -679,8 +680,7 @@ void WaveformView::paint(juce::Graphics& g)
     if (markerEditMode_)
     {
         // Dim neural beat reference lines
-        auto visStart = std::lower_bound(beats_.begin(), beats_.end(),
-                                         static_cast<float>(viewStart_ - 0.01));
+        auto visStart = std::lower_bound(beats_.begin(), beats_.end(), firstVisible());
         auto visEnd = std::upper_bound(beats_.begin(), beats_.end(),
                                        static_cast<float>(viewStart_ + viewDuration_ + 0.01));
         g.setColour(juce::Colour(0x18808080));
@@ -722,8 +722,7 @@ void WaveformView::paint(juce::Graphics& g)
     }
 
     // ---- Bars in view ----
-    auto dbVisStart = std::lower_bound(downbeats_.begin(), downbeats_.end(),
-                                       static_cast<float>(viewStart_ - 0.01));
+    auto dbVisStart = std::lower_bound(downbeats_.begin(), downbeats_.end(), firstVisible());
     auto dbVisEnd = std::upper_bound(downbeats_.begin(), downbeats_.end(),
                                      static_cast<float>(viewStart_ + viewDuration_ + 0.01));
     int visibleDb = static_cast<int>(std::distance(dbVisStart, dbVisEnd));
@@ -796,8 +795,7 @@ void WaveformView::paint(juce::Graphics& g)
     // ---- Beat markers (beat mode only - in marker mode, drawn as dim reference above) ----
     if (!markerEditMode_)
     {
-    auto visStart = std::lower_bound(beats_.begin(), beats_.end(),
-                                     static_cast<float>(viewStart_ - 0.01));
+    auto visStart = std::lower_bound(beats_.begin(), beats_.end(), firstVisible());
     auto visEnd = std::upper_bound(beats_.begin(), beats_.end(),
                                    static_cast<float>(viewStart_ + viewDuration_ + 0.01));
     int visibleBeats = static_cast<int>(std::distance(visStart, visEnd));
@@ -851,8 +849,10 @@ void WaveformView::paint(juce::Graphics& g)
     g.setFont(smallFont());
 
     int lastDownbeatX = -kMinLinePx;
-    const auto firstBar = static_cast<size_t>(std::lower_bound(downbeats_.begin(), downbeats_.end(), from_ - 0.001f)
-                                              - downbeats_.begin());
+    barNumbers_.clear();
+    const SourceRange shown{from_, to_};
+    const int firstBar = static_cast<int>(shown.inside(downbeats_).first);
+    const int bars = static_cast<int>(shown.countBars(downbeats_, beats_));
     for (auto dit = dbVisStart; dit != dbVisEnd; ++dit)
     {
         size_t di = static_cast<size_t>(std::distance(downbeats_.begin(), dit));
@@ -894,10 +894,13 @@ void WaveformView::paint(juce::Graphics& g)
             if (!denseBars) g.drawVerticalLine(ix + 1, 1.0f, waveH - 1.0f);
         }
 
-        // Counted from the first bar of the item. A number that would be cut off is left out
-        const juce::String number(static_cast<int>(di + 1) - static_cast<int>(firstBar));
-        if (showBarNums && static_cast<float>(ix + 4 + juce::GlyphArrangement::getStringWidthInt(smallFont(), number)) <= w)
+        // The bars of the item are numbered as they are counted under the waveform: not the line
+        // it is cut at. A number that would be cut off is left out
+        const int bar = static_cast<int>(di) - firstBar + 1;
+        const juce::String number(bar);
+        if (showBarNums && bar <= bars && static_cast<float>(ix + 4 + juce::GlyphArrangement::getStringWidthInt(smallFont(), number)) <= w)
         {
+            barNumbers_.push_back(bar);
             g.setColour(WC::gold);
             g.drawText(number, ix + 4, 1, barNumW + 2, 13, juce::Justification::centredLeft, false);
         }
@@ -909,8 +912,7 @@ void WaveformView::paint(juce::Graphics& g)
     // In beat mode: teal reference lines
     if (!reaperMarkers_.empty())
     {
-        auto rmVisStart = std::lower_bound(reaperMarkers_.begin(), reaperMarkers_.end(),
-                                           static_cast<float>(viewStart_ - 0.01));
+        auto rmVisStart = std::lower_bound(reaperMarkers_.begin(), reaperMarkers_.end(), firstVisible());
         auto rmVisEnd = std::upper_bound(reaperMarkers_.begin(), reaperMarkers_.end(),
                                          static_cast<float>(viewStart_ + viewDuration_ + 0.01));
 

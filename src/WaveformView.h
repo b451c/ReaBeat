@@ -3,6 +3,7 @@
 #include <vector>
 #include <functional>
 #include "BeatGaps.h"
+#include "SourceRange.h"
 
 // Interactive waveform editor with beat markers, zoom/scroll, and beat editing.
 // Professional musicians can add, delete, drag beats, and toggle downbeat status.
@@ -140,7 +141,11 @@ private:
     float from_ = 0, to_ = 0;  // what is shown when zoomed out, in source time
     double length() const { return static_cast<double>(to_) - from_; }
     bool isZoomed() const { return hasData_ && viewDuration_ < length() - 0.01; }
-    bool isShown(float time) const { return time >= from_ - 0.001f && time <= to_ + 0.001f; }
+    bool isShown(float time) const { return time >= firstShown() && time <= to_ + 0.001f; }
+    // A beat just before the item belongs to it and is drawn at its start (timeToX)
+    float firstShown() const { return from_ - static_cast<float>(kJustBefore); }
+    float firstVisible() const { return viewStart_ <= from_ ? firstShown() : static_cast<float>(viewStart_ - 0.01); }
+    std::vector<int> barNumbers_;  // as painted, for the UI tests
     float peaksFrom_ = 0, peaksTo_ = 0;  // the part the peaks cover
     double peaksPerSec() const { return static_cast<double>(peaks_.size()) / (static_cast<double>(peaksTo_) - peaksFrom_); }
     // The view inside from_..to_

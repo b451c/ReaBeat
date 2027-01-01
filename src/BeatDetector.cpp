@@ -316,13 +316,12 @@ SourceRange BeatDetector::withContext(SourceRange part, double length)
 void BeatDetector::keepPart(DetectionResult& result, const std::vector<float>& tapped,
                             SourceRange part, bool levelIsDecided)
 {
-    constexpr double kSameTime = 0.001;  // as in ReaperActions: a beat on the edge is audible
     constexpr size_t kEnough = 4;        // beats for a confidence of their own
 
     const auto inside = [&](const std::vector<float>& all)
     {
-        return std::pair(std::lower_bound(all.begin(), all.end(), static_cast<float>(part.from - kSameTime)),
-                         std::upper_bound(all.begin(), all.end(), static_cast<float>(part.to + kSameTime)));
+        const auto [from, end] = part.inside(all);
+        return std::pair(all.begin() + static_cast<long>(from), all.begin() + static_cast<long>(end));
     };
 
     auto [first, last] = inside(result.beats);

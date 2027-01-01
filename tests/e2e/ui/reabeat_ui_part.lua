@@ -133,6 +133,49 @@ U.run(function()
   local beats, bars = counts()
   check("four bars are four, not five", beats == 17 and bars == 4, state().beatCountText)
   U.snapshot("part-four-bars", 2)
+  -- The left edge at a bar line, then a little behind it, as a cut by hand or at the attack: the
+  -- same bars. RED in 2.1.5: a bar number 0 up to 10 ms behind it, one bar less in the counts
+  local function numbers() return state().barNumbers or "" end
+  local one = nums(state().firstDownbeats)
+  local bar = one and one[4]
+  if check("the detected bar lines are known", bar ~= nil, state().firstDownbeats) then
+    for _, zoomed in ipairs({ false, true }) do
+      plays(bar, bar + 9.0)
+      local r2, want = U.rect(state().wave), nil
+      for _, ms in ipairs({ 0, 1, 2, 5, 9, 10, 11, 20, 29, 35, 60 }) do
+        plays(bar + ms / 1000, bar + 9.0)
+        if zoomed and ms == 0 then U.wheel(r2.x, r2.y + r2.h * 0.4, 1); sleep(0.2) end
+        local b2, bars2 = counts()
+        want = want or { b2, bars2, numbers() }
+        local tag = string.format("start %d ms behind a bar line%s: ", ms, zoomed and ", zoomed" or "")
+        if ms < 30 then
+          check(tag .. "the same beats and bars", b2 == want[1] and bars2 == want[2], state().beatCountText .. ", want " .. want[1] .. " / " .. want[2])
+          check(tag .. "the first number is 1", numbers():match("^1,2,") ~= nil, numbers())
+        else
+          check(tag .. "that bar is not in the item", b2 == want[1] - 1 and bars2 == want[2] - 1, state().beatCountText)
+          check(tag .. "the first number is 1", numbers():match("^1,2") ~= nil, numbers())
+        end
+        if ms == 9 and not zoomed then U.snapshot("part-behind-the-one", 2) end
+      end
+    end
+    -- Two bars and a little of the third: it is not counted, so it gets no number. A beat more: it is
+    for _, c in ipairs({ { 0.003, "1,2" }, { 0.15, "1,2" }, { 0.5, "1,2,3" } }) do
+      plays(bar, bar + 2 * 240 / 130 + c[1])
+      local _, bars2 = counts()
+      check(string.format("cut %.3f s behind two bars: numbers and count agree", c[1]),
+            numbers() == c[2] and select(2, c[2]:gsub("%d", "")) == bars2, numbers() .. " | " .. state().beatCountText)
+    end
+    -- The same item detected anew
+    plays(bar + 0.02, bar + 9.0)
+    local b2, bars2 = counts()
+    check("detected anew", detectAgain())
+    sleep(0.4)
+    local b3, bars3 = counts()
+    check("detected anew: the same beats, bars and numbers", b3 == b2 and bars3 == bars2 and numbers():match("^1,2,") ~= nil,
+          state().beatCountText .. " " .. numbers())
+    plays(75, 99)
+    check("the long item detected again", detectAgain())
+  end
   plays(75, 99)
   view = nums(state().view)
   check("longer again: everything is back", near(counts(), 52, 1) and near(view[1], 75, 0.01) and near(view[2], 24, 0.01),

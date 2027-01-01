@@ -351,6 +351,9 @@ struct UiTestAccess
         s.set("shown",         juce::String(mc.shown_.from, 3) + "," + juce::String(mc.shown_.to, 3));
         s.set("view",          juce::String(mc.waveformView.viewStart_, 3) + ","
                              + juce::String(mc.waveformView.viewDuration_, 3));
+        juce::StringArray bars;  // the numbers painted over the bar lines
+        for (int n : mc.waveformView.barNumbers_) bars.add(juce::String(n));
+        s.set("barNumbers",    bars.joinIntoString(","));
         s.set("bpmHintText",   mc.bpmHintLabel.getText());
         s.set("hintText",      mc.hintLabel.isShowing() ? mc.hintLabel.getText() : "-");
         s.set("helpText",      mc.helpLabel.isVisible() ? mc.helpLabel.getText() : "-");

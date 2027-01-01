@@ -1513,8 +1513,8 @@ void MainComponent::checkPart()
     else if (part.from > from + kEdge || end < to - kEdge)
     {
         const auto& beats = detection_.beats;
-        const std::vector<float> inside(std::lower_bound(beats.begin(), beats.end(), static_cast<float>(part.from)),
-                                        std::upper_bound(beats.begin(), beats.end(), static_cast<float>(end)));
+        const auto [first, last] = SourceRange{part.from, end}.inside(beats);
+        const std::vector<float> inside(beats.begin() + static_cast<long>(first), beats.begin() + static_cast<long>(last));
         // Half a percent: a piece that breathes has a slightly other BPM after every cut
         const double own = TempoEstimator::ofPart(inside, beats, detection_.tempo);
         if (std::abs(own / detection_.tempo - 1.0) > 0.005)

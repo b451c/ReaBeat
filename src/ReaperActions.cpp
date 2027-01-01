@@ -255,9 +255,10 @@ std::vector<Beat> collectBeats(const BeatData& data, const SourceMap& map, doubl
     return out;
 }
 
+// The same rule as in the window (SourceRange::inside)
 bool isAudible(const Beat& b, const SourceMap& map)
 {
-    return b.time >= map.itemStart() - kSameTime && b.time <= map.itemEnd() + kSameTime;
+    return b.src >= map.toSource(map.itemStart()) - kJustBefore && b.time <= map.itemEnd() + kSameTime;
 }
 
 // The beats inside the item. If no downbeat is among them, the bar phase comes
@@ -1059,11 +1060,11 @@ bool oldGridBehind(double rangeEnd, const std::vector<MediaItem*>& own, TempoMar
 
 // Writes points (the last one only marks the end) as tempo markers, replacing the
 // markers from the first point to rangeEnd and leaving the grid before and behind
-// that range as it was. own: the items the map is made from.
+// that range as it was. own: the items the map is made from, firstBeat: of the first one.
 // The first point may be moved to a bar line that is almost there, points is
 // updated. Returns the number of markers written.
 int writeTempoMap(std::vector<TempoPoint>& points, double beatQuarters, double rangeEnd,
-                  const std::vector<MediaItem*>& own)
+                  const std::vector<MediaItem*>& own, double firstBeat)
 {
     TempoMarker restore;
     const bool restoreBehind = oldGridBehind(rangeEnd, own, restore);
@@ -1072,12 +1073,18 @@ int writeTempoMap(std::vector<TempoPoint>& points, double beatQuarters, double r
     // The alternative is a bar of a few milliseconds.
     const double start = points.front().time;
     const double bar = std::max(0.0, nearestBarLine(start));
-    if (start < 0 || std::abs(bar - start) <= 0.020)
+    // Just before the item (kJustBefore): the bar line the item starts on stays
+    const double itemStart = GetMediaItemInfo_Value(own.front(), "D_POSITION");
+    const bool beforeItem = firstBeat < itemStart - kSameTime;
+    if (start < 0 || std::abs(bar - start) <= 0.020
+        || (beforeItem && bar >= start && bar <= itemStart + kSameTime
+            && bar - start <= itemStart - firstBeat + 0.020))
     {
         const double quarters = points[0].quarters;
         const double beat = beatQuarters * (points[1].time - start) / quarters;
-        // A constant map has one interval: only its first beat may differ
-        if (points.size() == 2 && std::abs(bar - start) > 1e-7 && quarters > beatQuarters + 1e-6)
+        // A constant map has one interval: only its first beat may differ. So it is with a first
+        // beat before the item: the others, which can be heard, are exactly on the grid
+        if ((points.size() == 2 || beforeItem) && std::abs(bar - start) > 1e-7 && quarters > beatQuarters + 1e-6)
         {
             points[0].quarters = beatQuarters;
             points.insert(points.begin() + 1, {start + beat, quarters - beatQuarters});
@@ -1623,7 +1630,7 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
                 snapped[i] = lines->at(pulse.place[i]);
                 // Before the anchor the project may still run at another tempo
                 const double ratio = (snapped[i + 1] - snapped[i]) / (beats[i + 1].time - beats[i].time);
-                if (beats[i].time < map.itemStart() - kSameTime || ratio < 0.8 || ratio > 1.25)
+                if (!isAudible(beats[i], map) || ratio < 0.8 || ratio > 1.25)
                 {
                     edge = i + 1;
                     inner = i + 2;
@@ -1797,7 +1804,7 @@ int ReaperActions::insertTempoMap(MediaItem_Take* take, MediaItem* item,
         // the grid, so later tempo edits must not stretch it.
         SetMediaItemInfo_Value(item, "C_BEATATTACHMODE", 0);
         TimebaseGuard timebaseGuard;
-        count = writeTempoMap(points, beatQuarters, beats.back().time + lastBeat, {item});
+        count = writeTempoMap(points, beatQuarters, beats.back().time + lastBeat, {item}, beats.front().time);
     }
 
     char label[64];
@@ -1828,12 +1835,13 @@ struct ProjectTempo
 
 // Without the last beat: a map made from the item ends there. The window asks for this
 // all the time, so a few hundred beats have to do.
-ProjectTempo tempoUnder(const std::vector<Beat>& beats)
+// Not before `from`, the item start: a beat just before it can be in another tempo.
+ProjectTempo tempoUnder(const std::vector<Beat>& beats, double from)
 {
     const size_t step = 1 + beats.size() / 512;
     std::vector<double> tempos;
     for (size_t i = 0; i < std::max<size_t>(1, beats.size() - 1); i += step)
-        tempos.push_back(projectBpmAt(beats[i].time));
+        tempos.push_back(projectBpmAt(std::max(from, beats[i].time)));
     ProjectTempo t;
     t.bpm = lowerMedian(tempos);
     const auto others = std::count_if(tempos.begin(), tempos.end(),
@@ -1873,10 +1881,11 @@ bool ReaperActions::followsProject(MediaItem_Take* take, MediaItem* item, const 
 {
     if (!take || !item || bpm <= 0)
         return false;
-    const auto beats = audibleBeats(data, SourceMap(take, item));
+    const SourceMap map(take, item);
+    const auto beats = audibleBeats(data, map);
     if (beats.size() < 2)
         return false;
-    const auto project = tempoUnder(beats);
+    const auto project = tempoUnder(beats, map.itemStart());
     const double playrate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
     const double played = Meter::toQuarterBpm(bpm, data.timeSigDenom) * playrate;
     if (project.bpm <= 0 || played <= 0)
@@ -1983,7 +1992,7 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
                 const Beat& first = beats[firstDownbeat(beats)];
                 double down = first.time;
                 if (const Bar meter = barOf(data, bpm);
-                    atProjectTempo && meter.fits && !tempoUnder(beats).varies)
+                    atProjectTempo && meter.fits && !tempoUnder(beats, map.itemStart()).varies)
                     down = fittedBarLine(beats, data, 60.0 / bpm * meter.factor / rate);
                 const double bar = nearestBarLine(down);
                 double pos = map.itemStart() + (bar - down);
@@ -2103,7 +2112,7 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
 
         const bool downbeatFirst = std::abs(points.front().time - downTime) < 1e-9;
         writeTempoMap(points, quartersPerBeat, downTime + behind * beatLen + barsLater * barLen,
-                      {refItem, item});
+                      {refItem, item}, refBeats.front().time);
 
         SetMediaItemTakeInfo_Value(take, "D_PLAYRATE", rate);
         SetMediaItemTakeInfo_Value(take, "B_PPITCH", 1.0);
@@ -2275,9 +2284,9 @@ double ReaperActions::projectBpmForItem(MediaItem_Take* take, MediaItem* item, c
 {
     if (!take || !item)
         return getProjectBpm();
-    const auto beats = audibleBeats(data, SourceMap(take, item));
-    const double bpm = beats.empty() ? projectBpmAt(GetMediaItemInfo_Value(item, "D_POSITION"))
-                                     : tempoUnder(beats).bpm;
+    const SourceMap map(take, item);
+    const auto beats = audibleBeats(data, map);
+    const double bpm = beats.empty() ? projectBpmAt(map.itemStart()) : tempoUnder(beats, map.itemStart()).bpm;
     return bpm > 0 ? bpm : getProjectBpm();
 }
 
