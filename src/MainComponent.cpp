@@ -576,7 +576,7 @@ MainComponent::MainComponent()
     };
 
     alignCheckbox.setToggleState(loadPref("align", 1, 0, 1) == 1, juce::dontSendNotification);
-    alignCheckbox.setTooltip("Moves the item so its first downbeat falls on a bar line");
+    alignCheckbox.setTooltip("Moves the item so its bars fall on bar lines");
     alignCheckbox.onClick = [this]() { savePref("align", alignCheckbox.getToggleState()); };
     actionsPanel_.addAndMakeVisible(alignCheckbox);
 

@@ -77,11 +77,15 @@ public:
                               const BeatData& data, TempoMapMode mode, double bpm);
 
     // Set the item's playrate so that bpm (beats) plays at targetQuarterBpm.
-    // alignDownbeat moves the item so its first audible downbeat is on a bar line; onBar gets
-    // the number of that bar as REAPER's ruler shows it, or nothing if the downbeat is beside it.
+    // alignDownbeat moves the item so its bars are on bar lines (lineToAlign).
+    struct Aligned
+    {
+        std::optional<int> bar;     // that of the first downbeat, as REAPER's ruler shows it
+        double off = 0;             // or how far the first downbeat is from a bar line, in seconds
+    };
     static bool matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
                            double bpm, double targetQuarterBpm, bool alignDownbeat,
-                           std::optional<int>* onBar = nullptr);
+                           Aligned* aligned = nullptr);
 
     // Reference defines the grid; both items get stretch markers on it.
     // Returns the number of stretch markers on the slave.

@@ -1191,6 +1191,7 @@ struct GridFit
     double origin = 0, interval = 0;    // line k is at origin + k * interval
     long first = 0;                     // line of the first beat
     long bar = 0;                       // the bar line nearest to the first downbeat
+    double share = 0;                   // of the beats: on the grid within 30 ms
     double at(long k) const { return origin + static_cast<double>(k) * interval; }
 };
 
@@ -1246,6 +1247,8 @@ GridFit fitGrid(const std::vector<Beat>& beats, double interval, long perBar)
         if (!members.empty())
             centre += lowerMedian(members);
     }
+    fit.share = static_cast<double>(std::count_if(phase.begin(), phase.end(), [&](double x)
+                    { return std::abs(x - centre - std::round(x - centre)) <= reach; })) / static_cast<double>(n);
     fit.origin += centre * interval;
     auto line = [&](size_t i) { return std::lround((beats[i].time - fit.origin) / interval); };
     fit.first = line(0);
@@ -1864,15 +1867,23 @@ double beatLineDistance(double time, int parts)
 
 // Bar line of the constant grid through most beats, as a project time. It is taken from the
 // middle of the item: a constant map made from the item may differ at its first beat.
-double fittedBarLine(const std::vector<Beat>& beats, const BeatData& data, double interval)
+double fittedBarLine(const GridFit& fit, const std::vector<Beat>& beats, long perBar)
 {
-    const long perBar = beatsPerBar(data);
-    const auto fit = fitGrid(beats, interval, perBar);
-    const double bar = static_cast<double>(perBar) * interval;
     if (perBar <= 0)
         return fit.at(fit.bar);
+    const double bar = static_cast<double>(perBar) * fit.interval;
     const double middle = 0.5 * (beats.front().time + beats.back().time);
     return fit.at(fit.bar) + std::ceil((middle - fit.at(fit.bar)) / bar - 1e-9) * bar;
+}
+
+// What Match puts on a bar line at the project's one tempo: the grid of most beats, or of an
+// item that drifts, which one grid does not fit, its first downbeat.
+// Of 53 songs the steady ones have more than two thirds of their beats on one grid, also with
+// an intro that was read wrongly; those that drift have less.
+double lineToAlign(const GridFit& fit, const std::vector<Beat>& beats, long perBar)
+{
+    const Beat& first = beats[firstDownbeat(beats)];
+    return first.downbeat && fit.share < 2.0 / 3.0 ? first.time : fittedBarLine(fit, beats, perBar);
 }
 
 }
@@ -1937,16 +1948,24 @@ bool ReaperActions::followsProject(MediaItem_Take* take, MediaItem* item, const 
     const Bar meter = barOf(data, bpm);
     if (!meter.fits || std::abs(project.bpm / played - 1.0) > 1e-6)
         return false;
-    const double line = fittedBarLine(beats, data, 60.0 / bpm * meter.factor / playrate);
-    return std::abs(nearestBarLine(line) - line) < 0.0005;
+    const long perBar = beatsPerBar(data);
+    const auto fit = fitGrid(beats, 60.0 / bpm * meter.factor / playrate, perBar);
+    auto onBar = [](double time) { return std::abs(nearestBarLine(time) - time) < 0.0005; };
+    if (onBar(lineToAlign(fit, beats, perBar)))
+        return true;
+    // A constant map made from an item that drifts has the grid of most beats. It begins on the
+    // line of the first beat, which can be a little before the beat
+    for (int i = 0; i < CountTempoTimeSigMarkers(nullptr) && !conformed; ++i)
+        conformed = readTempoMarker(i, m) && m.time > beats.front().time - fit.interval && m.time < beats.back().time;
+    return conformed && onBar(fittedBarLine(fit, beats, perBar));
 }
 
 bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
                                double bpm, double targetQuarterBpm, bool alignDownbeat,
-                               std::optional<int>* onBar)
+                               Aligned* aligned)
 {
-    if (onBar)
-        onBar->reset();
+    if (aligned)
+        *aligned = {};
     if (!take || !item || bpm <= 0 || targetQuarterBpm <= 0)
         return false;
 
@@ -1993,7 +2012,8 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
                 double down = first.time;
                 if (const Bar meter = barOf(data, bpm);
                     atProjectTempo && meter.fits && !tempoUnder(beats, map.itemStart()).varies)
-                    down = fittedBarLine(beats, data, 60.0 / bpm * meter.factor / rate);
+                    down = lineToAlign(fitGrid(beats, 60.0 / bpm * meter.factor / rate, beatsPerBar(data)),
+                                       beats, beatsPerBar(data));
                 const double bar = nearestBarLine(down);
                 double pos = map.itemStart() + (bar - down);
                 // The item cannot start before 0. A few ms are accepted as they are, else it
@@ -2005,11 +2025,13 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
                     pos = map.itemStart() + (barLineTime(++m) - down);
                 SetMediaItemInfo_Value(item, "D_POSITION", pos);
 
-                // In a song that drifts the fitted grid can leave the first downbeat off the bar
+                // The grid of most beats can leave the first downbeat off the bar
                 const double lands = first.time + pos - map.itemStart();
                 const double line = nearestBarLine(lands);
-                if (onBar && first.downbeat && !besideBar && std::abs(lands - line) < 0.030)
-                    *onBar = barNumber(line);
+                if (aligned && first.downbeat && !besideBar && std::abs(lands - line) < 0.030)
+                    aligned->bar = barNumber(line);
+                else if (aligned && first.downbeat && !besideBar)
+                    aligned->off = std::abs(lands - line);
             }
         }
         UpdateItemInProject(item);

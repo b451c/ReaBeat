@@ -47,6 +47,34 @@ return function(T)
     untouched("x other take on the same map: ", item, "action=match;align=1")
   end
 
+  -- A piece that speeds up fits no grid: its first downbeat goes to a bar line. RED in 2.1.5: the
+  -- middle of the item did, the first downbeat was up to 0.3 s beside it and the status silent
+  for _, c in ipairs({ { 114, 122, 33, 3 }, { 114, 122, 33, 0 }, { 122, 114, 49, 3 }, { 100, 120, 65, 7.3 }, { 114, 122, 33, 3, 0.02 } }) do
+    local b4, d4, t4 = {}, {}, 1.0
+    for i = 0, c[3] - 1 do
+      b4[#b4 + 1] = t4; if i % 4 == 0 then d4[#d4 + 1] = t4 end
+      t4 = t4 + 60 / (c[1] + (c[2] - c[1]) * i / (c[3] - 1))
+    end
+    local own = 60 * (c[3] - 1) / (b4[#b4] - b4[1])
+    local tag = string.format("x %g to %g BPM, %d bars, at %g%s: ", c[1], c[2], c[3] // 4, c[4], c[5] and ", cut 20 ms behind the one" or "")
+    local item = T.open({ tempo = 113, items = { { file = long, pos = c[4], offs = 1 + (c[5] or 0), len = b4[#b4] - 1 } } })
+    T.set(item, b4, d4, own); T.apply(item, "action=match;align=1")
+    T.near(tag .. "first downbeat on a bar line", T.bar_distance(T.heard(item, d4[1])), 0, 0.0005)
+    T.check(tag .. "the status names the bar", T.status():find("first downbeat on bar %d") ~= nil, T.status())
+    untouched(tag .. "again: ", item, "action=match;align=1")
+  end
+  -- A steady song with an intro that was read wrongly keeps the grid of its other beats, and the
+  -- status says what happened
+  do
+    local b5, d5 = T.beats(1, 0.5, 120, 4)
+    for i = 1, 12 do b5[i] = b5[i] - 0.09 end; for i = 1, 3 do d5[i] = d5[i] - 0.09 end
+    local item = T.open({ tempo = 113, items = { { file = long, pos = 3, offs = 0.5, len = 61 } } })
+    T.set(item, b5, d5, 120); T.apply(item, "action=match;align=1")
+    T.near("x wrong intro: the other downbeats on bar lines", T.max_dev({ table.unpack(d5, 4) }, function(x) return T.bar_distance(T.heard(item, x)) end), 0, 0.0005)
+    T.check("x wrong intro: the status says so", T.status():find("first downbeat 96 ms off the bar", 1, true) ~= nil, T.status())
+    untouched("x wrong intro, again: ", item, "action=match;align=1")
+  end
+
   -- the normal use still works: { project, item, first downbeat, position, length }
   for _, c in ipairs({ { 120, 100, 0.5, 4, 30 }, { 100, 99, 0, 0, 2.3 }, { 100, 98, 0, 2.4, 4.8 }, { 151.6637, 155.0008, 0, 0, 6.2 }, { 170.33, 170.99, 0, 1.409029, 2.8 }, { 120, 120, 0.02, 4, 30 }, { 120, 119.9, 0, 0, 40 }, { 120, 120, 0.5, 0, 30 } }) do
     local project, own, first, pos, len = table.unpack(c)
@@ -69,9 +97,9 @@ return function(T)
     while r.TimeMap2_beatsToTime(0, 0, n) < t + 0.001 do n = n + 1 end
     return n
   end
-  local function says(tag, bar)
+  local function says(tag, bar, beside)
     local text = T.status()
-    local want = bar and ", first downbeat on bar " .. bar or ""
+    local want = bar and ", first downbeat on bar " .. bar or beside and ", first downbeat " .. beside .. " ms off the bar" or ""
     T.check(tag .. ": status ends with '" .. want .. "'", text:match("^Item now plays at [%d.]+ BPM %(rate [%d.]+x%)(.*)$") == want, text)
   end
   for _, c in ipairs({
@@ -82,14 +110,14 @@ return function(T)
     { "typed target", first = 0.7, pos = 61.3, spec = "action=match;align=1;target=110", bar = 32 },
     { "measure offset 4", first = 0.1, measoffs = 4, bar = 6 }, { "measure offset -3", first = 0.1, measoffs = -3, bar = -1 },
     { "first downbeat 8 ms off its grid", first = 0.7, pos = 61.3, off = 0.008, bar = 32 },
-    { "first downbeat 90 ms off its grid", first = 0.7, pos = 61.3, off = 0.09 },
+    { "first downbeat 90 ms off its grid", first = 0.7, pos = 61.3, off = 0.09, beside = 75 },
   }) do
     local e, ed = T.beats(c.first, 0.6, 40, 4)
     if c.off then e[1] = e[1] + c.off; ed[1] = e[1] end
     local item = T.open({ measoffs = c.measoffs, items = { { file = silent, pos = c.pos, len = 24 } } })
     T.set(item, e, c.plain and {} or ed, 100)
     T.apply(item, c.spec or "action=match;align=1")
-    says("x " .. c[1], c.bar)
+    says("x " .. c[1], c.bar, c.beside)
     if c.bar then T.check("x " .. c[1] .. ": it is there", bar_at(T.heard(item, ed[1] - (c.off or 0))) == c.bar - (c.measoffs or 0)) end
   end
   -- a typed target is always applied
