@@ -2,7 +2,7 @@
 
 Tracking deferred fixes and feature requests by user/source. Anything actionable lives here so it doesn't fall out of memory between sessions.
 
-Updated: 2026-12-31
+Updated: 2027-01-01
 
 ## Done in v2.0.3 (released 2026-07-31, see CHANGELOG)
 
@@ -34,6 +34,35 @@ Updated: 2026-12-31
 
 - BPM and bars of pieces that drift far, red gaps compared with the beats around them (`BeatGaps.h`)
 - Open: half time that begins with one stray beat between two others is not seen as half time, so it is not filled; the window marks it as gaps
+
+## Planned for 2.2.0: functions for scripts
+
+Today a script can only open the window (`ReaBeat_ShowWindow`). The functions in `src/TestApi.cpp` exist only when REAPER starts with `REABEAT_TEST_API=1`, block REAPER while they detect, load the model at every call and may change with every version.
+
+Goal: ReaScripts, and agents that drive REAPER through ReaScript, can do what the window does without clicking in it, for example match twenty loops to the project tempo.
+
+Proposed functions (names to be settled before the release, they cannot change afterwards):
+
+- start a detection for an item, cancel it, ask for progress and for the reason of a failure
+- get the result: beats, downbeats, BPM, meter, confidence, number of gaps; for the part the item plays, in project time and in source time
+- replace the beats, downbeats, BPM or meter of a result
+- run an action with its options (Match Tempo, Insert Tempo Map, Insert Stretch Markers, MIDI Click Track, Sync, Set project tempo) and read the status text and the number of changes
+- the version of these functions, so that a script can check what it can use
+
+What it takes:
+
+- Detection in the background without the window: one worker that keeps the model loaded, several items in a queue, REAPER stays usable; scripts ask with `defer`
+- One store of results for the window and the functions: a result made by a script shows in the window, beats edited in the window reach the script
+- The same checks, refusals and single undo point as Apply (`ActionRunner::run`); no dialogs
+- Options by name, never by number; new ones are only added, unknown ones are refused with a message
+- A failure is never silent: code and text for no audio, model missing or still downloading, ONNX Runtime missing, item changed since the detection
+- The test hooks stay as they are, separate from the public functions
+
+Documentation: a page with the functions and working examples (match a folder of loops, tempo map from one item, click track), and a short section for agents: which action fits which request, how to check the result afterwards, when the beats need a look first (confidence under 50 %, gaps, x/8 meters, a tempo that is half or double).
+
+Tests: every function in a real REAPER on the three systems, with the window open and closed, the project closed during a detection, and the same results as the window on real songs.
+
+Not planned: an MCP server. Whoever can run a ReaScript in REAPER can use the functions directly, and ReaBeat stays without a server.
 
 ## Model research (2026-07-30)
 
