@@ -146,9 +146,15 @@ def main():
     shutil.copy(a.script, os.path.join(prof, "Scripts", "__startup.lua"))
     # macOS: the list of plug-ins REAPER has scanned already, by default from the user's own profile. Without it the
     # new profile makes REAPER scan every plug-in of this Mac again, at every start.
+    # The list of the other processor does as well.
+    launch = []
     if sys.platform == "darwin":
-        name = "reaper-vstplugins%s.ini" % ("64" if "x86_64" in os.path.basename(a.plugin) else "_arm64")
-        cache = os.environ.get("REABEAT_E2E_VSTCACHE") or os.path.expanduser("~/Library/Application Support/REAPER/" + name)
+        intel = "x86_64" in os.path.basename(a.plugin)
+        launch = ["arch", "-x86_64" if intel else "-arm64"]  # an x86_64 plugin needs the Intel part of REAPER (Rosetta)
+        names = ["reaper-vstplugins64.ini", "reaper-vstplugins_arm64.ini"]
+        name = names[0 if intel else 1]
+        own = [os.path.expanduser("~/Library/Application Support/REAPER/" + n) for n in (name, names[1 if intel else 0])]
+        cache = os.environ.get("REABEAT_E2E_VSTCACHE") or next((c for c in own if os.path.isfile(c)), own[0])
         if os.path.isfile(cache):
             shutil.copy(cache, os.path.join(prof, name))
         else:
@@ -175,7 +181,7 @@ def main():
     t0 = time.time()
     with open(os.path.join(out, "reaper-stdout.txt"), "w") as log:
         licence_copy = shutil.copy(a.licence, prof) if a.licence else None
-        proc = subprocess.Popen([a.reaper, "-cfgfile", os.path.join(prof, "reaper.ini"), "-nosplash", "-newinst"],
+        proc = subprocess.Popen(launch + [a.reaper, "-cfgfile", os.path.join(prof, "reaper.ini"), "-nosplash", "-newinst"],
                                 cwd=prof, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         try:
             rc = proc.wait(a.timeout)

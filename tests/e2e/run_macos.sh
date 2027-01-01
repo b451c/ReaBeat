@@ -19,7 +19,9 @@ else cp "$3" "$P/UserPlugins/libreabeat_onnxruntime-$ARCH.dylib" || exit 2; fi
 # The list of plug-ins REAPER has scanned already: without it the new profile makes REAPER scan every plug-in of this
 # Mac again, at every start. Default: a copy of the one in your own REAPER profile, or REABEAT_E2E_VSTCACHE=<file>.
 LIST=reaper-vstplugins$([ "$ARCH" = arm64 ] && echo _arm64 || echo 64).ini
+# The list of the other processor does as well.
 CACHE=${REABEAT_E2E_VSTCACHE:-$HOME/Library/Application Support/REAPER/$LIST}
+[ -f "$CACHE" ] || CACHE=$(ls "$HOME/Library/Application Support/REAPER/"reaper-vstplugins{64,_arm64}.ini 2>/dev/null | head -1)
 if [ -f "$CACHE" ]; then cp "$CACHE" "$P/$LIST" || exit 2
 else echo "no plug-in list ($CACHE): REAPER will scan all plug-ins of this Mac now" >&2; fi
 if [ $# -ge 7 ]; then
