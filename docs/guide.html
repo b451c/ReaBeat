@@ -497,7 +497,7 @@ figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
 <p>The simplest workflow. ReaBeat reads the project tempo under the item (if the tempo changes there, the one most of the item lies on) and calculates the playrate needed to match it. To use another tempo, type it into <strong>Target BPM</strong>. Click Apply and the item's playrate changes. The item plays at the project BPM while maintaining its original pitch.</p>
 
 <figure class="narrow">
-  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/match-tempo.png" width="1000" height="1420" loading="lazy" alt="After Match Tempo: Item now plays at 140.0 BPM (rate 1.015x), first downbeat on bar 2">
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/match-tempo.png" width="1000" height="1420" loading="lazy" alt="After Match Tempo: Item now plays at 140.0 BPM (rate 1.015x), first downbeat on bar 2 of the project">
   <figcaption>A song at 138.0 BPM in a project at 140 BPM, after Apply. The status line names the new tempo, the playrate and the bar the first downbeat is on.</figcaption>
 </figure>
 <p>A slow song is often detected in double time: 144 instead of 72 BPM. Match Tempo then counts it in the octave closest to the project, so it does not end up at half speed, and the status line says so ("counted as 72.0 BPM, not 144.0"). If you corrected the BPM or typed a target, your numbers are used as they are.</p>

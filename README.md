@@ -244,7 +244,7 @@ Version 2.1.9, with the automated suites in `tests/` (detection, every action an
 | Platform | OS | Architecture | REAPER |
 |----------|----|-------------|--------|
 | macOS | macOS 27.3 | Apple M1 Pro (arm64) | 7.86 |
-| Windows | Windows 11 Pro | x64 | 7.0, 7.79, 7.86 |
+| Windows | Windows 11 Pro | x64 | 7.0, 7.86 |
 | Linux | Ubuntu 24.04 | x86_64 | 7.75, 7.79, 7.86 |
 
 The macOS Intel build was run under Rosetta 2 (detection, every action and packaging). The Linux aarch64 build comes from the same sources and release workflow, but was not run for this release.
