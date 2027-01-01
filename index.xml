@@ -293,6 +293,30 @@ Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 
         <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/reaper_reabeat-aarch64.so</source>
         <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/libonnxruntime.so.1-Linux-aarch64</source>
       </version>
+      <version name="2.1.6" author="b451c" time="2027-01-01T02:14:50Z">
+        <changelog><![CDATA[ReaBeat 2.1.6 - items cut close to a bar line
+
+Fixed:
+- An item cut a few milliseconds behind a bar line (by hand, or right at the attack) lost its first bar: one bar less in the window, no click on the first beat, and a tempo map that began with a bar of three beats. A beat up to 30 ms before the start of an item now belongs to it, in the window and in every action
+- "Align first downbeat to bar" put the middle of an item that speeds up or slows down on the bar lines, its first downbeat up to a second beside one. Now the first downbeat itself goes to a bar line. Steady songs are aligned as before
+- No bar line with the number 0 at the left edge after an item was made shorter
+- No number for a bar line the item is cut at
+- A tempo map keeps the bar line an item starts on also when its first beat is up to 30 ms before it
+
+Items that play their whole file give the same beats, bar lines and BPM as before.
+
+Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 runtime. Full list: CHANGELOG.md in the repository.]]></changelog>
+        <source platform="darwin-arm64" file="reaper_reabeat-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/reaper_reabeat-arm64.dylib</source>
+        <source platform="darwin-arm64" file="libreabeat_onnxruntime-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/libonnxruntime-macOS-arm64.dylib</source>
+        <source platform="darwin64" file="reaper_reabeat-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/reaper_reabeat-x86_64.dylib</source>
+        <source platform="darwin64" file="libreabeat_onnxruntime-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/libonnxruntime-macOS-x86_64.dylib</source>
+        <source platform="win64" file="reaper_reabeat-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/reaper_reabeat-x64.dll</source>
+        <source platform="win64" file="reabeat_onnxruntime-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/onnxruntime.dll</source>
+        <source platform="linux64" file="reaper_reabeat-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/reaper_reabeat-x86_64.so</source>
+        <source platform="linux64" file="libreabeat_onnxruntime-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/libonnxruntime.so.1-Linux-x86_64</source>
+        <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/reaper_reabeat-aarch64.so</source>
+        <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.6/libonnxruntime.so.1-Linux-aarch64</source>
+      </version>
     </reapack>
   </category>
   <category name="Toolbar Icons">
