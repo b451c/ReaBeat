@@ -2,7 +2,7 @@
 
 All notable changes to ReaBeat are documented here. Based on [Keep a Changelog](https://keepachangelog.com/). Adheres to [Semantic Versioning](https://semver.org/).
 
-## [2.1.9] - unreleased
+## [2.1.9] - 2027-01-01
 
 ReaBeat now looks at what lies around the item: the other microphones, MIDI, the next item, automation.
 
