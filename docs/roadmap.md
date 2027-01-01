@@ -35,6 +35,18 @@ Updated: 2027-01-01
 - BPM and bars of pieces that drift far, red gaps compared with the beats around them (`BeatGaps.h`)
 - Open: half time that begins with one stray beat between two others is not seen as half time, so it is not filled; the window marks it as gaps
 
+## Done in v2.1.9 (see CHANGELOG)
+
+Items recorded together, MIDI and a new grid, results in the project file. Known limits, left as they are for now:
+
+- Pieces of a cut take change their speed together with Match Tempo only. Stretch markers are set piece by piece, so crossfades between
+  the pieces can change a little.
+- A tempo map made piece by piece can get one short extra bar at a cut. One map for the uncut take has none.
+- A tempo map replaces the tempo markers inside the item, also those the user made (undo brings them back).
+- Regions and markers stay where they are after Match Tempo; only "Set project tempo" takes them along.
+- Overdubs count as recorded together only if they are grouped or selected.
+- Fixed lanes and comping: only the item itself is looked at, not the comp.
+
 ## Planned for 2.2.0: functions for scripts
 
 Today a script can only open the window (`ReaBeat_ShowWindow`). The functions in `src/TestApi.cpp` exist only when REAPER starts with `REABEAT_TEST_API=1`, block REAPER while they detect, load the model at every call and may change with every version.
