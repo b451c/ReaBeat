@@ -270,6 +270,29 @@ Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 
         <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.4/reaper_reabeat-aarch64.so</source>
         <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.4/libonnxruntime.so.1-Linux-aarch64</source>
       </version>
+      <version name="2.1.5" author="b451c" time="2026-12-31T23:48:35Z">
+        <changelog><![CDATA[ReaBeat 2.1.5 - the window goes along with an item that was made shorter
+
+Fixed:
+- After an item was made shorter the window still showed the waveform, the beats and the bars of the longer one, and the status line counted stretch markers outside the item
+- A part of a piece without one steady tempo gets its own BPM also when the difference to the whole piece is small
+- An item cut to exactly eight bars no longer says "9 bars"
+- No cut off bar number at the right edge of the waveform
+
+Items that play their whole file give the same beats, bar lines and BPM as before.
+
+Requires REAPER 7.0+. Windows also needs the Microsoft Visual C++ 2015-2022 x64 runtime. Full list: CHANGELOG.md in the repository.]]></changelog>
+        <source platform="darwin-arm64" file="reaper_reabeat-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/reaper_reabeat-arm64.dylib</source>
+        <source platform="darwin-arm64" file="libreabeat_onnxruntime-arm64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/libonnxruntime-macOS-arm64.dylib</source>
+        <source platform="darwin64" file="reaper_reabeat-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/reaper_reabeat-x86_64.dylib</source>
+        <source platform="darwin64" file="libreabeat_onnxruntime-x86_64.dylib">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/libonnxruntime-macOS-x86_64.dylib</source>
+        <source platform="win64" file="reaper_reabeat-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/reaper_reabeat-x64.dll</source>
+        <source platform="win64" file="reabeat_onnxruntime-x64.dll">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/onnxruntime.dll</source>
+        <source platform="linux64" file="reaper_reabeat-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/reaper_reabeat-x86_64.so</source>
+        <source platform="linux64" file="libreabeat_onnxruntime-x86_64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/libonnxruntime.so.1-Linux-x86_64</source>
+        <source platform="linux-aarch64" file="reaper_reabeat-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/reaper_reabeat-aarch64.so</source>
+        <source platform="linux-aarch64" file="libreabeat_onnxruntime-aarch64.so">https://github.com/b451c/ReaBeat/releases/download/v2.1.5/libonnxruntime.so.1-Linux-aarch64</source>
+      </version>
     </reapack>
   </category>
   <category name="Toolbar Icons">
