@@ -82,7 +82,11 @@ return function(T)
     b6[1] = b6[1] + 0.05; d6[1] = b6[1]
     local item = T.open({ tempo = tempo, items = { { file = long, pos = 9, offs = 0.5, len = 61 } } })
     T.set(item, b6, d6, 120); T.apply(item, "action=match;align=1")
-    T.near("x loosely played, project at " .. tempo .. ": downbeats on bar lines", T.max_dev({ table.unpack(d6, 2) }, function(x) return T.bar_distance(T.heard(item, x)) end), 0, 0.0005)
+    -- At 60 the song of 120 BPM keeps its speed and is counted in half time: two of its bars fill one of the project
+    local half = tempo == 60
+    T.near("x loosely played, project at " .. tempo .. ": downbeats on bar lines", T.max_dev({ table.unpack(d6, 2) }, function(x)
+      local t = T.heard(item, x); return half and math.min(T.bar_distance(t), T.bar_distance(t - 2)) or T.bar_distance(t) end), 0, 0.0005)
+    if half then T.near("x not half as fast", T.info(item).rate, 1, 1e-6) end
   end
 
   -- the normal use still works: { project, item, first downbeat, position, length }

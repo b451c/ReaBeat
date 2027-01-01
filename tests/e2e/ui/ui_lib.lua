@@ -162,14 +162,20 @@ local function checkLayout(tag, s)
   check(tag .. " no text is cut", s.cut == "", s.cut)
 end
 
--- Inserts the test file on a new last track at time 0; returns item, take
-local function addItem()
+-- Inserts the test file on a new last track at time 0; returns item, take. With a name: a copy of the file, for the
+-- window another recording (two items of one file share their beats)
+local function addItem(name)
+  local path = U.WAV
+  if name then
+    path = U.OUT .. U.SEP .. name .. ".wav"
+    local from, to = assert(io.open(U.WAV, "rb")), assert(io.open(path, "wb")); to:write(from:read("a")); from:close(); to:close()
+  end
   local n = reaper.CountTracks(0)
   reaper.InsertTrackAtIndex(n, false)
   local track = reaper.GetTrack(0, n)
   reaper.SetOnlyTrackSelected(track)
   reaper.SetEditCurPos(0, false, false)
-  reaper.InsertMedia(U.WAV, 0)
+  reaper.InsertMedia(path, 0)
   local item = reaper.GetTrackMediaItem(track, 0)
   return item, item and reaper.GetActiveTake(item)
 end

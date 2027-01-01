@@ -307,7 +307,9 @@ int detect(MediaItem* item, char* beatsOut, int beatsSize, char* downbeatsOut, i
     BeatDetector detector;
     if (!detector.loadModel(modelPath))
         return fail(kModelLoadFailed, "model failed to load: " + modelPath);
-    const auto result = detector.detectFile(path, nullptr, nullptr, ReaperActions::audibleSource(take, item));
+    const double loop = ActionRunner::loopLength(item, take);
+    const auto result = detector.detectFile(path, nullptr, nullptr,
+                                            loop > 0 ? SourceRange{0, loop} : ReaperActions::audibleSource(take, item));
     if (!result.error.empty())
         return fail(kDetectionFailed, result.error);
 

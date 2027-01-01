@@ -65,6 +65,7 @@ public:
         double anchorTime = -1;
         double* moved = nullptr;    // gets how far the item was moved, in seconds
         double* lost = nullptr;     // gets how much of its start had no room before 0
+        bool* unstretched = nullptr;    // gets whether older markers that moved something were removed
         double* cutOff = nullptr;   // gets how much of its end had no room before the next item
         std::vector<MediaItem*> companions;     // get the same timing, see Companions.h
     };
@@ -79,7 +80,7 @@ public:
     // Returns the number of tempo markers inserted (0 = nothing changed,
     // -1 = the beats give a tempo REAPER cannot use). midi: what happens to MIDI items,
     // gets how many of them did what.
-    struct MidiResult { MidiMode mode = MidiMode::kAuto; int follows = 0, keeps = 0; };
+    struct MidiResult { MidiMode mode = MidiMode::kAuto; int follows = 0, keeps = 0, loops = 0; };
     static int insertTempoMap(MediaItem_Take* take, MediaItem* item,
                               const BeatData& data, TempoMapMode mode, double bpm, MidiResult& midi);
 
@@ -96,17 +97,21 @@ public:
 
     // Reference defines the grid; both items get stretch markers on it, and so do their
     // companions. Returns the number of stretch markers on the slave.
+    // laterBar: gets the bar of the reference (from 1) a short part starts on, 0 = both start together
     static int syncToReference(MediaItem_Take* refTake, MediaItem* refItem, const BeatData& ref,
                                MediaItem_Take* take, MediaItem* item, const BeatData& data,
                                double bpm, MidiResult& midi,
                                const std::vector<MediaItem*>& refCompanions = {},
-                               const std::vector<MediaItem*>& companions = {});
+                               const std::vector<MediaItem*>& companions = {}, int* laterBar = nullptr);
 
-    // New track below the item's track with one MIDI note per beat.
+    // Track below the item's track with one MIDI note per beat. A click track that is there
+    // already is used again: its instrument stays, notes at the place of the item are replaced.
     // Returns the number of notes.
-    static int insertClickTrack(MediaItem_Take* take, MediaItem* item, const BeatData& data);
+    static int insertClickTrack(MediaItem_Take* take, MediaItem* item, const BeatData& data, bool* again = nullptr);
 
-    // Set the project tempo without stretching audio items. Refused (false) when
+    // Set the project tempo without stretching recorded audio. What is programmed to the grid
+    // goes along: MIDI, loops cut to the old tempo, and markers and regions on its beat lines
+    // (loops, markers and regions only with REAPER's timebase "beats"). Refused (false) when
     // the project has a tempo map. take, item, data: the recording, for the MIDI played along with it.
     static bool setSessionTempo(double quarterBpm, MediaItem_Take* take, MediaItem* item,
                                 const BeatData& data, MidiResult& midi);

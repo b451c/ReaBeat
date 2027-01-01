@@ -30,19 +30,24 @@ REAPER has no built-in beat detection. ReaBeat adds it as a native extension: th
 - **Time signature** - detected from downbeat spacing, plus a manual override dropdown (Auto / 2/4 / 3/4 / 4/4 / 6/8 / 9/8 / 12/8) that recomputes bars. Pick the meter there when Auto is wrong: 6/8, 9/8 and 12/8 are not detected, and a 3/4 dance can come out as 2/4. A recording without a recognisable meter (a bare click, for example) gets 4/4 bars from its first beat
 - **Cancellable** - the Detect button turns into Cancel while detection runs
 - **BPM from filename** - parses "120bpm" patterns, shows hint if different from detected
-- **Per-item cache** - switch items without re-detecting; the status shows "Earlier result"
+- **Results are kept** - switch items without re-detecting, and save the project: beats, hand-made corrections, meter and BPM are in the project file. Split parts and copies of an item bring their beats along
 
 ### Four Action Modes
 - **Match Tempo** - adjust playrate to target BPM (pitch preserved). Match to project tempo or to another detected item for multi-track sync.
-- **Insert Tempo Map** - sync REAPER's grid to audio. Constant, variable-bars, or variable-beats (follows every tempo change in the performance). Only tempo markers inside the item are replaced; markers elsewhere in the project are preserved. No audio item in the project is moved or stretched when the grid changes. A variable map follows the detected beats literally: one uneven interval shows as a tempo jump, so use Constant for steady material or correct the beat first.
+- **Insert Tempo Map** - sync REAPER's grid to audio. Constant, variable-bars, or variable-beats (follows every tempo change in the performance). Only tempo markers inside the item are replaced; markers elsewhere in the project are preserved. No audio item in the project is moved or stretched when the grid changes. MIDI programmed on the grid follows it, MIDI played along with the recording keeps its timing; ReaBeat tells them apart by the notes, or you choose. A variable map follows the detected beats literally: one uneven interval shows as a tempo jump, so use Constant for steady material or correct the beat first.
 - **Insert Stretch Markers** - quantize audio to a grid:
   - **Straight** - mathematical grid from detected BPM (default, best for modern music)
   - **Bars** - downbeat subdivision with variable bar lengths (live recordings)
   - **Project grid** - beat by beat onto REAPER's project grid (multi-track sync)
   - **Off** - markers at the detected beats, nothing is moved
+  - The item ends where its music ends, also when it got longer or shorter, and never runs into the next item
   - **Strength** slider (0-100%) - partial quantization, industry standard
+  - Looped items get markers in every pass
   - Projects made with 2.0.3 on items trimmed at the start: Apply again, 2.0.3 wrote those markers in the wrong place
-- **MIDI Click Track** - creates a track below the item with one MIDI note on every detected beat, downbeats on a different note and louder. It follows the timing of the recording without changing the project tempo. Add an instrument to the new track to hear it.
+- **MIDI Click Track** - creates a track below the item with one MIDI note on every detected beat, downbeats on a different note and louder. It follows the timing of the recording without changing the project tempo. Apply again after a correction and it is updated. Add an instrument to the new track to hear it.
+
+### Recorded together, changed together
+Group or select the microphones of a drum kit, detect one of them, and Match Tempo, stretch markers and Sync give all of them the same change, so they stay in phase. Match Tempo does the same for a take that is cut into pieces: select them all, and they still join without a gap. MIDI and, if REAPER's option for it is on, track automation go along.
 
 ### Interactive Waveform Editor
 - **Beat editing** - drag, add (double-click), delete (right-click), toggle downbeat

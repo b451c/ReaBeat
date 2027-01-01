@@ -23,6 +23,7 @@ U.run(function()
   local path = U.OUT .. U.SEP .. "saved.rpp"
   reaper.Main_OnCommand(reaper.NamedCommandLookup("_ReaBeat_ShowWindow"), 0); sleep(0.5)
   local item = U.addItem(); U.selectOnly(item)
+  U.waitFor(function() return state().detectEnabled == "1" and state().detectText == "Detect Beats" end, 30)
   check("detected", U.detect(), state().status)
   reaper.Main_SaveProjectEx(0, path, 8); sleep(0.3)
   check("a detection alone is saved too", read(path):find("<REABEAT {", 1, true) ~= nil)
@@ -69,6 +70,10 @@ U.run(function()
         state().beats .. " beats, shown " .. state().shown .. " was " .. applied.shown .. ", " .. state().status)
 
   -- A damaged block, or one of a later version, costs the result and nothing else
+  -- (another file, or the beats would come from the items above)
+  local wav = assert(io.open(U.WAV, "rb")); local audio = wav:read("a"); wav:close()
+  write(U.OUT .. U.SEP .. "other.wav", audio); write(U.OUT .. U.SEP .. "third.wav", audio)
+  text = text:gsub('FILE "[^"]*"', function() return 'FILE "' .. U.OUT .. U.SEP .. 'other.wav"' end)
   write(path .. "6.rpp", newGuids((text:gsub("VERSION 1", "VERSION 9"))))
   open(path .. "6.rpp")
   check("unknown version: the project opens, no result", reaper.CountMediaItems(0) == 1 and state().detected == "0", state().status)
@@ -76,6 +81,29 @@ U.run(function()
   open(path .. "7.rpp")
   check("damaged: the project opens, no result", reaper.CountMediaItems(0) == 1 and state().detected == "0", state().status)
   check("and can be detected again", U.detect(), state().status)
+
+  -- Split: the right part brings the corrected beats along, and edits there are its own
+  write(path .. "9.rpp", newGuids(text))
+  open(path .. "9.rpp")
+  local left = reaper.GetMediaItem(0, 0)
+  local right = reaper.SplitMediaItem(left, 12)
+  U.selectOnly(right); s0 = state()
+  check("split: the right part has its beats", s0.detected == "1" and s0.edited == "1" and s0.status:find("Beats of the same recording: 24 beats", 1, true) ~= nil
+        and s0.shown:find("^12") ~= nil, s0.status .. " " .. s0.shown)
+  clickWave(12.5, 2)
+  local cut = state().beatCountText
+  U.selectOnly(left)
+  check("split: the left part keeps its own", state().beatCountText:find("^23 beats") ~= nil, state().beatCountText)
+  U.selectOnly(right)
+  check("split: an edit stays in the part it was made in", state().beatCountText == cut and cut:find("^23 beats") ~= nil, cut)
+  reaper.SetMediaItemSelected(right, true)
+  reaper.Main_OnCommand(40698, 0); reaper.SetEditCurPos(40, false, false); reaper.Main_OnCommand(42398, 0); sleep(0.5)
+  check("a copy has them too", reaper.CountMediaItems(0) == 3 and state().detected == "1" and state().beatCountText == cut, state().beatCountText)
+  local track = reaper.GetTrack(0, 0)
+  reaper.SetEditCurPos(80, false, false); reaper.InsertMedia(U.OUT .. U.SEP .. "third.wav", 0)
+  U.selectOnly(reaper.GetTrackMediaItem(track, reaper.CountTrackMediaItems(track) - 1))
+  check("another file of the same length is another recording", state().source:find("third", 1, true) ~= nil and state().detected == "0", state().source .. " " .. state().status)
+  reaper.Main_openProject("noprompt:" .. path .. "7.rpp"); sleep(0.3)
 
   -- An item that is not in the project is not written into it
   reaper.DeleteTrackMediaItem(reaper.GetMediaItem_Track(reaper.GetMediaItem(0, 0)), reaper.GetMediaItem(0, 0))

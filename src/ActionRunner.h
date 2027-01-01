@@ -52,6 +52,10 @@ namespace ActionRunner
     // Find an item by ReaperActions::itemKey. The analysed take must be active.
     bool findByKey(const std::string& key, MediaItem*& item, MediaItem_Take*& take);
 
+    // Length of the source of an item that repeats it, 0 for others. Beats are detected in one
+    // pass; run() uses them in every pass
+    double loopLength(MediaItem* item, MediaItem_Take* take);
+
     // Why beats of this take cannot be mapped to the project (reversed or
     // section source), or an empty string.
     std::string unsupportedSource(MediaItem_Take* take);

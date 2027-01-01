@@ -519,16 +519,27 @@ local function otherRecording(item)
   local function markers() return reaper.GetTakeNumStretchMarkers(take) end
   local before = markers()
 
-  local _, guid = reaper.GetSetMediaItemInfo_String(item, "GUID", "", false)
-  reaper.GetSetMediaItemInfo_String(item, "GUID", reaper.genGuid(""), true); sleep(0.5)
-  check("a new item at the old address has no beats yet", state().detected == "0" and state().source == source, state().status)
-  clickOn("apply")
-  check("and Apply writes nothing into it", markers() == before, markers() .. " markers, before " .. before)
-  reaper.GetSetMediaItemInfo_String(item, "GUID", guid, true); sleep(0.5)
-  check("the first item still has its beats", state().detected == "1" and state().beats == beats, state().status)
-
   local old, others = reaper.GetMediaItemTake_Source(take), {}
   local from = assert(io.open(U.WAV, "rb")); local wav = from:read("a"); from:close()
+  local _, guid = reaper.GetSetMediaItemInfo_String(item, "GUID", "", false)
+  local function becomes(id, src)
+    reaper.GetSetMediaItemInfo_String(item, "GUID", id, true); reaper.SetMediaItemTake_Source(take, src); reaper.UpdateArrange(); sleep(0.5)
+  end
+  do
+    local path = U.OUT .. U.SEP .. "as long.wav"
+    local to = assert(io.open(path, "wb")); to:write(wav); to:close()
+    others[1] = { reaper.PCM_Source_CreateFromFile(path), path }
+    becomes(reaper.genGuid(""), others[1][1])
+    check("a new item at the old address has no beats yet", state().detected == "0" and state().source:find("as long", 1, true) ~= nil,
+          state().source .. " / " .. state().status)
+    clickOn("apply")
+    check("and Apply writes nothing into it", markers() == before, markers() .. " markers, before " .. before)
+    becomes(reaper.genGuid(""), old)
+    check("a copy of the item has the beats of its recording", state().detected == "1" and state().beats == beats
+          and state().status:find("Beats of the same recording", 1, true) ~= nil, state().status)
+    becomes(guid, old)
+  end
+  check("the first item still has its beats", state().detected == "1" and state().beats == beats and state().source == source, state().status)
   local function play(name, content)
     local path = U.OUT .. U.SEP .. name .. ".wav"
     local to = assert(io.open(path, "wb")); to:write(content); to:close()
@@ -555,7 +566,7 @@ end
 
 U.run(function()
   U.log("REAPER " .. reaper.GetAppVersion())
-  local b = U.addItem()
+  local b = U.addItem("recording B")
   local a = U.addItem()
   reaper.Main_OnCommand(reaper.NamedCommandLookup("_ReaBeat_ShowWindow"), 0)
   U.selectOnly(a)

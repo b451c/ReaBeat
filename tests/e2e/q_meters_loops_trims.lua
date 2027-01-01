@@ -11,13 +11,14 @@ return function(T)
     T.check(name .. "signature", T.grid(8).sig == c[1] .. "/8", T.grid(8).sig)
     T.near(name .. "a beat is 1.5 quarters", T.qn(3 + b[6]) - T.qn(3 + b[5]), 1.5, 0.001)
   end end
-  do -- looped item: the first pass is mapped, the project behind it is not touched
+  do -- looped item: every pass is mapped, the project behind it is not touched
     local b, d = T.beats(0.0, 0.6, 16, 4)
     local item = T.open({ markers = { { 0, 120 }, { 60, 90 } }, items = { { file = T.wav("lp", b, 9.6), pos = 4, len = 28.8 } } })
     r.SetMediaItemInfo_Value(item, "B_LOOPSRC", 1); T.set(item, b, d, 100)
     T.apply(item, "action=tempomap;tempomode=constant")
-    T.check("q looped item: says so", T.status():find("only the first pass was done") ~= nil, T.status())
-    T.near("q looped item: first pass on bar lines", T.max_dev(d, function(t) return T.bar_distance(4 + t) end), 0, 0.001)
+    for pass = 0, 2 do
+      T.near("q looped item: bar lines of pass " .. pass + 1, T.max_dev(d, function(t) return T.bar_distance(4 + pass * 9.6 + t) end), 0, 0.001)
+    end
     T.near("q looped item: later marker at its bar", T.grid(60).off, 0, 0.001)
   end
   do -- Sync, both trimmed, both at a rate other than 1, judged by rendered clicks

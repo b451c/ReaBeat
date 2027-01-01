@@ -110,6 +110,22 @@ bool onBeatLine(double time)
     return std::abs(qn - std::round(qn)) < 0.002;
 }
 
+// A file of whole beats, on the beat lines of the project: programmed like MIDI
+bool isGridLoop(MediaItem* item, MediaItem_Take* take)
+{
+    auto* source = GetMediaItemTake_Source(take);
+    bool quarters = false, reversed = false;
+    double offs = 0, len = 0;
+    if (!source || PCM_Source_GetSectionInfo(source, &offs, &len, &reversed))
+        return false;
+    const double length = GetMediaSourceLength(source, &quarters), rate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
+    const double start = itemStart(item);
+    if (quarters || length <= 0 || rate <= 0 || GetTakeNumStretchMarkers(take) > 0 || !onBeatLine(start) || !onBeatLine(itemEnd(item)))
+        return false;
+    const double beats = TimeMap2_timeToQN(nullptr, start + length / rate) - TimeMap2_timeToQN(nullptr, start);
+    return beats > 0.9 && std::abs(beats - std::round(beats)) < 0.01;
+}
+
 // The same notes on the project grid and in the beats of the recording
 struct Evidence
 {
@@ -158,6 +174,16 @@ MidiPlan planMidi(const MidiChange& change)
         MidiFit::Belongs belongs = MidiFit::Belongs::kUnknown;
         bool follows = true;
     };
+    MidiPlan plan;
+    const bool projectOnBeats = [] {
+        int size = 0;
+        const int offs = g_reaperOptional.projectconfig_var_getoffs
+            ? g_reaperOptional.projectconfig_var_getoffs("itemtimelock", &size) : 0;
+        const auto* var = offs > 0 && g_reaperOptional.projectconfig_var_addr
+            ? static_cast<const int*>(g_reaperOptional.projectconfig_var_addr(nullptr, offs)) : nullptr;
+        return !var || *var != 0;
+    }();
+
     std::map<MediaTrack*, std::vector<Entry>> tracks;
     std::map<MediaTrack*, bool> hasOther;
     bool audioBehind = false;
@@ -169,27 +195,25 @@ MidiPlan planMidi(const MidiChange& change)
         if (!take)
             continue;
         auto* track = GetMediaItem_Track(item);
+        double timebase = GetMediaItemInfo_Value(item, "C_BEATATTACHMODE");
+        if (timebase < 0)
+            timebase = GetMediaTrackInfo_Value(track, "C_BEATATTACHMODE");
         if (!TakeIsMIDI(take))
         {
+            if (change.withLoops && (timebase < 0 ? projectOnBeats : timebase > 0) && isGridLoop(item, take)
+                && std::find(change.withAudio.begin(), change.withAudio.end(), item) == change.withAudio.end())
+            {
+                plan.follow.push_back(item);
+                ++plan.loops;
+                tracks[track];  // its automation: below
+                continue;
+            }
             hasOther[track] = true;
             audioBehind |= change.keepsBehind && itemStart(item) >= change.to - kSame;
             continue;
         }
-        double timebase = GetMediaItemInfo_Value(item, "C_BEATATTACHMODE");
-        if (timebase < 0)
-            timebase = GetMediaTrackInfo_Value(track, "C_BEATATTACHMODE");
         tracks[track].push_back({item, take, static_cast<int>(timebase), isLooped(item, take), {}});
     }
-
-    MidiPlan plan;
-    const bool projectOnBeats = [] {
-        int size = 0;
-        const int offs = g_reaperOptional.projectconfig_var_getoffs
-            ? g_reaperOptional.projectconfig_var_getoffs("itemtimelock", &size) : 0;
-        const auto* var = offs > 0 && g_reaperOptional.projectconfig_var_addr
-            ? static_cast<const int*>(g_reaperOptional.projectconfig_var_addr(nullptr, offs)) : nullptr;
-        return !var || *var != 0;
-    }();
 
     for (auto& [track, entries] : tracks)
     {

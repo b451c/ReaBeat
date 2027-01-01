@@ -91,6 +91,13 @@ return function(T)
     T.near("3 item ends with its music, project " .. tempo, i.pos + i.len, T.heard(x, 24.5), 0.001)
     T.apply(x, "action=stretch;quantize=off"); T.near("3 and is as long as before with Off", T.info(x).len, 24.5, 0.001)
   end
+  do -- as 2.1.8 left it: faster, but as long as before, so the song began again at its end
+    local x = T.open({ tempo = 108, items = { { file = song, pos = 7, len = 24.5 } } }); T.set(x, eb, ed, 100); r.SetMediaItemInfo_Value(x, "B_LOOPSRC", 1)
+    T.apply(x, "action=stretch;quantize=grid"); r.SetMediaItemInfo_Value(x, "D_LENGTH", 24.5)
+    T.apply(x, "action=stretch;quantize=grid"); local i = T.info(x)
+    T.near("3 an item of an older version ends with its music after Apply", i.pos + i.len, T.heard(x, 24.5), 0.001)
+    T.check("3 and is no loop", T.stretch(x)[#T.stretch(x)].src < 24.5, T.stretch(x)[#T.stretch(x)].src)
+  end
   local x, y = T.open({ tempo = 93, items = { { file = song, pos = 7, len = 24.5 }, { file = song, pos = 40, len = 5 } } }); T.set(x, eb, ed, 100)
   r.MoveMediaItemToTrack(y, r.GetMediaItem_Track(x)); r.SetMediaItemInfo_Value(y, "D_POSITION", 32)
   T.apply(x, "action=stretch;quantize=grid"); local i = T.info(x)

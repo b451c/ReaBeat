@@ -1427,7 +1427,7 @@ void MainComponent::updateSelectedItem()
         return;
     }
 
-    const int companions = static_cast<int>(Companions::of(item).size());
+    const int companions = static_cast<int>(Companions::of(item, nullptr, actionMode_ == kMatchTempo && !hasReference()).size());
     // Another take of the same item is different audio, so switching takes
     // ("T" in REAPER) counts as switching items
     if (item == currentItem_.item && take == currentItem_.take)
@@ -1486,6 +1486,14 @@ void MainComponent::updateSelectedItem()
     updateControls();
 }
 
+// What the item plays of its file. A loop that starts in the middle of it plays the beginning
+// in the next pass
+static SourceRange playedPart(MediaItem_Take* take, MediaItem* item)
+{
+    const double loop = ActionRunner::loopLength(item, take);
+    return loop > 0 ? SourceRange{0, loop} : ReaperActions::audibleSource(take, item);
+}
+
 // What decides which part of its source an item plays, but for stretch markers
 static std::array<double, 3> placeOf(MediaItem* item, MediaItem_Take* take)
 {
@@ -1520,7 +1528,7 @@ void MainComponent::updateShown()
         if (!same)
         {
             shownFor_ = place;
-            const auto plays = ReaperActions::audibleSource(take, item);
+            const auto plays = playedPart(take, item);
             shown_ = {std::max(all.from, plays.from), std::min(all.to, plays.to)};
             if (shown_.empty()) shown_ = all;  // it plays something else: the status asks for a detection
         }
@@ -1542,7 +1550,7 @@ void MainComponent::checkPart()
     if (edges == checkedEdges_) return;
     checkedEdges_ = edges;
     updateShown();
-    const auto part = ReaperActions::audibleSource(take, item);
+    const auto part = playedPart(take, item);
 
     constexpr double kEdge = 0.25;  // seconds; a crossfade is no reason to detect again
     const double from = detection_.from, to = detection_.to;
@@ -1627,7 +1635,51 @@ void MainComponent::addSaved(const std::string& guid, const SavedResult& saved)
     cache_[guid] = saved.detection;
     cacheInfo_[guid] = {saved.name, saved.sourceLength, saved.tempo, saved.detection.confidence, saved.meterId,
                         saved.autoDownbeats, saved.autoTimeSigNum, saved.autoTimeSigDenom,
-                        false, saved.edited, {saved.shownFrom, saved.shownTo}, saved.shownFor};
+                        false, saved.edited, {saved.shownFrom, saved.shownTo}, saved.shownFor, {}, 0};
+}
+
+// A split or copied item plays a recording whose beats are known already, perhaps put right by
+// hand. They come from the item it was made from: one with the same edges (a copy), or the
+// last one in the window (a split)
+bool MainComponent::takeResultOfSameRecording()
+{
+    auto* item = static_cast<MediaItem*>(currentItem_.item);
+    auto* take = static_cast<MediaItem_Take*>(currentItem_.take);
+    if (currentItem_.audioPath.empty() || currentItem_.sourceLength <= 0 || !ActionRunner::unsupportedSource(take).empty())
+        return false;
+    const auto plays = playedPart(take, item);
+    const auto missing = [&](const DetectionResult& r)
+    { return std::max(0.0, r.from - std::max(0.0, plays.from)) + std::max(0.0, std::min(plays.to, currentItem_.sourceLength) - r.to); };
+    const auto edges = placeOf(item, take);
+    const std::string* best = nullptr;
+    std::tuple<bool, int, bool> bestRank;
+    for (auto& [guid, info] : cacheInfo_)
+    {
+        if (cache_.count(guid) == 0 || guid == currentItem_.guid || std::abs(info.sourceLength - currentItem_.sourceLength) > 0.001)
+            continue;
+        if (info.path.empty())  // came with the project
+        {
+            MediaItem* other = nullptr;
+            MediaItem_Take* otherTake = nullptr;
+            if (ActionRunner::findByKey(guid, other, otherTake)) info.path = sourcePath(otherTake);
+        }
+        const std::tuple rank{std::abs(info.shownFor[0] - edges[0]) < 1e-6 && std::abs(info.shownFor[1] - edges[1]) < 1e-6,
+                              info.order, info.edited};
+        if (info.path == currentItem_.audioPath && missing(cache_.at(guid)) < 0.05 && (!best || rank > bestRank))
+        {
+            best = &guid;
+            bestRank = rank;
+        }
+    }
+    if (!best) return false;
+    auto info = cacheInfo_.at(*best);
+    auto result = cache_.at(*best);
+    info.markerMode = false;
+    info.shown = {};
+    info.shownFor = {};
+    cacheInfo_[currentItem_.guid] = std::move(info);
+    cache_[currentItem_.guid] = std::move(result);
+    return true;
 }
 
 // What came with a project that was opened. Newer results of this session win
@@ -1652,6 +1704,7 @@ bool MainComponent::showCachedResult()
     if (cache_.count(currentItem_.guid) == 0)
         if (const auto* saved = SavedResults::find(currentItem_.guid))
             addSaved(currentItem_.guid, *saved);
+    const bool ofOther = cache_.count(currentItem_.guid) == 0 && takeResultOfSameRecording();
     const auto it = cache_.find(currentItem_.guid);
     if (it == cache_.end()) return false;
     auto& info = cacheInfo_[currentItem_.guid];
@@ -1679,7 +1732,7 @@ bool MainComponent::showCachedResult()
         waveformView.setMarkerEditMode(true);
     updateUI();
     if (detection_.warning.empty())
-        setStatus("Earlier result: " + juce::String(shownBeats()) + " beats, "
+        setStatus((ofOther ? "Beats of the same recording: " : "Earlier result: ") + juce::String(shownBeats()) + " beats, "
                       + bpmText(bpm_) + " BPM", Colors::text);
     else
         setStatus("Earlier result - " + fromUtf8(detection_.warning), Colors::warning);
@@ -1828,7 +1881,8 @@ void MainComponent::saveCurrentItemState()
     cacheInfo_[currentItem_.guid] = {currentItem_.name, currentItem_.sourceLength, bpm_,
                                      detection_.confidence, meterId_,
                                      autoDownbeats_, autoTimeSigNum_, autoTimeSigDenom_,
-                                     waveformView.isMarkerEditMode(), waveformView.isEdited(), shown_, shownFor_};
+                                     waveformView.isMarkerEditMode(), waveformView.isEdited(), shown_, shownFor_,
+                                     currentItem_.audioPath, ++cacheOrder_};
 }
 
 bool MainComponent::swapReplacedResult(bool redo)
@@ -1877,8 +1931,8 @@ void MainComponent::startDetection()
     refreshDetectButton();
     updateControls();
 
-    currentItem_.part = ReaperActions::audibleSource(static_cast<MediaItem_Take*>(currentItem_.take),
-                                                     static_cast<MediaItem*>(currentItem_.item));
+    currentItem_.part = playedPart(static_cast<MediaItem_Take*>(currentItem_.take),
+                                   static_cast<MediaItem*>(currentItem_.item));
     checkedEdges_ = {};
     outdated_.clear();
     detectionThread_ = std::make_unique<DetectionThread>(*this, currentItem_);

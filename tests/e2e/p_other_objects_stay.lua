@@ -5,7 +5,8 @@ local r = reaper
 return function(T)
   local b, d = T.beats(0.53, 0.6, 30, 4)
   local b2, d2 = T.beats(0.9, 0.5, 36, 4)
-  local f, f2 = T.wav("po", {}, 20), T.wav("pp", {}, 20)
+  -- (not as long as a number of beats: audio cut to the tempo of the project goes along with "Set project tempo", test 4)
+  local f, f2 = T.wav("po", {}, 20.2), T.wav("pp", {}, 20.2)
   for _, project in ipairs({ 0, 1, 2 }) do for _, track in ipairs({ -1, 1, 2 }) do
     for _, act in ipairs({ "tempomap;tempomode=constant", "tempomap;tempomode=beats", "setsession", "sync" }) do
       local name = string.format("p project %d, track %d, %s: ", project, track, act)

@@ -19,6 +19,7 @@ struct MidiPlan
     std::vector<MediaItem*> follow, keep;
     std::vector<MediaTrack*> tracks;    // only MIDI that follows: their automation goes along
     int follows = 0, keeps = 0;         // items in the part of the project that changes
+    int loops = 0;                      // audio loops that follow, see MidiChange::withLoops
 
     bool isFollowing(const MediaItem* item) const;
     bool isFollowing(const MediaTrack* track) const;
@@ -33,6 +34,9 @@ struct MidiChange
     // What is behind has its old grid again, and stays where it is
     bool keepsBehind = false;
     std::vector<MediaItem*> withAudio;  // these stay with the recording in any case
+    // Audio loops that are cut to the old tempo and lie on its grid follow as REAPER lets them
+    // (timebase beats). Only for a new project tempo: a tempo map never stretches audio
+    bool withLoops = false;
 };
 
 MidiPlan planMidi(const MidiChange& change);

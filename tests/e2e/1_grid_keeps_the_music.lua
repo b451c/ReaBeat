@@ -96,12 +96,12 @@ return function(T)
     T.near(string.format("1 own %s map, from %.2f: not moved", mode, offs), T.info(item).pos, 5.3, 0.001)
   end end
 
-  -- Strength: the item goes as far as its music
+  -- Strength is for the looseness of the beats: the item as a whole goes onto the grid or stays
   for _, strength in ipairs({ 0, 50, 100 }) do
     local item = T.open({ tempo = 100, items = { { file = file, pos = 3, offs = d[4], len = 16 } } })    -- bar line at 2.4
     T.set(item, b, d, 100)
     T.apply(item, string.format("action=stretch;quantize=grid;strength=%g", strength))
-    T.near("1 strength " .. strength .. " %: position", T.info(item).pos, 3 - 0.6 * strength / 100, 0.001)
+    T.near("1 strength " .. strength .. " %: position", T.info(item).pos, strength > 0 and 2.4 or 3, 0.001)
     T.near("1 strength " .. strength .. " %: the first beat is at the start", T.heard(item, d[4]), T.info(item).pos, 0.001)
   end
 

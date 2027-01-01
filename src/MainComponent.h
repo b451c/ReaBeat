@@ -258,12 +258,16 @@ private:
         bool edited = false;           // beats changed by hand
         SourceRange shown;             // see updateShown()
         std::array<double, 3> shownFor{};
+        std::string path;              // of the recording; empty: not known yet
+        int order = 0;                 // the higher, the later it was in the window
     };
     std::unordered_map<std::string, CachedItemInfo> cacheInfo_;
+    int cacheOrder_ = 0;
     // Results are kept in the project file
     SavedResult toSaved(const std::string& guid) const;
     void addSaved(const std::string& guid, const SavedResult& saved);
     void importSavedResults();
+    bool takeResultOfSameRecording();
     std::vector<std::string> matchRefGuids_;
     std::unordered_map<std::string, std::string> matchRefSelection_; // itemGUID -> refGUID
     std::vector<juce::String> matchRefNames_;  // "2: file.wav", in full

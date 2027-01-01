@@ -27,7 +27,11 @@ return function(T)
       same(tag .. "analysed / reference item", r0, T.info(ref), "ref")
       same(tag .. "unrelated item", o0, T.info(other), "other")
       same(tag .. "item behind the map", l0, T.info(later), "later")
-      T.check(tag .. "timebase setting restored", T.info(other).attach == o0.attach and T.info(later).attach == l0.attach)
+      -- Audio that plays along with the map, and other pieces of the recording, stay with it in later edits of the map
+      local held = spec ~= "action=setsession"
+      T.check(tag .. (held and "pinned to time" or "timebase setting restored"),
+        T.info(other).attach == (held and 0 or o0.attach) and T.info(later).attach == (held and 0 or l0.attach),
+        T.info(other).attach .. " " .. T.info(later).attach)
       if target == item then
         T.near(tag .. "slave rate", T.info(item).rate, 100 / 120, 1e-6)
         T.near(tag .. "slave length", T.info(item).len, i0.len * 1.2, 1e-5)
