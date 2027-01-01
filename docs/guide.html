@@ -133,6 +133,11 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 .footer-links a+a::before{content:' \00B7 ';color:var(--text-dim);margin:0 4px}
 
 /* Mobile */
+figure{margin:20px 0 28px}
+figure img{width:100%;height:auto;display:block;border-radius:var(--radius);border:1px solid var(--border)}
+figure.narrow{max-width:420px;margin-left:auto;margin-right:auto}
+figcaption{margin-top:8px;font-size:13px;color:var(--text-dim)}
+
 @media(max-width:900px){
   .sidebar{display:none}
   .content{margin-left:0;padding:24px 20px 80px;max-width:100%}
@@ -337,6 +342,16 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <p>The window is resizable and can be docked: click <strong>Options</strong> (or the <strong>ReaBeat</strong> title) and choose <strong>Dock window</strong> or <strong>Undock window</strong>. The same menu holds the <strong>UI scale</strong> (100-200%), <strong>Show tooltips</strong> and a link to this guide. ReaBeat remembers these settings and the action and options you used last. In a wide, low docker the waveform stands left of the controls.</p>
 
+<figure class="narrow">
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/options-menu.png" width="1000" height="1420" loading="lazy" alt="ReaBeat window with the Options menu open: Dock window, UI scale, Show tooltips, User guide">
+  <figcaption>The Options menu.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/ReaBeat_docked.png" width="2800" height="520" loading="lazy" alt="ReaBeat docked: waveform on the left, actions on the right">
+  <figcaption>Docked in a wide, low docker.</figcaption>
+</figure>
+
 <p>When no detection has been run, a splash screen shows the ReaBeat icon with the tagline "Neural beat detection for REAPER."</p>
 
 <hr>
@@ -373,6 +388,11 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <li><strong>Stretch markers</strong> &mdash; are also written for the beats outside the item, so that you can make it longer later; the status line counts those inside.</li>
   <li><strong>Long recordings</strong> &mdash; of a file over 10 minutes only the part the item plays and the music around it are read, so a song cut out of a long set takes seconds.</li>
 </ul>
+
+<figure class="narrow">
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/part-of-file.png" width="1000" height="1420" loading="lazy" alt="An item of 15 seconds: bar 1 at the left edge, the ruler runs from 1:42 to 1:57">
+  <figcaption>15 seconds cut out of a longer recording. Bars, beats and BPM are those of the item, the ruler shows the time in the file.</figcaption>
+</figure>
 
 <div class="note">
   <strong>Multi-item cache</strong>
@@ -474,10 +494,20 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 
 <h3>Match to Project</h3>
 <p>The simplest workflow. ReaBeat reads the project tempo under the item (if the tempo changes there, the one most of the item lies on) and calculates the playrate needed to match it. To use another tempo, type it into <strong>Target BPM</strong>. Click Apply and the item's playrate changes. The item plays at the project BPM while maintaining its original pitch.</p>
+
+<figure class="narrow">
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/match-tempo.png" width="1000" height="1420" loading="lazy" alt="After Match Tempo: Item now plays at 140.0 BPM (rate 1.015x), first downbeat on bar 2">
+  <figcaption>A song at 138.0 BPM in a project at 140 BPM, after Apply. The status line names the new tempo, the playrate and the bar the first downbeat is on.</figcaption>
+</figure>
 <p>The whole item gets one playrate. Music that speeds up or slows down still does so afterwards and leaves the grid behind its first bars. To work on a grid with such a recording, let the grid follow it: Insert Tempo Map, <strong>Variable - bars</strong>.</p>
 
 <h3>Match to Reference</h3>
 <p>The <strong>"Match to:"</strong> dropdown lists the project tempo plus all other detected items in the session. Select a reference item, and Apply triggers a full synchronization pipeline: tempo map from the reference, playrate adjustment, downbeat alignment, and stretch markers on both tracks.</p>
+
+<figure class="narrow">
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/sync-list.png" width="1000" height="1420" loading="lazy" alt="The Match to list open: the project tempo and two detected items with their BPM">
+  <figcaption>"Match to:" lists the project and every other item with a detection.</figcaption>
+</figure>
 
 <p>See the <a href="#multi-track">Multi-Track Sync</a> section for the complete workflow.</p>
 
@@ -510,9 +540,19 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   </tbody>
 </table>
 
+<figure class="narrow">
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/tempo-map.png" width="1000" height="1420" loading="lazy" alt="Insert Tempo Map with the Tempo list open: Constant, Variable - bars, Variable - beats">
+  <figcaption>The three sub-modes in the "Tempo:" list.</figcaption>
+</figure>
+
 <p>The constant grid is placed where most beats are, so the first beat may be slightly beside a line. In music that speeds up or slows down it can be far beside one: use a variable mode there. The variable modes follow every tempo change between bars or beats. The [/2] and [x2] buttons decide whether the map is written in the detected, half or double tempo.</p>
 
 <p>A variable map follows the detected beats literally: a single uneven interval shows as a tempo jump. Use <strong>Constant</strong> for steady material, or correct the beat in the waveform first.</p>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/arrange-tempo-map.png" width="1640" height="1198" loading="lazy" alt="REAPER before and after Insert Tempo Map: first the grid lines lie beside the beats, then on them">
+  <figcaption>The same place in REAPER before and after <strong>Variable - bars</strong>. The audio did not move, the grid did. REAPER counts bars from the start of the project, ReaBeat from the first downbeat of the item, so the numbers can differ.</figcaption>
+</figure>
 
 <div class="note">
   <strong>Non-destructive</strong>
@@ -574,6 +614,11 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
 </ul>
 
 <p>Useful as a guide for overdubs on a recording made without a click, or as a trigger track for drums.</p>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/arrange-click-track.png" width="1640" height="662" loading="lazy" alt="A song and below it the ReaBeat click track with one note on every beat">
+  <figcaption>The new track below the song. Here the project also has a tempo map made from the song, so the notes lie on the grid lines; without one they lie on the beats all the same.</figcaption>
+</figure>
 
 <hr>
 
@@ -640,6 +685,11 @@ hr{border:none;border-top:1px solid var(--border);margin:48px 0}
   <div class="workflow-step"><p><strong>Select the reference.</strong> In the "Match to:" dropdown, select the reference item. It appears by name alongside the project tempo option.</p></div>
   <div class="workflow-step"><p><strong>Click Apply.</strong> ReaBeat executes the full synchronization pipeline automatically.</p></div>
 </div>
+
+<figure class="narrow">
+  <img src="https://raw.githubusercontent.com/b451c/ReaBeat/main/images/guide/sync.png" width="1000" height="1420" loading="lazy" alt="A reference is chosen: the button says Apply: Sync to reference and a note says that both items and the project tempo change">
+  <figcaption>A reference is chosen. The button now says what it will do, and the note above it says what changes.</figcaption>
+</figure>
 
 <h3>What happens on Apply</h3>
 
