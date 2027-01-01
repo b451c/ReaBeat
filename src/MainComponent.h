@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "ActionRunner.h"
+#include "SavedResults.h"
 #include "BeatDetector.h"
 #include "ReaBeatLookAndFeel.h"
 #include "WaveformView.h"
@@ -152,6 +153,8 @@ private:
     // Tempo Map options
     juce::Label tempoModeLabel;
     juce::ComboBox tempoMapModeCombo;
+    juce::Label midiLabel;
+    juce::ComboBox midiCombo;
 
     // Stretch Markers options
     juce::Label markerModeLabel;
@@ -183,6 +186,7 @@ private:
         void* item = nullptr;
         void* take = nullptr;
         std::string guid;  // ReaperActions::itemKey: item GUID + take GUID
+        int companions = 0;  // items that are edited together with it
         std::string name;
         float duration = 0;
         std::string audioPath;
@@ -256,6 +260,10 @@ private:
         std::array<double, 3> shownFor{};
     };
     std::unordered_map<std::string, CachedItemInfo> cacheInfo_;
+    // Results are kept in the project file
+    SavedResult toSaved(const std::string& guid) const;
+    void addSaved(const std::string& guid, const SavedResult& saved);
+    void importSavedResults();
     std::vector<std::string> matchRefGuids_;
     std::unordered_map<std::string, std::string> matchRefSelection_; // itemGUID -> refGUID
     std::vector<juce::String> matchRefNames_;  // "2: file.wav", in full

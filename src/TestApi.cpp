@@ -155,6 +155,8 @@ int apply(MediaItem* item, const char* specText)
     ok &= choose<ReaperActions::TempoMapMode>(spec, "tempomode",
         {{"constant", ReaperActions::kConstant}, {"bars", ReaperActions::kVariableBars},
          {"beats", ReaperActions::kVariableBeats}}, o.tempoMode);
+    ok &= choose<MidiMode>(spec, "midi",
+        {{"auto", MidiMode::kAuto}, {"grid", MidiMode::kFollowGrid}, {"keep", MidiMode::kKeepTiming}}, o.midi);
     if (!ok)
         return error("Apply: unknown action or option in spec");
     double strength = 100, downbeatsOnly = 0, align = 0;

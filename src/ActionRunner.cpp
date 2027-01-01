@@ -1,4 +1,5 @@
 #include "ActionRunner.h"
+#include "Companions.h"
 #include "Meter.h"
 
 #include <cmath>
@@ -42,6 +43,19 @@ bool playsPastSourceEnd(MediaItem* item, MediaItem_Take* take)
     const double used = GetMediaItemInfo_Value(item, "D_LENGTH")
                       * GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
     return GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") + used > srcLen + 0.1;
+}
+
+// What happened to the MIDI items where the tempo changed
+std::string midiText(const ReaperActions::MidiResult& midi)
+{
+    auto items = [](int n) { return format("%d item%s", n, n == 1 ? "" : "s"); };
+    if (midi.follows > 0 && midi.keeps > 0)
+        return format(". MIDI: %s on the new grid, %s as played", items(midi.follows).c_str(), items(midi.keeps).c_str());
+    if (midi.follows > 0)
+        return format(". MIDI: %s on the new grid", items(midi.follows).c_str());
+    if (midi.keeps > 0)
+        return format(". MIDI: %s as played", items(midi.keeps).c_str());
+    return {};
 }
 
 bool extremeRatio(double r) { return r < 0.25 || r > 4.0; }
@@ -94,16 +108,17 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
     if (bpm <= 0)
         return fail(Level::kError, "No tempo detected - run detection first");
 
+    ReaperActions::MidiResult midi{options.midi};
     if (options.action == Action::kSetSession)
     {
         if (tempoOutOfRange(quarterBpm))
             return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", quarterBpm));
         if (ReaperActions::hasTempoMap())
             return fail(Level::kWarning, "Project has a tempo map - use Insert Tempo Map instead");
-        if (!ReaperActions::setSessionTempo(quarterBpm))
+        if (!ReaperActions::setSessionTempo(quarterBpm, take, item, data, midi))
             return fail(Level::kError, "Could not set the project tempo");
         return {1, Level::kSuccess, format("Project tempo set to %.1f BPM%s", quarterBpm,
-                                                data.timeSigDenom == 8 ? " (quarter notes)" : "")};
+                                                data.timeSigDenom == 8 ? " (quarter notes)" : "") + midiText(midi)};
     }
 
     if (auto problem = unsupportedSource(take); !problem.empty())
@@ -113,6 +128,14 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
         || options.action == Action::kMatchTempo || options.action == Action::kSync;
     if (editsItem && isLocked(item))
         return fail(Level::kWarning, "Item is locked - unlock it first");
+
+    // Recorded together with the item (the other microphones of a drum kit): they get the same
+    // timing, all of them or none
+    const auto companions = editsItem ? Companions::of(item, reference ? reference->item : nullptr)
+                                      : std::vector<MediaItem*>();
+    if (auto problem = Companions::problem(companions); !problem.empty())
+        return fail(Level::kWarning, std::move(problem));
+    const int together = 1 + static_cast<int>(companions.size());
 
     Result result;
     switch (options.action)
@@ -130,9 +153,11 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             params.bpm = bpm;
             params.strength = options.strength;
             params.downbeatsOnly = options.downbeatsOnly;
-            double moved = 0, lost = 0;
+            double moved = 0, lost = 0, cutOff = 0;
             params.moved = &moved;
             params.lost = &lost;
+            params.cutOff = &cutOff;
+            params.companions = companions;
             // Before the markers move any beat to another part of the project's tempo map
             const double gridBpm = ReaperActions::projectBpmForItem(take, item, data);
             result.count = ReaperActions::insertStretchMarkers(take, item, data, params);
@@ -144,10 +169,14 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             result.level = Level::kSuccess;
             result.message = format("Inserted %d stretch markers%s", result.count,
                                     q >= 1 && q <= 4 ? modeNames[q] : "");
+            if (together > 1)
+                result.message += format(" in %d items", together);
             if (std::abs(moved) >= 0.0005)
                 result.message += format(", item moved %.0f ms %s", std::abs(moved) * 1000, moved < 0 ? "left" : "right");
             if (lost > 0.030)
                 result.message += format(", its first %.0f ms have no room at the project start", lost * 1000);
+            if (cutOff > 0.030)
+                result.message += format(", its last %.0f ms have no room before the next item", cutOff * 1000);
             if (q == ReaperActions::kProjectGrid)
             {
                 // An octave apart is fine: the grid is subdivided or thinned out
@@ -170,7 +199,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             const double played = quarterBpm * GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
             if (tempoOutOfRange(played))
                 return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", played));
-            result.count = ReaperActions::insertTempoMap(take, item, data, options.tempoMode, bpm);
+            result.count = ReaperActions::insertTempoMap(take, item, data, options.tempoMode, bpm, midi);
             if (result.count < 0)
                 return fail(Level::kError, "No tempo markers inserted - some beats are too close together for a tempo");
             if (result.count == 0)
@@ -184,6 +213,8 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                 result.message = format("Grid set to %.1f BPM, but the item's bars do not fit it. Check the BPM.",
                                         played);
             }
+            else
+                result.message += midiText(midi);
             break;
         }
 
@@ -199,11 +230,12 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
                     "%.1f to %.1f BPM is too far (%.1fx). Try /2 or x2.",
                     quarterBpm, target, ratio));
             ReaperActions::Aligned aligned;
-            if (!ReaperActions::matchTempo(take, item, data, bpm, target, options.alignDownbeat, &aligned))
+            if (!ReaperActions::matchTempo(take, item, data, bpm, target, options.alignDownbeat, &aligned, companions))
                 return fail(Level::kError, "Could not change the item's playback rate");
             result.count = 1;
             result.level = Level::kSuccess;
-            result.message = format("Item now plays at %.1f BPM (rate %.3fx)", target, ratio);
+            result.message = together > 1 ? format("%d items now play at %.1f BPM (rate %.3fx)", together, target, ratio)
+                                          : format("Item now plays at %.1f BPM (rate %.3fx)", target, ratio);
             if (aligned.bar)
                 result.message += format(", first downbeat on bar %d", *aligned.bar);
             else if (aligned.off > 0)
@@ -233,12 +265,19 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
             if (tempoOutOfRange(gridBpm))
                 return fail(Level::kError, format("REAPER cannot use %.1f BPM as a tempo", gridBpm));
 
+            const auto refCompanions = Companions::of(reference->item, item);
+            if (auto problem = Companions::problem(refCompanions); !problem.empty())
+                return fail(Level::kWarning, "Reference: " + problem);
             result.count = ReaperActions::syncToReference(reference->take, reference->item,
-                                                          reference->data, take, item, data, bpm);
+                                                          reference->data, take, item, data, bpm,
+                                                          midi, refCompanions, companions);
             if (result.count <= 0)
                 return fail(Level::kWarning, "Sync failed: no beats inside one of the items");
             result.level = Level::kSuccess;
-            result.message = format("Both items now follow one %.1f BPM grid", gridBpm);
+            result.message = (refCompanions.empty() && companions.empty()
+                ? format("Both items now follow one %.1f BPM grid", gridBpm)
+                : format("%d items now follow one %.1f BPM grid", together + 1 + static_cast<int>(refCompanions.size()), gridBpm))
+                + midiText(midi);
             break;
         }
 

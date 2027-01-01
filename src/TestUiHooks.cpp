@@ -86,6 +86,7 @@ struct UiTestAccess
             {"targetLabel", &mc.targetBpmLabel}, {"target", &mc.targetBpmEditor},
             {"align", &mc.alignCheckbox}, {"refNote", &mc.refNoteLabel},
             {"tempomap", &mc.tempoMapRadio}, {"tempoLabel", &mc.tempoModeLabel}, {"tempomode", &mc.tempoMapModeCombo},
+            {"midiLabel", &mc.midiLabel}, {"midi", &mc.midiCombo},
             {"stretch", &mc.stretchRadio}, {"densityLabel", &mc.markerModeLabel}, {"density", &mc.markerModeCombo},
             {"quantizeLabel", &mc.quantizeLabel}, {"quantize", &mc.quantizeCombo},
             {"strengthLabel", &mc.strengthLabel}, {"strength", &mc.strengthSlider},
@@ -237,6 +238,7 @@ struct UiTestAccess
         if (name == "meter")     return &mc.timeSigCombo;
         if (name == "matchto")   return &mc.matchRefCombo;
         if (name == "tempomode") return &mc.tempoMapModeCombo;
+        if (name == "midi")      return &mc.midiCombo;
         if (name == "quantize")  return &mc.quantizeCombo;
         if (name == "density")   return &mc.markerModeCombo;
         if (name == "quality")   return &mc.stretchQualityCombo;

@@ -27,13 +27,14 @@ return function(T)
     r.SetMediaItemInfo_Value(item, "C_BEATATTACHMODE", 0) -- the audio itself must not be stretched below
     T.set(item, b, d, 100)
     if c[3] then T.apply(item, c[3]) end
+    local len = T.info(item).len  -- a quantized item ends with its music
     local tk, want = r.GetActiveTake(item), {}
     local sm, off, rate = T.stretch(item), x.offs or 0, x.rate or 1
     for i, t in ipairs(b) do
       local pos = t - off
       for _, m in ipairs(sm) do if math.abs(m.src - t) < 1e-5 then pos = m.pos end end
       local tl = x.pos + pos / rate
-      if tl >= x.pos and tl < x.pos + x.len - 0.005 then want[#want + 1] = { t = tl, down = (i - 2) % 4 == 0 } end
+      if tl >= x.pos and tl < x.pos + len - 0.005 then want[#want + 1] = { t = tl, down = (i - 2) % 4 == 0 } end
     end
     T.check(tag .. "returns the number of audible beats", T.apply(item, "action=click") == #want, "want " .. #want)
     local n, midi = notes(1)
@@ -54,7 +55,7 @@ return function(T)
     T.check(tag .. "notes are at most 50 ms", longest <= 0.0515, string.format("%.1f ms", longest * 1000))
     if midi then
       T.near(tag .. "MIDI item start", r.GetMediaItemInfo_Value(midi, "D_POSITION"), x.pos, 1e-6)
-      T.near(tag .. "MIDI item length", r.GetMediaItemInfo_Value(midi, "D_LENGTH"), x.len, 1e-6)
+      T.near(tag .. "MIDI item length", r.GetMediaItemInfo_Value(midi, "D_LENGTH"), len, 1e-6)
     end
     r.SetCurrentBPM(0, 87, true); r.SetTempoTimeSigMarker(0, -1, 6, -1, -1, 150, 0, 0, false); r.UpdateTimeline()
     compare("notes stay on the beats after tempo changes")

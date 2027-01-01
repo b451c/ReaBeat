@@ -133,7 +133,7 @@ end
 
 -- The controls that belong to each action, and those that are always there
 local OPTIONS = {
-  match = { "matchref", "target", "align" }, tempomap = { "tempomode" },
+  match = { "matchref", "target", "align" }, tempomap = { "tempomode", "midi" },
   stretch = { "quantize", "strength", "density", "quality" }, click = {},
 }
 local MODES = { { "match", "0" }, { "tempomap", "1" }, { "stretch", "2" }, { "click", "3" } }

@@ -1,4 +1,5 @@
 #include "ReaperActions.h"
+#include "Companions.h"
 #include "Meter.h"
 #include "ReaperOptional.h"
 
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <optional>
 
 namespace
@@ -49,7 +51,6 @@ public:
         var_ = nullptr;
     }
     ~ProjectSettingGuard() { restore(); }
-    int original() const { return original_; }
 
     ProjectSettingGuard(const ProjectSettingGuard&) = delete;
     ProjectSettingGuard& operator=(const ProjectSettingGuard&) = delete;
@@ -63,13 +64,14 @@ private:
 // items (which are time-stretched too), automation, project markers, regions and
 // later tempo markers. A tempo map describes audio that already sits in the right
 // place, so for the duration of the edit everything is switched to timebase
-// "time"; only MIDI items follow the grid. Putting the settings back moves nothing
+// "time"; only the MIDI items that belong to the grid follow it (planMidi), and the
+// automation of tracks that have nothing else. Putting the settings back moves nothing
 // (tested in REAPER 7.0 and 7.79 for every combination of project, track and item
 // timebase).
 class TimebaseGuard
 {
 public:
-    TimebaseGuard() : objects_("itemtimelock", 0), tempoEnvelope_("tempoenvtimelock", 0)
+    explicit TimebaseGuard(const MidiPlan& plan) : objects_("itemtimelock", 0), tempoEnvelope_("tempoenvtimelock", 0)
     {
         const int n = CountMediaItems(nullptr);
         for (int i = 0; i < n; ++i)
@@ -79,16 +81,8 @@ public:
             if (!take)
                 continue;
             const double mode = GetMediaItemInfo_Value(item, "C_BEATATTACHMODE");
-            double wanted = 0;
-            if (TakeIsMIDI(take))
-            {
-                // Spell out what it inherits: the inherited settings change below
-                wanted = mode;
-                if (wanted < 0)
-                    wanted = GetMediaTrackInfo_Value(GetMediaItem_Track(item), "C_BEATATTACHMODE");
-                if (wanted < 0)
-                    wanted = objects_.original();
-            }
+            // 2 ("beats, position only") stays if the user gave it to this item
+            const double wanted = !plan.isFollowing(item) ? 0 : mode > 0 ? mode : 1;
             if (mode == wanted)
                 continue;
             items_.push_back({item, mode, GetMediaItemInfo_Value(item, "C_AUTOSTRETCH")});
@@ -99,10 +93,11 @@ public:
         {
             auto* track = i < 0 ? GetMasterTrack(nullptr) : GetTrack(nullptr, i);
             const double mode = track ? GetMediaTrackInfo_Value(track, "C_BEATATTACHMODE") : 0;
-            if (mode <= 0)
+            const double wanted = track && plan.isFollowing(track) ? 1 : 0;
+            if (mode == wanted || (mode < 0 && wanted == 0))
                 continue;
             tracks_.push_back({track, mode});
-            SetMediaTrackInfo_Value(track, "C_BEATATTACHMODE", 0);
+            SetMediaTrackInfo_Value(track, "C_BEATATTACHMODE", wanted);
         }
 
         if (auto* info = g_reaperOptional.GetSetProjectInfo)
@@ -1013,11 +1008,9 @@ bool validPoints(const std::vector<TempoPoint>& points)
     return true;
 }
 
-// The marker that makes the project behind `rangeEnd` keep its old bar lines,
-// tempo and meter. Must be called before anything is changed. false = nothing is
-// there to protect (the new tempo simply continues), or the next marker with a
-// signature starts its own bar right there.
-bool oldGridBehind(double rangeEnd, const std::vector<MediaItem*>& own, TempoMarker& restore)
+// Is there anything behind `rangeEnd` that needs the old grid: a tempo marker or an item?
+// own: the items a map is made from. nextSignature gets the next marker with a signature.
+bool usedBehind(double rangeEnd, const std::vector<MediaItem*>& own, TempoMarker* nextSignatureOut = nullptr)
 {
     const int markers = CountTempoTimeSigMarkers(nullptr);
     TempoMarker m, nextSignature;
@@ -1036,7 +1029,20 @@ bool oldGridBehind(double rangeEnd, const std::vector<MediaItem*>& own, TempoMar
             && GetMediaItemInfo_Value(item, "D_POSITION") + GetMediaItemInfo_Value(item, "D_LENGTH")
                    > rangeEnd + kSameTime;
     }
-    if (!protect)
+    if (nextSignatureOut)
+        *nextSignatureOut = nextSignature;
+    return protect;
+}
+
+// The marker that makes the project behind `rangeEnd` keep its old bar lines,
+// tempo and meter. Must be called before anything is changed. false = nothing is
+// there to protect (the new tempo simply continues), or the next marker with a
+// signature starts its own bar right there.
+bool oldGridBehind(double rangeEnd, const std::vector<MediaItem*>& own, TempoMarker& restore)
+{
+    const int markers = CountTempoTimeSigMarkers(nullptr);
+    TempoMarker m, nextSignature;
+    if (!usedBehind(rangeEnd, own, &nextSignature))
         return false;
 
     int measure = measureAt(rangeEnd);
@@ -1450,6 +1456,35 @@ SourceRange ReaperActions::audibleSource(MediaItem_Take* take, MediaItem* item)
     return {std::max(0.0, map.toSource(map.itemStart())), map.toSource(map.itemEnd())};
 }
 
+double ReaperActions::keepEnd(MediaItem_Take* take, MediaItem* item, double sourceEnd)
+{
+    const SourceMap map(take, item);
+    const double start = map.itemStart(), old = map.itemEnd();
+    double end = std::max(start + 0.01, map.toTimeline(sourceEnd));
+    if (std::abs(end - old) < 1e-4)
+        return 0;
+    // Never into the next item of its track (and lane): two parts would sound at once
+    double lost = 0;
+    if (end > old)
+    {
+        auto* track = GetMediaItem_Track(item);
+        const double lane = GetMediaItemInfo_Value(item, "I_FIXEDLANE");
+        for (int i = 0; i < CountMediaItems(nullptr); ++i)
+        {
+            auto* other = GetMediaItem(nullptr, i);
+            const double pos = GetMediaItemInfo_Value(other, "D_POSITION");
+            if (other == item || GetMediaItem_Track(other) != track || pos <= start || pos >= end
+                || GetMediaItemInfo_Value(other, "I_FIXEDLANE") != lane)
+                continue;
+            const double allowed = std::max(old, pos);
+            lost = std::max(lost, end - allowed);
+        }
+        end -= lost;
+    }
+    SetMediaItemInfo_Value(item, "D_LENGTH", end - start);
+    return lost;
+}
+
 // ============================================================
 //  Insert Stretch Markers
 // ============================================================
@@ -1762,10 +1797,13 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
     if (params.lost)
         *params.lost = lost;
 
+    const double sourceEnd = SourceMap(take, item).toSource(map.itemEnd());
+
     Undo_BeginBlock2(nullptr);
     int count = 0, heard = 0;
     {
         RefreshGuard refreshGuard;
+        CompanionEdit companions(item, take, params.companions);
 
         // Always replace existing markers (one Ctrl+Z restores them)
         const int existing = GetTakeNumStretchMarkers(take);
@@ -1784,6 +1822,11 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
         if (params.stretchFlag > 0 && count > 0)
             SetMediaItemTakeInfo_Value(take, "I_STRETCHFLAGS", params.stretchFlag);
 
+        // A faster or slower item ends earlier or later, not in the middle of its last bar
+        const double cutOff = keepEnd(take, item, sourceEnd);
+        if (params.cutOff)
+            *params.cutOff = cutOff;
+        companions.follow();
         UpdateItemInProject(item);
     }
 
@@ -1804,8 +1847,26 @@ int ReaperActions::insertStretchMarkers(MediaItem_Take* take, MediaItem* item,
 //  Insert Tempo Map
 // ============================================================
 
+// beats: of the recording the grid is made from. The grid changes between `from` and `to`.
+static MidiPlan midiPlan(ReaperActions::MidiResult& midi, const std::vector<Beat>& beats, double from, double to,
+                         const std::vector<MediaItem*>& own, const std::vector<MediaItem*>& companions)
+{
+    MidiChange change;
+    change.mode = midi.mode;
+    for (const auto& b : beats)
+        change.beats.push_back(b.time);
+    change.from = from;
+    change.to = to;
+    change.keepsBehind = std::isfinite(to) && usedBehind(to, own);
+    change.withAudio = companions;
+    auto plan = planMidi(change);
+    midi.follows = plan.follows;
+    midi.keeps = plan.keeps;
+    return plan;
+}
+
 int ReaperActions::insertTempoMap(MediaItem_Take* take, MediaItem* item,
-                                  const BeatData& data, TempoMapMode mode, double bpm)
+                                  const BeatData& data, TempoMapMode mode, double bpm, MidiResult& midi)
 {
     if (!take || !item || data.beats.empty() || bpm <= 0)
         return 0;
@@ -1850,16 +1911,24 @@ int ReaperActions::insertTempoMap(MediaItem_Take* take, MediaItem* item,
     if (beats.size() >= 2)
         lastBeat = (beats.back().time - beats[beats.size() - 2].time) / beats[beats.size() - 2].steps;
 
+    const double rangeEnd = beats.back().time + lastBeat;
+    const auto companions = Companions::of(item);
+    const auto plan = midiPlan(midi, beats, points.front().time, rangeEnd, {item}, companions);
+
     Undo_BeginBlock2(nullptr);
     int count = 0;
     {
         RefreshGuard refreshGuard;
 
         // The analysed item stays locked to time for good: its audio defines
-        // the grid, so later tempo edits must not stretch it.
+        // the grid, so later tempo edits must not stretch it. So do the items recorded with it
         SetMediaItemInfo_Value(item, "C_BEATATTACHMODE", 0);
-        TimebaseGuard timebaseGuard;
-        count = writeTempoMap(points, beatQuarters, beats.back().time + lastBeat, {item}, beats.front().time);
+        for (auto* other : companions)
+            SetMediaItemInfo_Value(other, "C_BEATATTACHMODE", 0);
+        MidiTiming played(plan.keep);
+        TimebaseGuard timebaseGuard(plan);
+        count = writeTempoMap(points, beatQuarters, rangeEnd, {item}, beats.front().time);
+        played.restore();
     }
 
     char label[64];
@@ -2022,7 +2091,7 @@ bool ReaperActions::followsProject(MediaItem_Take* take, MediaItem* item, const 
 
 bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
                                double bpm, double targetQuarterBpm, bool alignDownbeat,
-                               Aligned* aligned)
+                               Aligned* aligned, const std::vector<MediaItem*>& companions)
 {
     if (aligned)
         *aligned = {};
@@ -2046,6 +2115,7 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
     Undo_BeginBlock2(nullptr);
     {
         RefreshGuard refreshGuard;
+        CompanionEdit others(item, take, companions);
 
         const double oldRate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
         const double oldLen = GetMediaItemInfo_Value(item, "D_LENGTH");
@@ -2094,6 +2164,7 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
                     aligned->off = std::abs(lands - line);
             }
         }
+        others.follow();
         UpdateItemInProject(item);
     }
 
@@ -2109,7 +2180,8 @@ bool ReaperActions::matchTempo(MediaItem_Take* take, MediaItem* item, const Beat
 
 int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, const BeatData& ref,
                                    MediaItem_Take* take, MediaItem* item, const BeatData& data,
-                                   double bpm)
+                                   double bpm, MidiResult& midi, const std::vector<MediaItem*>& refCompanions,
+                                   const std::vector<MediaItem*>& companions)
 {
     if (!refTake || !refItem || !take || !item || bpm <= 0 || ref.tempo <= 0)
         return 0;
@@ -2170,6 +2242,11 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
     if (!validPoints(points))
         return 0;
 
+    const double rangeEnd = downTime + behind * beatLen;
+    auto together = refCompanions;
+    together.insert(together.end(), companions.begin(), companions.end());
+    const auto plan = midiPlan(midi, refBeats, points.front().time, rangeEnd, {refItem, item}, together);
+
     int count = 0;
     Undo_BeginBlock2(nullptr);
     {
@@ -2177,7 +2254,11 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
         // Both items stay locked to time for good: they define the grid
         SetMediaItemInfo_Value(refItem, "C_BEATATTACHMODE", 0);
         SetMediaItemInfo_Value(item, "C_BEATATTACHMODE", 0);
-        TimebaseGuard timebaseGuard;
+        for (auto* other : together)
+            SetMediaItemInfo_Value(other, "C_BEATATTACHMODE", 0);
+        const SourceMap played(refTake, refItem);
+        MidiTiming playedMidi(plan.keep);
+        TimebaseGuard timebaseGuard(plan);
 
         const double oldRate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
         const double oldLen = GetMediaItemInfo_Value(item, "D_LENGTH");
@@ -2193,14 +2274,17 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
             pos += barLen;
 
         const bool downbeatFirst = std::abs(points.front().time - downTime) < 1e-9;
-        writeTempoMap(points, quartersPerBeat, downTime + behind * beatLen + barsLater * barLen,
+        writeTempoMap(points, quartersPerBeat, rangeEnd + barsLater * barLen,
                       {refItem, item}, refBeats.front().time);
+        playedMidi.restore();
 
+        CompanionEdit others(item, take, companions);
         SetMediaItemTakeInfo_Value(take, "D_PLAYRATE", rate);
         SetMediaItemTakeInfo_Value(take, "B_PPITCH", 1.0);
         if (oldRate > 0)
             SetMediaItemInfo_Value(item, "D_LENGTH", oldLen * oldRate / rate);
         SetMediaItemInfo_Value(item, "D_POSITION", pos);
+        others.follow();
         UpdateItemInProject(item);
 
         // Both items count their beats from the common downbeat. Without markers on
@@ -2210,7 +2294,17 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
         params.anchorTime = downbeatFirst ? points.front().time : downTime;
         params.anchorSrc = refBeats[refDown].src;
         params.bpm = ref.tempo;
+        params.companions = refCompanions;
+        // MIDI played along with the reference stays with it on the even grid
+        std::vector<MediaItem*> alongRef;
+        for (auto* other : plan.keep)
+            if (std::find(together.begin(), together.end(), other) == together.end()
+                && GetMediaItemInfo_Value(other, "D_POSITION") < refMap.itemEnd())
+                alongRef.push_back(other);
+        MidiTiming alongMidi(alongRef);
         insertStretchMarkers(refTake, refItem, ref, params);
+        alongMidi.restore([&played, even = SourceMap(refTake, refItem)](double t) { return even.toTimeline(played.toSource(t)); });
+        params.companions = companions;
 
         if (barsLater > 0)
             params.anchorTime = downTime + barsLater * barLen;
@@ -2330,17 +2424,21 @@ bool ReaperActions::hasTempoMap()
     return n > 1 || (n == 1 && readTempoMarker(0, m) && m.time > kSameTime);
 }
 
-bool ReaperActions::setSessionTempo(double quarterBpm)
+bool ReaperActions::setSessionTempo(double quarterBpm, MediaItem_Take* take, MediaItem* item,
+                                    const BeatData& data, MidiResult& midi)
 {
     // With a tempo map SetCurrentBPM changes or INSERTS a marker at the edit
     // cursor - never what "set the session tempo" means.
     if (!(quarterBpm >= kMinBpm && quarterBpm <= kMaxBpm) || hasTempoMap())
         return false;
+    const auto plan = midiPlan(midi, audibleBeats(data, SourceMap(take, item)), 0,
+                               std::numeric_limits<double>::infinity(), {item}, Companions::of(item));
 
     Undo_BeginBlock2(nullptr);
     {
         RefreshGuard refreshGuard;
-        TimebaseGuard timebaseGuard;
+        MidiTiming played(plan.keep);
+        TimebaseGuard timebaseGuard(plan);
         TempoMarker m;
         if (CountTempoTimeSigMarkers(nullptr) == 1 && readTempoMarker(0, m))
         {
@@ -2349,6 +2447,8 @@ bool ReaperActions::setSessionTempo(double quarterBpm)
         }
         else
             SetCurrentBPM(nullptr, quarterBpm, true);
+        UpdateTimeline();
+        played.restore();
     }
     Undo_EndBlock2(nullptr, "ReaBeat: Set project tempo", -1);
     return true;
@@ -2435,7 +2535,9 @@ int ReaperActions::addOneStretchMarker(MediaItem_Take* take, MediaItem* item,
     Undo_BeginBlock2(nullptr);
     RefreshGuard refreshGuard;
 
+    CompanionEdit companions(item, take, Companions::of(item));
     int idx = SetTakeStretchMarker(take, -1, dst, &src);
+    companions.follow(false);
 
     UpdateItemInProject(item);
     Undo_EndBlock2(nullptr, "ReaBeat: Add stretch marker", -1);
@@ -2473,7 +2575,9 @@ bool ReaperActions::moveOneStretchMarker(MediaItem_Take* take, MediaItem* item,
     Undo_BeginBlock2(nullptr);
     RefreshGuard refreshGuard;
 
+    CompanionEdit companions(item, take, Companions::of(item));
     SetTakeStretchMarker(take, targetIdx, newDst, &newSrc);
+    companions.follow(false);
 
     UpdateItemInProject(item);
     Undo_EndBlock2(nullptr, "ReaBeat: Move stretch marker", -1);
@@ -2505,8 +2609,10 @@ bool ReaperActions::deleteOneStretchMarker(MediaItem_Take* take, MediaItem* item
     Undo_BeginBlock2(nullptr);
     RefreshGuard refreshGuard;
 
+    CompanionEdit companions(item, take, Companions::of(item));
     int one = 1;
     DeleteTakeStretchMarkers(take, targetIdx, &one);
+    companions.follow(false);
 
     UpdateItemInProject(item);
     Undo_EndBlock2(nullptr, "ReaBeat: Delete stretch marker", -1);

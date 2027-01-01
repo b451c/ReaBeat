@@ -7,6 +7,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DockableWindow.h"
 #include "ReaperOptional.h"
+#include "SavedResults.h"
 #include "TestApi.h"
 #include "TestUiHooks.h"
 
@@ -210,6 +211,7 @@ REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
     rec->Register("hookcommand", (void*)onAction);
     rec->Register("toggleaction", (void*)toggleActionState);
     rec->Register("atexit", (void*)onExit);
+    SavedResults::registerWith(rec);
     registerTestApi(rec);  // no-op unless REABEAT_TEST_API=1
 
     // Extensions > ReaBeat: Show/Hide Window

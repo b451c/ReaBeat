@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ReaperApi.h"  // REAPER API (minimal function set)
+#include "MidiTiming.h"
 #include "SourceRange.h"
 
 #include <optional>
@@ -64,6 +65,8 @@ public:
         double anchorTime = -1;
         double* moved = nullptr;    // gets how far the item was moved, in seconds
         double* lost = nullptr;     // gets how much of its start had no room before 0
+        double* cutOff = nullptr;   // gets how much of its end had no room before the next item
+        std::vector<MediaItem*> companions;     // get the same timing, see Companions.h
     };
 
     // Replace the take's stretch markers with markers at the detected beats.
@@ -74,9 +77,11 @@ public:
     // Make the project grid follow the audio. bpm is the BPM shown to the user;
     // it sets the tempo in constant mode and only the octave in variable modes.
     // Returns the number of tempo markers inserted (0 = nothing changed,
-    // -1 = the beats give a tempo REAPER cannot use).
+    // -1 = the beats give a tempo REAPER cannot use). midi: what happens to MIDI items,
+    // gets how many of them did what.
+    struct MidiResult { MidiMode mode = MidiMode::kAuto; int follows = 0, keeps = 0; };
     static int insertTempoMap(MediaItem_Take* take, MediaItem* item,
-                              const BeatData& data, TempoMapMode mode, double bpm);
+                              const BeatData& data, TempoMapMode mode, double bpm, MidiResult& midi);
 
     // Set the item's playrate so that bpm (beats) plays at targetQuarterBpm.
     // alignDownbeat moves the item so its bars are on bar lines (lineToAlign).
@@ -87,21 +92,24 @@ public:
     };
     static bool matchTempo(MediaItem_Take* take, MediaItem* item, const BeatData& data,
                            double bpm, double targetQuarterBpm, bool alignDownbeat,
-                           Aligned* aligned = nullptr);
+                           Aligned* aligned = nullptr, const std::vector<MediaItem*>& companions = {});
 
-    // Reference defines the grid; both items get stretch markers on it.
-    // Returns the number of stretch markers on the slave.
+    // Reference defines the grid; both items get stretch markers on it, and so do their
+    // companions. Returns the number of stretch markers on the slave.
     static int syncToReference(MediaItem_Take* refTake, MediaItem* refItem, const BeatData& ref,
                                MediaItem_Take* take, MediaItem* item, const BeatData& data,
-                               double bpm);
+                               double bpm, MidiResult& midi,
+                               const std::vector<MediaItem*>& refCompanions = {},
+                               const std::vector<MediaItem*>& companions = {});
 
     // New track below the item's track with one MIDI note per beat.
     // Returns the number of notes.
     static int insertClickTrack(MediaItem_Take* take, MediaItem* item, const BeatData& data);
 
     // Set the project tempo without stretching audio items. Refused (false) when
-    // the project has a tempo map.
-    static bool setSessionTempo(double quarterBpm);
+    // the project has a tempo map. take, item, data: the recording, for the MIDI played along with it.
+    static bool setSessionTempo(double quarterBpm, MediaItem_Take* take, MediaItem* item,
+                                const BeatData& data, MidiResult& midi);
     static bool hasTempoMap();
 
     // Project tempo from the project settings (does not reflect a tempo map).
@@ -135,6 +143,10 @@ public:
     // Compute REAPER's marker pos (item-relative, see insertStretchMarkers)
     // for a new marker by interpolating adjacent markers.
     static double interpolateDst(MediaItem_Take* take, double newSrc);
+
+    // Lets the item end at the same place of its source as before its timing was changed, or
+    // at the next item of its track. Returns the seconds there was no room for.
+    static double keepEnd(MediaItem_Take* take, MediaItem* item, double sourceEnd);
 
     // The part of its source file the item plays (of a looped item the first pass).
     static SourceRange audibleSource(MediaItem_Take* take, MediaItem* item);

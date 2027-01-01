@@ -25,6 +25,7 @@ namespace ActionRunner
 
         // Tempo map
         ReaperActions::TempoMapMode tempoMode = ReaperActions::kConstant;
+        MidiMode midi = MidiMode::kAuto;    // also for Sync and the project tempo
 
         // Match tempo
         double targetBpm = 0;       // quarter-note BPM; 0 = project tempo

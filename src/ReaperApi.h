@@ -16,6 +16,7 @@
 #define REAPERAPI_WANT_AddExtensionsMainMenu
 #define REAPERAPI_WANT_CountMediaItems
 #define REAPERAPI_WANT_CountSelectedMediaItems
+#define REAPERAPI_WANT_CountTakes
 #define REAPERAPI_WANT_CountTempoTimeSigMarkers
 #define REAPERAPI_WANT_CountTracks
 #define REAPERAPI_WANT_CreateNewMIDIItemInProj
@@ -27,6 +28,7 @@
 #define REAPERAPI_WANT_DockWindowRemove
 #define REAPERAPI_WANT_format_timestr_pos
 #define REAPERAPI_WANT_GetActiveTake
+#define REAPERAPI_WANT_GetCurrentProjectInLoadSave
 #define REAPERAPI_WANT_GetExtState
 #define REAPERAPI_WANT_GetItemStateChunk
 #define REAPERAPI_WANT_GetMainHwnd
@@ -47,6 +49,7 @@
 #define REAPERAPI_WANT_GetSetMediaItemInfo_String
 #define REAPERAPI_WANT_GetSetMediaItemTakeInfo_String
 #define REAPERAPI_WANT_GetSetMediaTrackInfo_String
+#define REAPERAPI_WANT_GetTake
 #define REAPERAPI_WANT_GetTakeNumStretchMarkers
 #define REAPERAPI_WANT_GetTakeStretchMarker
 #define REAPERAPI_WANT_GetTempoTimeSigMarker
@@ -54,9 +57,13 @@
 #define REAPERAPI_WANT_GetTrack
 #define REAPERAPI_WANT_InsertTrackAtIndex
 #define REAPERAPI_WANT_Main_OnCommand
+#define REAPERAPI_WANT_MarkProjectDirty
 #define REAPERAPI_WANT_MB
+#define REAPERAPI_WANT_MIDI_GetAllEvts
 #define REAPERAPI_WANT_MIDI_GetPPQPosFromProjTime
+#define REAPERAPI_WANT_MIDI_GetProjTimeFromPPQPos
 #define REAPERAPI_WANT_MIDI_InsertNote
+#define REAPERAPI_WANT_MIDI_SetAllEvts
 #define REAPERAPI_WANT_MIDI_Sort
 #define REAPERAPI_WANT_my_getViewport
 #define REAPERAPI_WANT_PCM_Source_CreateFromFile
@@ -74,6 +81,7 @@
 #define REAPERAPI_WANT_SetTempoTimeSigMarker
 #define REAPERAPI_WANT_TakeIsMIDI
 #define REAPERAPI_WANT_TimeMap2_beatsToTime
+#define REAPERAPI_WANT_TimeMap2_QNToTime
 #define REAPERAPI_WANT_TimeMap2_timeToBeats
 #define REAPERAPI_WANT_TimeMap2_timeToQN
 #define REAPERAPI_WANT_TimeMap_GetTimeSigAtTime

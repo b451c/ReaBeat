@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Companions.h"
 #include "ReaperActions.h"
 #include "ActionRunner.h"
 #include "Meter.h"
@@ -391,6 +392,7 @@ MainComponent::MainComponent()
         updateBpmHint();
         updateNumbers();
         setStatus(juce::String(shownBeats()) + " beats, edited", Colors::text);
+        MarkProjectDirty(nullptr);  // the project file keeps the beats: REAPER asks before it closes without saving
     };
 
     waveformView.onStepRestored = [this](const std::vector<float>& beats, const std::vector<float>& downbeats,
@@ -602,6 +604,11 @@ MainComponent::MainComponent()
     setupCombo(actionsPanel_, tempoMapModeCombo, {"Constant (one tempo)", "Variable - bars", "Variable - beats"},
                "Constant: one tempo for the whole item. Variable: a tempo marker at every bar or beat.");
     remember(tempoMapModeCombo, "tempomode", 1);
+    setupLabel(actionsPanel_, midiLabel, "MIDI:");
+    setupCombo(actionsPanel_, midiCombo, {"Automatic", "Follows the new grid", "Stays as played"},
+               "MIDI items in the project. Automatic: parts on the project grid follow the new one, parts played along "
+               "with the recording sound as before. An item or track with a timebase of its own keeps to it.");
+    remember(midiCombo, "midi", 1);
 
     // Stretch Markers options
     setupLabel(actionsPanel_, quantizeLabel, "Quantize:");
@@ -657,6 +664,15 @@ MainComponent::MainComponent()
 
     setTooltipsEnabled(loadPref("tooltips", 1, 0, 1) == 1);
 
+    SavedResults::setSource([this]
+    {
+        saveCurrentItemState();
+        SavedResults::Results results;
+        for (const auto& entry : cache_)
+            if (cacheInfo_.count(entry.first)) results.emplace(entry.first, toSaved(entry.first));
+        return results;
+    });
+
     // Clicking a button, list or slider must not steal the keyboard: Space
     // would press the button again instead of play/stop, and Enter would open
     // the list instead of Apply. Focus stays here; keyPressed() handles it.
@@ -696,6 +712,7 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    SavedResults::setSource({});
     tooltipWindow_.reset();
     stopTimer();
     if (detectionThread_)
@@ -915,7 +932,16 @@ MainComponent::Rows MainComponent::optionRows(ActionMode mode, int width, bool w
         case kTempoMap:
         {
             const int w = std::min(width - labelW, std::max(200, LF::widthOf(tempoMapModeCombo)));
+            const int midiW = std::min(width - labelW, std::max(150, LF::widthOf(midiCombo)));
+            const int midiLabelW = LF::widthOf(midiLabel) + 6, x = labelW + w + 12;
             add({{&tempoModeLabel, 0, dy, labelW, labelH}, {&tempoMapModeCombo, labelW, 0, w, kControlH}});
+            if (x + midiLabelW + midiW <= width)
+            {
+                rows.back().cells.push_back({&midiLabel, x, dy, midiLabelW, labelH});
+                rows.back().cells.push_back({&midiCombo, x + midiLabelW, 0, midiW, kControlH});
+            }
+            else
+                add({{&midiLabel, 0, dy, labelW, labelH}, {&midiCombo, labelW, 0, w, kControlH}});
             break;
         }
 
@@ -1251,6 +1277,7 @@ void MainComponent::giveKeysTo(juce::Component* clicked, bool late)
 
 void MainComponent::timerCallback()
 {
+    importSavedResults();
     updateSelectedItem();
     refreshDetectButton();
     if (detected_)
@@ -1400,6 +1427,7 @@ void MainComponent::updateSelectedItem()
         return;
     }
 
+    const int companions = static_cast<int>(Companions::of(item).size());
     // Another take of the same item is different audio, so switching takes
     // ("T" in REAPER) counts as switching items
     if (item == currentItem_.item && take == currentItem_.take)
@@ -1412,6 +1440,11 @@ void MainComponent::updateSelectedItem()
         }
         if (currentItem_.sourceLength <= 0)
             currentItem_.sourceLength = sourceLength(take);  // was offline
+        if (companions != currentItem_.companions)
+        {
+            currentItem_.companions = companions;
+            updateSourceLabel();
+        }
         const auto length = static_cast<float>(GetMediaItemInfo_Value(item, "D_LENGTH"));
         if (std::abs(length - currentItem_.duration) > 0.001f)
         {
@@ -1428,6 +1461,7 @@ void MainComponent::updateSelectedItem()
     currentItem_.item = item;
     currentItem_.take = take;
     currentItem_.guid = guid;
+    currentItem_.companions = companions;
     lastStretchMarkerCount_ = -1; // force re-read of REAPER stretch markers
     currentItem_.duration = static_cast<float>(GetMediaItemInfo_Value(item, "D_LENGTH"));
 
@@ -1452,6 +1486,13 @@ void MainComponent::updateSelectedItem()
     updateControls();
 }
 
+// What decides which part of its source an item plays, but for stretch markers
+static std::array<double, 3> placeOf(MediaItem* item, MediaItem_Take* take)
+{
+    return {GetMediaItemInfo_Value(item, "D_LENGTH"), GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+            GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")};
+}
+
 void MainComponent::placeWaveform()
 {
     if (!currentItemValid()) return;
@@ -1472,10 +1513,11 @@ void MainComponent::updateShown()
         auto* item = static_cast<MediaItem*>(currentItem_.item);
         // New stretch markers alone also move the edges of an item in its source. The part
         // they were written for stays, or beats would leave the window with every Apply
-        const std::array<double, 3> place{GetMediaItemInfo_Value(item, "D_LENGTH"),
-                                          GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
-                                          GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")};
-        if (place != shownFor_)
+        const auto place = placeOf(item, take);
+        bool same = true;  // a project file rounds
+        for (size_t i = 0; i < place.size(); ++i)
+            same = same && std::abs(place[i] - shownFor_[i]) < 1e-6;
+        if (!same)
         {
             shownFor_ = place;
             const auto plays = ReaperActions::audibleSource(take, item);
@@ -1534,7 +1576,9 @@ void MainComponent::updateSourceLabel()
     if (currentItem_.item)
     {
         const int sec = static_cast<int>(currentItem_.duration);
-        const auto length = "  (" + juce::String(sec / 60) + ":" + juce::String(sec % 60).paddedLeft('0', 2) + ")";
+        auto length = "  (" + juce::String(sec / 60) + ":" + juce::String(sec % 60).paddedLeft('0', 2) + ")";
+        if (currentItem_.companions > 0)
+            length += " + " + juce::String(currentItem_.companions) + (currentItem_.companions == 1 ? " item" : " items");
         path = fromUtf8(currentItem_.audioPath);
         const auto font = sourceLabel.getFont();
         // MIDI items and in-project sources have no file
@@ -1544,7 +1588,8 @@ void MainComponent::updateSourceLabel()
         text += length;
     }
     sourceLabel.setText(text, juce::dontSendNotification);
-    sourceLabel.setTooltip(path);
+    sourceLabel.setTooltip(currentItem_.companions == 0 ? path : path + "\n\nThe beats are detected in this item. "
+        "Items that are grouped or selected with it and play at the same time get the same changes.");
     sourceLabel.setColour(juce::Label::textColourId, path.isEmpty() ? Colors::textDim : Colors::text);
 }
 
@@ -1555,8 +1600,58 @@ void MainComponent::clearStatus()
     else setStatus(modelState_ == kModelReady && !currentItem_.item ? "Ready" : "", Colors::text);
 }
 
+SavedResult MainComponent::toSaved(const std::string& guid) const
+{
+    SavedResult saved;
+    saved.detection = cache_.at(guid);
+    if (const auto it = cacheInfo_.find(guid); it != cacheInfo_.end())
+    {
+        const auto& info = it->second;
+        saved.name = info.name;
+        saved.sourceLength = info.sourceLength;
+        saved.tempo = info.tempo;
+        saved.meterId = info.meterId;
+        saved.autoDownbeats = info.autoDownbeats;
+        saved.autoTimeSigNum = info.autoTimeSigNum;
+        saved.autoTimeSigDenom = info.autoTimeSigDenom;
+        saved.edited = info.edited;
+        saved.shownFrom = info.shown.from;
+        saved.shownTo = info.shown.to;
+        saved.shownFor = info.shownFor;
+    }
+    return saved;
+}
+
+void MainComponent::addSaved(const std::string& guid, const SavedResult& saved)
+{
+    cache_[guid] = saved.detection;
+    cacheInfo_[guid] = {saved.name, saved.sourceLength, saved.tempo, saved.detection.confidence, saved.meterId,
+                        saved.autoDownbeats, saved.autoTimeSigNum, saved.autoTimeSigDenom,
+                        false, saved.edited, {saved.shownFrom, saved.shownTo}, saved.shownFor};
+}
+
+// What came with a project that was opened. Newer results of this session win
+void MainComponent::importSavedResults()
+{
+    const auto loaded = SavedResults::takeLoaded();
+    if (loaded.empty()) return;
+    for (const auto& [guid, saved] : loaded)
+        if (cache_.count(guid) == 0 && !(detected_ && guid == currentItem_.guid))
+            addSaved(guid, saved);
+    if (!currentItem_.item) return;
+    if (!detected_ && !detecting_ && currentItemValid() && showCachedResult())
+    {
+        refreshDetectButton();
+        updateControls();
+    }
+    rebuildMatchRefCombo();
+}
+
 bool MainComponent::showCachedResult()
 {
+    if (cache_.count(currentItem_.guid) == 0)
+        if (const auto* saved = SavedResults::find(currentItem_.guid))
+            addSaved(currentItem_.guid, *saved);
     const auto it = cache_.find(currentItem_.guid);
     if (it == cache_.end()) return false;
     auto& info = cacheInfo_[currentItem_.guid];
@@ -1906,7 +2001,10 @@ void MainComponent::onDetectionComplete(const DetectionResult& result, const Ite
             for (auto it = cache_.begin(); it != cache_.end(); )
             {
                 if (it->first != currentItem_.guid && cache_.size() > kMaxCacheEntries)
+                {
+                    SavedResults::keep(it->first, toSaved(it->first));
                     it = cache_.erase(it);
+                }
                 else
                     ++it;
             }
@@ -1992,6 +2090,7 @@ void MainComponent::applyAction()
         case kTempoMap:
             options.action = ActionRunner::Action::kTempoMap;
             options.tempoMode = static_cast<ReaperActions::TempoMapMode>(tempoMapModeCombo.getSelectedId());
+            options.midi = static_cast<MidiMode>(midiCombo.getSelectedId());
             break;
 
         case kStretchMarkers:
@@ -2039,6 +2138,9 @@ bool MainComponent::runAction(const ActionRunner::Options& options,
     lastRun_ = options;
     if (result.count > 0)
     {
+        // It still plays the same part, also if it got longer or shorter with its music
+        if (shownFor_[0] > 0)
+            shownFor_ = placeOf(static_cast<MediaItem*>(currentItem_.item), static_cast<MediaItem_Take*>(currentItem_.take));
         const char* point = Undo_CanUndo2(nullptr);
         applyUndoPoint_ = point ? point : "";
         applyRedoPoint_.clear();
@@ -2280,7 +2382,7 @@ void MainComponent::updateControls()
     show(match && !sync, {&targetBpmLabel, &targetBpmEditor, &alignCheckbox});
     show(sync, {&refNoteLabel});
     show(!sync, {&hintLabel});
-    show(actionMode_ == kTempoMap, {&tempoModeLabel, &tempoMapModeCombo});
+    show(actionMode_ == kTempoMap, {&tempoModeLabel, &tempoMapModeCombo, &midiLabel, &midiCombo});
     show(stretch, {&quantizeLabel, &quantizeCombo, &markerModeLabel, &markerModeCombo,
                    &stretchQualityLabel, &stretchQualityCombo});
     show(stretch && moves, {&strengthLabel, &strengthSlider});
@@ -2485,7 +2587,7 @@ bool MainComponent::hasReference() const
 
 void MainComponent::rebuildMatchRefCombo()
 {
-    // Where the detected items are in the project: in that order they are
+    // The detected items of this project, in the order they are in it: so they are
     // easy to find, and the track number tells equal file names apart
     struct Entry { std::string guid; int track; double position; };
     std::vector<Entry> entries;
@@ -2504,12 +2606,11 @@ void MainComponent::rebuildMatchRefCombo()
                 e.track = static_cast<int>(GetMediaTrackInfo_Value(GetMediaItem_Track(it->second), "IP_TRACKNUMBER"));
                 e.position = GetMediaItemInfo_Value(it->second, "D_POSITION");
             }
-        // Items that are not in this project (any more) come last
+        // Those of other projects cannot be used here
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [](const Entry& e) { return e.track == 0; }), entries.end());
         std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b)
         {
-            const auto key = [](const Entry& e)
-            { return std::make_tuple(e.track > 0 ? e.track : INT_MAX, e.position, std::cref(e.guid)); };
-            return key(a) < key(b);
+            return std::tie(a.track, a.position, a.guid) < std::tie(b.track, b.position, b.guid);
         });
     }
 
@@ -2524,8 +2625,7 @@ void MainComponent::rebuildMatchRefCombo()
     {
         const int id = static_cast<int>(matchRefGuids_.size()) + 2;
         matchRefGuids_.push_back(e.guid);
-        matchRefNames_.push_back((e.track > 0 ? juce::String(e.track) + ": " : juce::String())
-                                 + fromUtf8(cacheInfo_[e.guid].name));
+        matchRefNames_.push_back(juce::String(e.track) + ": " + fromUtf8(cacheInfo_[e.guid].name));
         matchRefCombo.addItem(matchRefNames_.back(), id);
         if (saved != matchRefSelection_.end() && saved->second == e.guid) selected = id;
     }
