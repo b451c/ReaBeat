@@ -334,12 +334,12 @@ int MidiTiming::dropFixed(std::vector<MediaItem*>& items)
     }));
 }
 
-bool MidiTiming::playedWith(MediaItem* item, const std::vector<double>& beats)
+MidiFit::Belongs MidiTiming::belongsTo(MediaItem* item, const std::vector<double>& beats)
 {
     Evidence evidence;
     if (auto* take = GetActiveTake(item))
         evidence.add(onsets(item, take), beats);
-    return evidence.verdict() == MidiFit::Belongs::kRecording;
+    return evidence.verdict();
 }
 
 void MidiTiming::restore(const std::function<double(double)>& warp)

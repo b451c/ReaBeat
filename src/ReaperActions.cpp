@@ -2151,8 +2151,15 @@ bool ReaperActions::followsProject(MediaItem_Take* take, MediaItem* item, const 
     const long perBar = beatsPerBar(data);
     const auto fit = fitGrid(beats, 60.0 / bpm * meter.factor / playrate, perBar);
     auto onBar = [](double time) { return std::abs(nearestBarLine(time) - time) < 0.0005; };
-    if (onBar(lineToAlign(fit, beats, perBar, playrate)))
-        return true;
+    const double line = lineToAlign(fit, beats, perBar, playrate);
+    // Counted in half time, the other bars of the song are in the middle of one: a part that was
+    // split there is in its place
+    const double bar = static_cast<double>(perBar) * fit.interval;
+    const int m0 = measureAt(line + 1e-4);
+    const long inOne = bar > 0 ? std::clamp(std::lround((barLineTime(m0 + 1) - barLineTime(m0)) / bar), 1L, 4L) : 1;
+    for (long i = 0; i < inOne; ++i)
+        if (onBar(line + static_cast<double>(i) * bar))
+            return true;
     // A constant map made from an item that drifts has the grid of most beats. It begins on the
     // line of the first beat, which can be a little before the beat
     for (int i = 0; i < CountTempoTimeSigMarkers(nullptr) && !conformed; ++i)
@@ -2327,8 +2334,6 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
                 closest = i;
         firstBar = std::max(0, static_cast<int>(std::lround(refPulse.place[closest] * bar.factor * beatLen / barLen)));
     }
-    if (laterBar)
-        *laterBar = firstBar > 0 ? firstBar + 1 : 0;
 
     const double rangeEnd = downTime + std::max(behind * beatLen, firstBar * barLen + gridBeats(pulse, map, true) * octave * beatLen);
     auto together = refCompanions;
@@ -2359,11 +2364,12 @@ int ReaperActions::syncToReference(MediaItem_Take* refTake, MediaItem* refItem, 
         double pos = downTime + firstBar * barLen - (downSrc - GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")) / rate;
         int barsLater = 0;
         CompanionEdit others(item, take, companions);
-        const double lead = others.lead(oldRate > 0 ? rate / oldRate : 1.0);
-        if (pos < 0 && pos > -0.25 * beatLen && lead < 0.001)
+        if (pos < 0 && pos > -0.25 * beatLen)
             pos = 0;
-        for (; pos < lead - 1e-6; ++barsLater)
+        for (; pos < 0; ++barsLater)
             pos += barLen;
+        if (laterBar)
+            *laterBar = firstBar + barsLater > 0 ? firstBar + barsLater + 1 : 0;
 
         const bool downbeatFirst = std::abs(points.front().time - downTime) < 1e-9;
         writeTempoMap(points, quartersPerBeat, rangeEnd + barsLater * barLen,
@@ -2462,14 +2468,14 @@ int ReaperActions::insertClickTrack(MediaItem_Take* take, MediaItem* item, const
                 // The item is a part of a longer one: the clicks of the other parts stay
                 auto otherPart = [&](double from, double to)
                 {
-                    double most = 0;
                     for (int k = 0; k < CountTrackMediaItems(itemTrack); ++k)
                         if (auto* part = GetTrackMediaItem(itemTrack, k); part && part != item)
                         {
-                            const double at = GetMediaItemInfo_Value(part, "D_POSITION");
-                            most = std::max(most, std::min(to, at + GetMediaItemInfo_Value(part, "D_LENGTH")) - std::max(from, at));
+                            const double at = GetMediaItemInfo_Value(part, "D_POSITION"), its = GetMediaItemInfo_Value(part, "D_LENGTH");
+                            if (std::min(to, at + its) - std::max(from, at) > 0.5 * its)
+                                return true;
                         }
-                    return to - from > 0.1 && most > 0.5 * (to - from);
+                    return false;
                 };
                 if (otherPart(end, oldEnd))
                     SplitMediaItem(old, end);
@@ -2825,5 +2831,8 @@ std::string ReaperActions::itemKey(MediaItem* item, MediaItem_Take* take)
         GetSetMediaItemInfo_String(item, "GUID", itemGuid, false);
     if (take)
         GetSetMediaItemTakeInfo_String(take, "GUID", takeGuid, false);
-    return std::string(itemGuid) + takeGuid;
+    // Two versions of a project that are open at once have items with the same GUIDs
+    char project[32] = {};
+    std::snprintf(project, sizeof(project), "%p", static_cast<void*>(item ? GetItemProjectContext(item) : nullptr));
+    return std::string(project) + itemGuid + takeGuid;
 }

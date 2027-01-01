@@ -52,6 +52,12 @@ return function(T)
       local want = {}; for i, x in ipairs(b) do want[i] = T.heard(a, x) end
       T.near("5 played MIDI in the selection goes along, " .. spec, worst(notes(played), want), 0, 0.002)
     end
+    -- once both are on the project grid, the notes do not tell any more: the status does
+    local a = T.open({ tempo = 103, items = { { file = f, len = t + 0.5 } } }); T.set(a, b, d, 103); local played = midi(b, 0, t + 0.5); pick(a, played)
+    T.apply(a, "action=stretch;quantize=grid"); local was = notes(played)
+    T.near("5 played MIDI on the grid with the recording", worst(was, (function() local w = {}; for i, x in ipairs(b) do w[i] = T.heard(a, x) end; return w end)()), 0, 0.002)
+    T.apply(a, "action=match;target=90;align=0"); says("MIDI that may belong to it", "1 selected MIDI item was not changed: to change MIDI and audio together, group them")
+    T.near("5 and it stays", worst(notes(played), was), 0, 0.002)
     for _, mode in ipairs({ "auto", "grid" }) do
       local a = T.open({ tempo = 120, items = { { file = f, len = t + 0.5 } } }); T.set(a, b, d, 103)
       local m = midi(b, 0, t + 0.5); group(4, a, m); local function between() return r.TimeMap2_timeToQN(0, notes(m)[30]) - r.TimeMap2_timeToQN(0, notes(m)[20]) end; local qn = between()
@@ -75,6 +81,9 @@ return function(T)
     local f, b, d, len = song("l100", 100, 0, 16, 0); local f2, b2, d2, len2 = song("l90", 90, 0, 16, 0)
     local a, c = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f2, len = len2 } } }); T.set(a, b, d, 100); T.set(c, b2, d2, 90); pick(a, c)
     T.apply(a, "action=match;align=1"); T.near("5 another loop keeps its speed", T.info(c).rate, 1, 1e-9); says("another loop", "1 more selected item was not changed")
+    local m1, m2 = T.open({ tempo = 110, items = { { file = f, len = len }, { file = T.wav("hat", b, len), len = len } } }); T.set(m1, b, d, 100); T.set(m2, b2, d2, 75); pick(m1, m2)
+    T.apply(m1, "action=match;align=1"); T.near("5 a microphone that was detected wrongly goes along", T.info(m2).rate, 1.1, 1e-6)
+    a, c = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f2, len = len2 } } }); T.set(a, b, d, 100); T.set(c, b2, d2, 90); pick(a, c); T.apply(a, "action=match;align=1")
     T.apply(c, "action=match;align=1"); T.near("5 and gets its own", T.info(c).rate, 120 / 90, 1e-6); T.near("5 the first one is left alone", T.info(a).rate, 1.2, 1e-6)
   end
 
@@ -97,6 +106,17 @@ return function(T)
     T.near("5 two kits: the other", T.max_dev(b2, function(x) return T.heard(c1, x) - T.heard(c2, x) end), 0, 0.0005)
     a1, a2, c1 = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f, len = len }, { file = g, len = len } } })
     T.set(a1, b, d, 100); T.set(c1, b2, d2, 104); group(1, a1, a2); T.apply(c1, "action=sync;ref=" .. T.guid(a1)); says("as long as the other one, but changed", "stayed as", true)
+    -- the microphone of the reference is selected with the other performance, as the status advises
+    a1, a2, c1 = T.open({ tempo = 120, items = { { file = f, len = len }, { file = f, len = len }, { file = g, pos = 1, len = len2 } } })
+    T.set(a1, b, d, 100); T.set(c1, b2, d2, 104); T.apply(c1, "action=sync;ref=" .. T.guid(a1)); says("microphone of the reference", "1 other item"); r.Undo_DoUndo2(0)
+    a1, a2, c1 = r.GetMediaItem(0, 0), r.GetMediaItem(0, 1), r.GetMediaItem(0, 2); pick(a2, c1); T.apply(c1, "action=sync;ref=" .. T.guid(a1))
+    T.near("5 selected as advised: with the reference", T.max_dev(b, function(x) return T.heard(a1, x) - T.heard(a2, x) end), 0, 0.0005)
+    -- a microphone of the other kit that began earlier: both performances still begin in the same bar
+    local e = {}; for i, x in ipairs(b2) do e[i] = x + 0.9 end
+    a1, c1, c2 = T.open({ tempo = 120, items = { { file = f, pos = 0.9, len = len }, { file = g, pos = 0.9, len = len2 }, { file = T.wav("early5", e, len2 + 0.9), pos = 0, len = len2 + 0.9 } } })
+    T.set(a1, b, d, 100); T.set(c1, b2, d2, 104); group(1, c1, c2); T.apply(c1, "action=sync;ref=" .. T.guid(a1))
+    T.near("5 Sync with an earlier microphone: same bar", T.heard(c1, d2[1]), T.heard(a1, d[1]), 0.005); T.near("5 and in time", T.max_dev(b2, function(x) return T.heard(c1, x) - T.heard(c2, x + 0.9) end), 0, 0.0005)
+    says("earlier microphone in Sync", "of the items beside it had no room")
   end
 
   do -- one microphone began earlier: nothing of it is cut when there is another bar to go to
@@ -133,6 +153,17 @@ return function(T)
     local second = r.SplitMediaItem(a, 9.6); T.set(second, b, d, 100); T.apply(second, "action=click")
     local all, t = {}, r.GetTrack(0, 1); for i = 0, r.CountTrackMediaItems(t) - 1 do for _, x in ipairs(notes(r.GetTrackMediaItem(t, i))) do all[#all + 1] = x end end
     table.sort(all); T.near("5 clicks of both pieces, none twice", worst(all, b), 0, 0.002)
+    -- after Match of both pieces the old click of the first one reaches into the second
+    a = T.open({ tempo = 110, items = { { file = f, len = len } } }); T.set(a, b, d, 100); second = r.SplitMediaItem(a, 9.6); T.set(second, b, d, 100); T.apply(a, "action=click")
+    pick(a, second); T.apply(a, "action=match;align=1"); T.apply(a, "action=click"); t = r.GetTrack(0, 1)
+    T.check("5 no rest of the old click", r.CountTrackMediaItems(t) == 1 and #notes(r.GetTrackMediaItem(t, 0)) == 16, r.CountTrackMediaItems(t) .. " items")
+  end
+
+  do -- a slow song heard in double time, on the grid and then split in the middle of a bar: the part is in its place
+    local f, _, _, len = song("slow5", 72, 0, 48, 0); local b, d = T.beats(0, 60 / 144, 96, 4)
+    local a = T.open({ tempo = 76, items = { { file = f, len = len } } }); T.set(a, b, d, 144); T.apply(a, "action=match;align=1")
+    local second = r.SplitMediaItem(a, 60 / 76 * 18); T.set(second, b, d, 144); local was = T.info(second).pos
+    T.check("5 split in the middle of a bar: nothing to change", T.apply(second, "action=match;align=1") == 0 and T.info(second).pos == was, T.status())
   end
 
   do -- an automation point exactly on the joint of two pieces, both ways

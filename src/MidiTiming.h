@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MidiFit.h"
 #include "ReaperApi.h"
 
 #include <functional>
@@ -53,8 +54,8 @@ public:
     // Notes that are looped or shared with other items sound at several places: they cannot get
     // a time of their own. Removes such MIDI from the list and returns how many there were
     static int dropFixed(std::vector<MediaItem*>& items);
-    // The notes are where the beats of the recording are (project time), not on the project grid
-    static bool playedWith(MediaItem* item, const std::vector<double>& beats);
+    // Whether the notes are where the beats of the recording are (project time) or on the grid
+    static MidiFit::Belongs belongsTo(MediaItem* item, const std::vector<double>& beats);
 
 private:
     struct Event { double time; char flag; std::vector<char> message; };

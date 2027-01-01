@@ -20,11 +20,16 @@ namespace Companions
     std::vector<MediaItem*> of(MediaItem* item, const MediaItem* except = nullptr, bool pieces = false);
 
     // Adds the selected MIDI whose notes were played along with the recording (beats: its beats
-    // in project time), and removes MIDI whose notes cannot be moved (looped or shared with other
-    // items). Returns how many of those there were.
-    int withPlayedMidi(std::vector<MediaItem*>& items, MediaItem* item, const MediaItem* except, const std::vector<double>& beats);
+    // in project time), and removes MIDI whose notes cannot be moved.
+    struct LeftMidi
+    {
+        int fixed = 0;      // looped, or the notes are shared with other items
+        int unsure = 0;     // selected, but the notes fit the grid as well as the recording
+    };
+    LeftMidi withPlayedMidi(std::vector<MediaItem*>& items, MediaItem* item, const MediaItem* except, const std::vector<double>& beats);
 
-    // Sync with both recordings selected: every item goes along with the one it lies beside
+    // Sync with items of both recordings selected: every item goes along with the one it lies
+    // beside, also when only one of the two is selected itself
     void share(std::vector<MediaItem*>& ofA, MediaItem* a, std::vector<MediaItem*>& ofB, MediaItem* b);
 
     // Those whose stretch markers are the same as the item's: an edit of one marker is for them
@@ -32,7 +37,8 @@ namespace Companions
     std::vector<MediaItem*> inStep(MediaItem* item, MediaItem_Take* take, const std::vector<MediaItem*>& companions);
 
     // The BPM an item was analysed with, 0 = not known. A selected item with another tempo is
-    // another recording. Returns the source before.
+    // another recording, unless it has the same file or the same start and end. Returns the
+    // source before.
     using TempoSource = std::function<double(MediaItem*)>;
     TempoSource setTempoSource(TempoSource source);
 

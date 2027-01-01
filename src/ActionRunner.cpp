@@ -97,7 +97,7 @@ bool tempoOutOfRange(double bpm)
 }
 
 // What the user should know about the items around: appended to the status
-std::string around(const Overlap& before, const Overlap& after, int leftAlone, int unchanged, int fixedMidi, double lost)
+std::string around(const Overlap& before, const Overlap& after, int leftAlone, int unchanged, const Companions::LeftMidi& midi, double lost)
 {
     std::string text;
     if (lost > 0.030)
@@ -111,9 +111,12 @@ std::string around(const Overlap& before, const Overlap& after, int leftAlone, i
                        leftAlone == 1 ? "" : "s", leftAlone == 1 ? "it was" : "they were", leftAlone == 1 ? "it" : "them");
     else if (unchanged > 0)
         text += format(". %d more selected item%s not changed", unchanged, unchanged == 1 ? " was" : "s were");
-    if (fixedMidi > 0)
-        text += format(". %d MIDI item%s not changed: looped, or the notes are shared with another item", fixedMidi,
-                       fixedMidi == 1 ? " was" : "s were");
+    if (midi.fixed > 0)
+        text += format(". %d MIDI item%s not changed: looped, or the notes are shared with another item", midi.fixed,
+                       midi.fixed == 1 ? " was" : "s were");
+    if (midi.unsure > 0)
+        text += format(". %d selected MIDI item%s not changed: to change MIDI and audio together, group them", midi.unsure,
+                       midi.unsure == 1 ? " was" : "s were");
     return text;
 }
 
@@ -220,18 +223,19 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
     const bool withReference = options.action == Action::kSync && reference && reference->item != item
         && ReaperActions::isValid(reference->item, reference->take);
     std::vector<MediaItem*> companions, refCompanions, sameSpan;
-    int fixedMidi = 0;
+    Companions::LeftMidi leftMidi;
     if (editsItem)
     {
         auto* except = reference ? reference->item : nullptr;
         companions = Companions::of(item, except, options.action == Action::kMatchTempo);
-        fixedMidi = Companions::withPlayedMidi(companions, item, except, ReaperActions::beatTimes(take, item, data));
+        leftMidi = Companions::withPlayedMidi(companions, item, except, ReaperActions::beatTimes(take, item, data));
         sameSpan = Companions::sameSpan(item);
     }
     if (withReference)
     {
         refCompanions = Companions::of(reference->item, item);
-        fixedMidi += MidiTiming::dropFixed(refCompanions);
+        MidiTiming::dropFixed(refCompanions);
+        leftMidi = {};  // the new grid moves what does not go along, see midiText
         Companions::share(companions, item, refCompanions, reference->item);
         for (auto* other : Companions::sameSpan(reference->item))
             if (std::find(sameSpan.begin(), sameSpan.end(), other) == sameSpan.end())
@@ -434,7 +438,7 @@ ActionRunner::Result ActionRunner::run(MediaItem* item, MediaItem_Take* take, co
 
     if (editsItem && result.level == Level::kSuccess)
         if (const auto text = around(overlapBefore, overlapOf(item), leftAlone, selectedBesides(known),
-                                     fixedMidi, companionLost); !text.empty())
+                                     leftMidi, companionLost); !text.empty())
         {
             result.level = Level::kWarning;
             result.message += text;

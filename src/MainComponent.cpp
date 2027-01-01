@@ -1434,13 +1434,26 @@ MediaItem* MainComponent::itemToShow()
         if (!onTouched && grouping && GetMediaItem_Track(item) == touched && GetMediaItemInfo_Value(item, "I_GROUPID") != 0)
             onTouched = item;
     }
+    auto isKnown = [this](MediaItem* item)
+    {
+        auto* take = GetActiveTake(item);
+        if (!take) return false;
+        const auto key = ReaperActions::itemKey(item, take);
+        return cache_.count(key) != 0 || SavedResults::find(key) != nullptr;
+    };
     if (current)
-        return clicked && onTouched && GetMediaItem_Track(current) != touched
-            && GetMediaItemInfo_Value(onTouched, "I_GROUPID") == GetMediaItemInfo_Value(current, "I_GROUPID") ? onTouched : current;
+    {
+        if (!clicked || !onTouched || GetMediaItem_Track(current) == touched
+            || GetMediaItemInfo_Value(onTouched, "I_GROUPID") != GetMediaItemInfo_Value(current, "I_GROUPID"))
+            return current;
+        // A fader or a mute button touches the track too: no reason to take the beats away
+        int x = 0, y = 0;
+        GetMousePosition(&x, &y);
+        return !detected_ || isKnown(onTouched) || GetItemFromPoint(x, y, true, nullptr) == onTouched ? onTouched : current;
+    }
     for (int i = 0; !known && i < n; ++i)
-        if (auto* item = GetSelectedMediaItem(nullptr, i); auto* take = item ? GetActiveTake(item) : nullptr)
-            if (const auto key = ReaperActions::itemKey(item, take); cache_.count(key) != 0 || SavedResults::find(key))
-                known = item;
+        if (auto* item = GetSelectedMediaItem(nullptr, i); item && isKnown(item))
+            known = item;
     return known ? known : onTouched ? onTouched : audio ? audio : GetSelectedMediaItem(nullptr, 0);
 }
 
@@ -1735,16 +1748,13 @@ bool MainComponent::takeResultOfSameRecording()
 // What came with a project that was opened. Newer results of this session win
 void MainComponent::importSavedResults()
 {
-    std::set<std::string> inOthers;
-    const auto loaded = SavedResults::takeLoaded(inOthers);
+    const auto loaded = SavedResults::takeLoaded();
     if (loaded.empty()) return;
     updateSelectedItem();   // the item of the project that was closed: its edits are not those of the file
     for (const auto& [guid, saved] : loaded)
-        if (inOthers.count(guid) == 0 || (cache_.count(guid) == 0 && !(detected_ && guid == currentItem_.guid)))
-            addSaved(guid, saved);
+        addSaved(guid, saved);
     if (!currentItem_.item) return;
-    const bool replaced = loaded.count(currentItem_.guid) != 0 && inOthers.count(currentItem_.guid) == 0;
-    if ((!detected_ || replaced) && !detecting_ && currentItemValid() && showCachedResult())
+    if ((!detected_ || loaded.count(currentItem_.guid) != 0) && !detecting_ && currentItemValid() && showCachedResult())
     {
         refreshDetectButton();
         updateControls();

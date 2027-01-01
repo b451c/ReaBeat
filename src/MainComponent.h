@@ -185,7 +185,7 @@ private:
     {
         void* item = nullptr;
         void* take = nullptr;
-        std::string guid;  // ReaperActions::itemKey: item GUID + take GUID
+        std::string guid;  // ReaperActions::itemKey: project, item GUID, take GUID
         int companions = 0;  // items that are edited together with it
         std::string name;
         float duration = 0;

@@ -40,6 +40,8 @@
 #define REAPERAPI_WANT_GetCurrentProjectInLoadSave
 #define REAPERAPI_WANT_GetEnvelopePoint
 #define REAPERAPI_WANT_GetExtState
+#define REAPERAPI_WANT_GetItemFromPoint
+#define REAPERAPI_WANT_GetItemProjectContext
 #define REAPERAPI_WANT_GetItemStateChunk
 #define REAPERAPI_WANT_GetLastTouchedTrack
 #define REAPERAPI_WANT_GetMainHwnd
@@ -52,6 +54,7 @@
 #define REAPERAPI_WANT_GetMediaSourceFileName
 #define REAPERAPI_WANT_GetMediaSourceLength
 #define REAPERAPI_WANT_GetMediaTrackInfo_Value
+#define REAPERAPI_WANT_GetMousePosition
 #define REAPERAPI_WANT_GetPlayPosition
 #define REAPERAPI_WANT_GetPlayState
 #define REAPERAPI_WANT_GetProjectTimeSignature2

@@ -26,7 +26,12 @@ U.run(function()
   for _, i in ipairs { kick, room, snare } do reaper.SetMediaItemInfo_Value(i, "I_GROUPID", 1) end
   reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 1)); reaper.Main_OnCommand(40914, 0); sleep(0.6)  -- last touched = selected
   reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 2)); reaper.Main_OnCommand(40914, 0); sleep(0.6)
-  check("a click on another track of the group shows the item there", shows("snare"), state().source)
+  check("its track touched, a fader for example: the beats stay", shows("room") and state().detected == "1", state().source)
+  reaper.SetMediaItemInfo_Value(snare, "I_GROUPID", 0); U.selectOnly(snare); check("(snare detected)", U.detect() and shows("snare"), state().source)
+  reaper.SetMediaItemInfo_Value(snare, "I_GROUPID", 1); U.selectOnly(room); all()
+  reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 0)); reaper.Main_OnCommand(40914, 0); sleep(0.6)
+  reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 2)); reaper.Main_OnCommand(40914, 0); sleep(0.6)
+  check("another track of the group with a result: the window shows it", shows("snare") and state().detected == "1", state().source)
   reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 1)); reaper.Main_OnCommand(40914, 0); sleep(0.6)
   check("and back", shows("room") and state().detected == "1", state().source)
 

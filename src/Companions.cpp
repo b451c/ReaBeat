@@ -243,8 +243,14 @@ std::vector<MediaItem*> Companions::of(MediaItem* item, const MediaItem* except,
                      pieces ? fileOf(i) : std::string()};
     };
     const double tempo = selected && g_tempoOf ? g_tempoOf(item) : 0;
+    const auto file = tempo > 0 ? fileOf(item) : std::string();
     auto anotherTempo = [&](MediaItem* other)
     {
+        // Detected wrongly on one microphone, or a take that breathes
+        if (std::abs(start(other) - start(item)) < 0.001 && std::abs(end(other) - end(item)) < 0.001)
+            return false;
+        if (!file.empty() && fileOf(other) == file)
+            return false;
         const double its = tempo > 0 ? g_tempoOf(other) : 0;
         const double octaves = its > 0 ? std::log2(its / tempo) : 0;
         return std::abs(octaves - std::round(octaves)) > std::log2(1.03);
@@ -293,19 +299,26 @@ std::vector<MediaItem*> Companions::of(MediaItem* item, const MediaItem* except,
 
 Companions::TempoSource Companions::setTempoSource(TempoSource source) { return std::exchange(g_tempoOf, std::move(source)); }
 
-int Companions::withPlayedMidi(std::vector<MediaItem*>& items, MediaItem* item, const MediaItem* except, const std::vector<double>& beats)
+Companions::LeftMidi Companions::withPlayedMidi(std::vector<MediaItem*>& items, MediaItem* item, const MediaItem* except, const std::vector<double>& beats)
 {
+    LeftMidi left;
     if (GetMediaItemInfo_Value(item, "B_UISEL") != 0)
         for (int i = 0; i < CountSelectedMediaItems(nullptr); ++i)
         {
             auto* other = GetSelectedMediaItem(nullptr, i);
             auto* take = other ? GetActiveTake(other) : nullptr;
             if (take && TakeIsMIDI(take) && other != except && std::find(items.begin(), items.end(), other) == items.end()
-                && std::min(end(item), end(other)) - std::max(start(item), start(other)) > 0.010
-                && MidiTiming::playedWith(other, beats))
-                items.push_back(other);
+                && std::min(end(item), end(other)) - std::max(start(item), start(other)) > 0.010)
+            {
+                const auto belongs = MidiTiming::belongsTo(other, beats);
+                if (belongs == MidiFit::Belongs::kRecording)
+                    items.push_back(other);
+                else if (belongs == MidiFit::Belongs::kUnknown)
+                    ++left.unsure;
+            }
         }
-    return MidiTiming::dropFixed(items);
+    left.fixed = MidiTiming::dropFixed(items);
+    return left;
 }
 
 void Companions::share(std::vector<MediaItem*>& ofA, MediaItem* a, std::vector<MediaItem*>& ofB, MediaItem* b)
@@ -323,12 +336,28 @@ void Companions::share(std::vector<MediaItem*>& ofA, MediaItem* a, std::vector<M
             return group == groupOf(own);
         return distance(item, own) <= distance(item, other);
     };
-    std::vector<MediaItem*> both;
-    for (auto* item : ofA)
-        if (std::find(ofB.begin(), ofB.end(), item) != ofB.end())
-            both.push_back(item);
-    for (auto* item : both)
-        std::erase(belongsTo(item, a, b) ? ofB : ofA, item);
+    auto sort = [&](std::vector<MediaItem*>& from, MediaItem* own, std::vector<MediaItem*>& to, MediaItem* other)
+    {
+        for (size_t i = from.size(); i-- > 0;)
+        {
+            auto* item = from[i];
+            const auto there = std::find(to.begin(), to.end(), item);
+            if (belongsTo(item, own, other))
+            {
+                if (there != to.end())
+                    to.erase(there);
+                continue;
+            }
+            // Not in both lists: only with the very start and end of the other one
+            if (there == to.end() && distance(item, other).first > 0)
+                continue;
+            if (there == to.end())
+                to.push_back(item);
+            from.erase(from.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    };
+    sort(ofA, a, ofB, b);
+    sort(ofB, b, ofA, a);
 }
 
 std::vector<MediaItem*> Companions::inStep(MediaItem* item, MediaItem_Take* take, const std::vector<MediaItem*>& companions)

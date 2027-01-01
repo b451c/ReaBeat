@@ -116,4 +116,19 @@ U.run(function()
   reaper.Main_SaveProjectEx(0, path .. "8.rpp", 0); sleep(0.3)
   check("no result of a deleted item", not read(path .. "8.rpp"):find("<REABEAT", 1, true))
   reaper.Undo_DoUndo2(0)
+
+  -- Two versions of a project open side by side: their items have the same GUIDs, each keeps its own beats
+  local function beatsIn(name) return read(path .. name):match("\n%s*BEATS ([^\n]*)") end
+  write(path .. "11.rpp", newGuids(text)); open(path .. "11.rpp"); clickWave(nums(state().firstBeats)[3], 2)
+  local first, project = state().beats, reaper.EnumProjects(-1)
+  reaper.Main_SaveProjectEx(0, path .. "12.rpp", 0); sleep(0.3)
+  reaper.Main_OnCommand(40859, 0); open(path .. "11.rpp")     -- a new tab
+  local second = state().beats
+  check("two versions: the older one has its own beats", tonumber(second) == tonumber(first) + 1, first .. " and " .. second)
+  reaper.Main_SaveProjectEx(0, path .. "13.rpp", 0); sleep(0.3)
+  reaper.SelectProjectInstance(project); sleep(0.5); U.selectOnly(reaper.GetMediaItem(0, 0))
+  check("two versions: and the other one still has its own", state().beats == first, state().beats)
+  reaper.Main_SaveProjectEx(0, path .. "14.rpp", 0); sleep(0.3)
+  check("two versions: saved as they are", beatsIn("14.rpp") == beatsIn("12.rpp") and beatsIn("13.rpp") == beatsIn("11.rpp") and beatsIn("12.rpp") ~= beatsIn("11.rpp"))
+  reaper.SelectProjectInstance(reaper.EnumProjects(1)); reaper.Main_openProject("noprompt:" .. path .. "13.rpp"); reaper.Main_OnCommand(40860, 0); sleep(0.3)   -- close the tab, nothing unsaved
 end)

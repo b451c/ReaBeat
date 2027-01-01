@@ -1,7 +1,10 @@
 #include "SavedResults.h"
 #include "ReaperActions.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <set>
 
 // The project file holds, for every item with a result:
 //   <REABEAT {item GUID}{take GUID}
@@ -12,7 +15,7 @@ namespace
 {
 
 SavedResults::Results g_loaded;     // of the open projects, for a window that is not there yet
-std::map<std::string, ReaProject*> g_fresh;     // not yet taken by the window, and the project they came with
+std::set<std::string> g_fresh;      // just read from a file, not yet taken by the window
 std::function<SavedResults::Results()> g_source;
 
 std::set<std::string> keysOf(ReaProject* project)
@@ -28,14 +31,40 @@ std::set<std::string> keysOf(ReaProject* project)
     return keys;
 }
 
+// What the window has, unless it is from before the project was opened
+void takeFromWindow()
+{
+    if (g_source)
+        for (auto& [key, result] : g_source())
+            if (!g_fresh.count(key))
+                g_loaded[key] = std::move(result);
+}
+
+// ReaperActions::itemKey begins with the project, which means nothing in a file
+std::string inFile(const std::string& key) { return key.substr(std::min(key.find('{'), key.size())); }
+
+std::string inSession(ReaProject* project, const std::string& key)
+{
+    char text[32] = {};
+    std::snprintf(text, sizeof(text), "%p", static_cast<void*>(project));
+    return text + key;
+}
+
+// Results of projects that were closed
+void forgetClosed()
+{
+    std::set<std::string> open;
+    for (int i = 0; auto* project = EnumProjects(i, nullptr, 0); ++i)
+        open.insert(inSession(project, {}));
+    std::erase_if(g_loaded, [&](const auto& entry) { return open.count(entry.first.substr(0, entry.first.find('{'))) == 0; });
+}
+
 void save(ProjectStateContext* ctx, bool isUndo, project_config_extension_t*)
 {
     if (isUndo || !ctx)
         return;
-    if (g_source)
-        for (auto& [key, result] : g_source())
-            if (!g_fresh.count(key))    // else what the window has is from before the project was opened
-                g_loaded[key] = std::move(result);
+    takeFromWindow();
+    forgetClosed();
     if (g_loaded.empty())
         return;
     const auto keys = keysOf(GetCurrentProjectInLoadSave());
@@ -48,10 +77,10 @@ void save(ProjectStateContext* ctx, bool isUndo, project_config_extension_t*)
         result.peaksOf.clear();
         for (const auto* earlier : written)
             if (!result.detection.peaks.empty() && earlier->second.detection.peaks == result.detection.peaks)
-                result.peaksOf = earlier->first;
+                result.peaksOf = inFile(earlier->first);
         if (result.peaksOf.empty())
             written.push_back(&entry);
-        ctx->AddLine("<REABEAT %s", key.c_str());
+        ctx->AddLine("<REABEAT %s", inFile(key).c_str());
         for (const auto& line : SavedResults::encode(result))
             ctx->AddLine("%s", line.c_str());
         ctx->AddLine(">");
@@ -85,10 +114,12 @@ bool load(const char* line, ProjectStateContext* ctx, bool isUndo, project_confi
     SavedResult result;
     if (!isUndo && SavedResults::decode(lines, result))
     {
-        if (const auto earlier = g_loaded.find(result.peaksOf); earlier != g_loaded.end())
+        auto* project = GetCurrentProjectInLoadSave();
+        if (const auto earlier = g_loaded.find(inSession(project, result.peaksOf)); !result.peaksOf.empty() && earlier != g_loaded.end())
             result.detection.peaks = earlier->second.detection.peaks;
+        key = inSession(project, key);
         g_loaded[key] = std::move(result);
-        g_fresh[key] = GetCurrentProjectInLoadSave();
+        g_fresh.insert(key);
     }
     return true;
 }
@@ -111,22 +142,12 @@ const SavedResult* SavedResults::find(const std::string& key)
     return it == g_loaded.end() ? nullptr : &it->second;
 }
 
-SavedResults::Results SavedResults::takeLoaded(std::set<std::string>& inOthers)
+SavedResults::Results SavedResults::takeLoaded()
 {
     Results fresh;
-    if (g_fresh.empty())
-        return fresh;
-    std::map<ReaProject*, std::set<std::string>> open;
-    for (int i = 0; auto* project = EnumProjects(i, nullptr, 0); ++i)
-        open[project] = keysOf(project);
-    for (const auto& [key, from] : g_fresh)
+    for (const auto& key : g_fresh)
         if (const auto it = g_loaded.find(key); it != g_loaded.end())
-        {
             fresh.insert(*it);
-            for (const auto& [project, keys] : open)
-                if (project != from && keys.count(key))
-                    inOthers.insert(key);
-        }
     g_fresh.clear();
     return fresh;
 }
